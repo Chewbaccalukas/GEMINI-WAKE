@@ -1,6 +1,0 @@
-{
-  "summary":  "Implementation plan for the Multiplayer Presence & Friend Status system in the Adventure Engine, covering the PlayerPresence model, Room + Firestore presence/{uid} sync with 30s heartbeats and 2-minute timeout, Stealth Mode ('Always Offline') privacy enforcement, and the FriendPresenceCard UI in GameDrawerSheet.kt.",
-  "updatedAt":  "2026-11-10T04:40:02.326439823Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}

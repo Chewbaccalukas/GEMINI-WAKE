@@ -4,8 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
@@ -92,6 +97,8 @@ fun WakeWordSettingsDialog(
     isOrionVoicePlaying: Boolean = false,
     selectedVoice: String = "Fenrir",
     masterVolume: Float = 1.0f,
+    assistantVoiceEnabled: Boolean = true,
+    assistantVoiceVolume: Float = 1.0f,
     autoStopLimitSec: Int = 3,
     wakeWordSensitivity: Float = 0.78f,
     activeRecordingSlot: Int? = null,
@@ -106,8 +113,10 @@ fun WakeWordSettingsDialog(
     onAddCustomWakeWordWithSensitivity: (Long, String, Float) -> Unit = { chatId, phrase, _ ->
         onAddCustomWakeWord(chatId, phrase)
     },
+    onAddCustomWakeWordWithAction: ((Long, String, Float, com.example.util.WakeWordActionType, String?, String?) -> Unit)? = null,
     onAddCustomWakeWordWithNewChat: (String, String, Float) -> Unit = { _, _, _ -> },
     onUpdateConfiguredWakeWord: (Long, String) -> Unit = { _, _ -> },
+    onUpdateWakeWordActionAndPrompt: ((Long, String, com.example.util.WakeWordActionType, String?, String?) -> Unit)? = null,
     onToggleConfiguredWakeWord: (Long, Boolean) -> Unit = { _, _ -> },
     onDeleteConfiguredWakeWord: (Long) -> Unit = {},
     onSetIndividualWakeWordSensitivity: (Long, Float) -> Unit = { _, _ -> },
@@ -128,6 +137,8 @@ fun WakeWordSettingsDialog(
     onSelectVoice: (String) -> Unit = {},
     onPlayOrionTestSample: () -> Unit = {},
     onSetMasterVolume: (Float) -> Unit = {},
+    onSetAssistantVoiceVolume: (Float) -> Unit = {},
+    onToggleAssistantVoice: (Boolean) -> Unit = {},
     onSetAutoStopLimit: (Int) -> Unit = {},
     onToggleNotifyActiveChatReplies: (Boolean) -> Unit = {},
     onResetPermissions: () -> Unit = {},
@@ -147,13 +158,29 @@ fun WakeWordSettingsDialog(
     var heartbeatInput by remember(heartbeatTrigger) { mutableStateOf(heartbeatTrigger) }
     var newWakePhraseInput by remember { mutableStateOf("") }
     var newWakeChatTitleInput by remember { mutableStateOf("") }
+    var newWakeActionType by remember { mutableStateOf(com.example.util.WakeWordActionType.OPEN_CHAT) }
+    var newWakeStarterPromptInput by remember { mutableStateOf("") }
     var createNewChatForWakeWord by remember(chats.isEmpty()) { mutableStateOf(chats.isEmpty()) }
     var newWakeSensitivity by remember(wakeWordSensitivity) {
         mutableStateOf(wakeWordSensitivity.coerceIn(0.50f, 0.98f))
     }
     var editingWakeWordId by remember { mutableStateOf<Long?>(null) }
     var editingWakeWordDraft by remember { mutableStateOf("") }
+    var editingWakeActionDraft by remember { mutableStateOf(com.example.util.WakeWordActionType.OPEN_CHAT) }
+    var editingWakeNewChatTitleDraft by remember { mutableStateOf("") }
+    var editingWakeStarterPromptDraft by remember { mutableStateOf("") }
     var reassignNewChatTitleDraft by remember { mutableStateOf("") }
+    val dialogContext = androidx.compose.ui.platform.LocalContext.current
+    val wakeWordActionMap by com.example.util.AppSettingsManager.wakeWordActionMap.collectAsStateWithLifecycle()
+    val supportedWakeActions = remember {
+        listOf(
+            com.example.util.WakeWordActionType.OPEN_CHAT,
+            com.example.util.WakeWordActionType.START_NEW_CHAT,
+            com.example.util.WakeWordActionType.SUMMARIZE_RECENT,
+            com.example.util.WakeWordActionType.OPEN_SEARCH,
+            com.example.util.WakeWordActionType.TOGGLE_QUIET_MODE
+        )
+    }
 
     var showSelectTargetChatDialog by remember { mutableStateOf(false) }
     var rebindTargetDialogWakeWord by remember { mutableStateOf<WakeWord?>(null) }
@@ -742,10 +769,14 @@ fun WakeWordSettingsDialog(
                     isOrionVoicePlaying = isOrionVoicePlaying,
                     selectedVoice = selectedVoice,
                     masterVolume = masterVolume,
+                    assistantVoiceEnabled = assistantVoiceEnabled,
+                    assistantVoiceVolume = assistantVoiceVolume,
                     onSelectVoiceEngineMode = onSetVoiceEngineMode,
                     onSelectVoice = onSelectVoice,
                     onPlayOrionTestSample = onPlayOrionTestSample,
-                    onSetMasterVolume = onSetMasterVolume
+                    onSetMasterVolume = onSetMasterVolume,
+                    onSetAssistantVoiceVolume = onSetAssistantVoiceVolume,
+                    onToggleAssistantVoice = onToggleAssistantVoice
                 )
 
                 RecordingSettingsCard(
@@ -891,73 +922,122 @@ fun WakeWordSettingsDialog(
                             }
                         }
 
-                        // Target Chat Selector: Existing Chats + "+ New Chat" on the fly
+                        // Pre-defined Wake Action Selector (Executes immediately without confirmation overlay)
                         Text(
-                            text = "Target Conversation:",
+                            text = "Action on Wake:",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            chats.take(3).forEach { chatOption ->
-                                val isSelected = !createNewChatForWakeWord && enrollmentChat?.id == chatOption.id
-                                Box(
+                            supportedWakeActions.forEach { actionType ->
+                                FilterChip(
+                                    selected = newWakeActionType == actionType,
+                                    onClick = { newWakeActionType = actionType },
+                                    label = { Text(actionType.shortBadge, style = MaterialTheme.typography.labelSmall) },
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            if (isSelected) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.surface
-                                        )
-                                        .clickable {
-                                            createNewChatForWakeWord = false
-                                            selectedEnrollmentChatId = chatOption.id
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                                        .testTag("wake_word_target_chat_chip_${chatOption.id}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = chatOption.title.take(12),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary
-                                        else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        if (createNewChatForWakeWord || enrollmentChat == null) MaterialTheme.colorScheme.tertiary
-                                        else MaterialTheme.colorScheme.surface
-                                    )
-                                    .clickable { createNewChatForWakeWord = true }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp)
-                                    .testTag("wake_word_target_new_chat_chip"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "+ New Chat",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (createNewChatForWakeWord || enrollmentChat == null) MaterialTheme.colorScheme.onTertiary
-                                    else MaterialTheme.colorScheme.primary
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("wake_word_dialog_new_action_${actionType.name.lowercase(java.util.Locale.US)}")
                                 )
                             }
                         }
 
-                        if (createNewChatForWakeWord || enrollmentChat == null) {
+                        if (newWakeActionType == com.example.util.WakeWordActionType.START_NEW_CHAT) {
                             OutlinedTextField(
                                 value = newWakeChatTitleInput,
                                 onValueChange = { newWakeChatTitleInput = it },
                                 label = { Text("New Chat Title (optional)") },
-                                placeholder = { Text("e.g. Jarvis Coding Assistant") },
+                                placeholder = { Text("e.g. Story Studio") },
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("wake_word_new_chat_title_input")
                             )
+                            OutlinedTextField(
+                                value = newWakeStarterPromptInput,
+                                onValueChange = { newWakeStarterPromptInput = it },
+                                label = { Text("Starter Prompt (optional)") },
+                                placeholder = { Text("e.g. Start a new interactive adventure") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("wake_word_starter_prompt_input")
+                            )
+                        } else if (newWakeActionType == com.example.util.WakeWordActionType.OPEN_CHAT ||
+                            newWakeActionType == com.example.util.WakeWordActionType.SUMMARIZE_RECENT
+                        ) {
+                            // Target Chat Selector: Existing Chats + "+ New Chat" on the fly
+                            Text(
+                                text = "Target Conversation:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                chats.take(3).forEach { chatOption ->
+                                    val isSelected = !createNewChatForWakeWord && enrollmentChat?.id == chatOption.id
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                if (isSelected) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.surface
+                                            )
+                                            .clickable {
+                                                createNewChatForWakeWord = false
+                                                selectedEnrollmentChatId = chatOption.id
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                                            .testTag("wake_word_target_chat_chip_${chatOption.id}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = chatOption.title.take(12),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                                            else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (createNewChatForWakeWord || enrollmentChat == null) MaterialTheme.colorScheme.tertiary
+                                            else MaterialTheme.colorScheme.surface
+                                        )
+                                        .clickable { createNewChatForWakeWord = true }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                        .testTag("wake_word_target_new_chat_chip"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "+ New Chat",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (createNewChatForWakeWord || enrollmentChat == null) MaterialTheme.colorScheme.onTertiary
+                                        else MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+
+                            if (createNewChatForWakeWord || enrollmentChat == null) {
+                                OutlinedTextField(
+                                    value = newWakeChatTitleInput,
+                                    onValueChange = { newWakeChatTitleInput = it },
+                                    label = { Text("New Chat Title (optional)") },
+                                    placeholder = { Text("e.g. Jarvis Coding Assistant") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("wake_word_new_chat_title_input")
+                                )
+                            }
                         }
 
                         // Initial Sensitivity for New Wake Word (Preset Buttons + Slider)
@@ -1034,15 +1114,42 @@ fun WakeWordSettingsDialog(
                                     val clean = newWakePhraseInput.trim()
                                     if (clean.isNotBlank()) {
                                         val clampedSens = newWakeSensitivity.coerceIn(0.50f, 0.98f)
-                                        if (createNewChatForWakeWord || enrollmentChat == null) {
-                                            val chatTitle = newWakeChatTitleInput.trim().ifBlank { "$clean Chat" }
+                                        val titleArg = newWakeChatTitleInput.trim().ifBlank { null }
+                                        val promptArg = newWakeStarterPromptInput.trim().ifBlank { null }
+                                        val chatIdArg = enrollmentChat?.id ?: 0L
+                                        if (newWakeActionType == com.example.util.WakeWordActionType.OPEN_CHAT &&
+                                            (createNewChatForWakeWord || enrollmentChat == null)
+                                        ) {
+                                            val chatTitle = titleArg ?: "$clean Chat"
+                                            com.example.util.AppSettingsManager.setWakeWordAction(dialogContext, clean, newWakeActionType)
                                             onAddCustomWakeWordWithNewChat(clean, chatTitle, clampedSens)
                                             newWakeChatTitleInput = ""
                                             createNewChatForWakeWord = false
+                                        } else if (onAddCustomWakeWordWithAction != null) {
+                                            onAddCustomWakeWordWithAction(
+                                                chatIdArg,
+                                                clean,
+                                                clampedSens,
+                                                newWakeActionType,
+                                                titleArg,
+                                                promptArg
+                                            )
+                                            newWakeChatTitleInput = ""
+                                            newWakeStarterPromptInput = ""
                                         } else {
-                                            onAddCustomWakeWordWithSensitivity(enrollmentChat.id, clean, clampedSens)
+                                            com.example.util.AppSettingsManager.setWakeWordAction(dialogContext, clean, newWakeActionType)
+                                            com.example.util.AppSettingsManager.setWakeWordStarterPrompt(
+                                                context = dialogContext,
+                                                phrase = clean,
+                                                starterPrompt = promptArg,
+                                                newChatTitle = titleArg
+                                            )
+                                            onAddCustomWakeWordWithSensitivity(chatIdArg, clean, clampedSens)
+                                            newWakeChatTitleInput = ""
+                                            newWakeStarterPromptInput = ""
                                         }
                                         newWakePhraseInput = ""
+                                        newWakeActionType = com.example.util.WakeWordActionType.OPEN_CHAT
                                     }
                                 },
                                 enabled = newWakePhraseInput.trim().isNotBlank(),
@@ -1083,6 +1190,17 @@ fun WakeWordSettingsDialog(
                     val isEditingThis = editingWakeWordId == item.id
                     val itemPreset = com.example.voice.WakeSensitivityLevel.fromSensitivity(item.sensitivity)
                     val targetChatId = boundChat?.id ?: resolvedItemChatId ?: 0L
+                    val itemActionMeta = remember(item.metadata, item.phrase, wakeWordActionMap) {
+                        val decoded = com.example.util.AppSettingsManager.decodeWakeWordActionMetadata(item.metadata)
+                        if (decoded.actionType != com.example.util.WakeWordActionType.OPEN_CHAT ||
+                            !decoded.newChatTitle.isNullOrBlank() ||
+                            !decoded.starterPrompt.isNullOrBlank()
+                        ) {
+                            decoded
+                        } else {
+                            com.example.util.AppSettingsManager.getWakeWordActionMetadata(dialogContext, item.phrase)
+                        }
+                    }
 
                     Column(
                         modifier = Modifier
@@ -1141,7 +1259,7 @@ fun WakeWordSettingsDialog(
                                     }
                                 }
                                 Text(
-                                    text = "Wake trigger: \"${item.phrase}\"",
+                                    text = "Wake trigger: \"${item.phrase}\" • ${itemActionMeta.actionType.shortBadge}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = if (item.isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1193,6 +1311,9 @@ fun WakeWordSettingsDialog(
                                     } else {
                                         editingWakeWordId = item.id
                                         editingWakeWordDraft = item.phrase
+                                        editingWakeActionDraft = itemActionMeta.actionType
+                                        editingWakeNewChatTitleDraft = itemActionMeta.newChatTitle.orEmpty()
+                                        editingWakeStarterPromptDraft = itemActionMeta.starterPrompt.orEmpty()
                                         reassignNewChatTitleDraft = ""
                                     }
                                 },
@@ -1287,6 +1408,25 @@ fun WakeWordSettingsDialog(
                                             val clean = editingWakeWordDraft.trim()
                                             if (clean.isNotBlank()) {
                                                 onUpdateConfiguredWakeWord(item.id, clean)
+                                                val titleArg = editingWakeNewChatTitleDraft.trim().ifBlank { null }
+                                                val promptArg = editingWakeStarterPromptDraft.trim().ifBlank { null }
+                                                if (onUpdateWakeWordActionAndPrompt != null) {
+                                                    onUpdateWakeWordActionAndPrompt(
+                                                        item.id,
+                                                        clean,
+                                                        editingWakeActionDraft,
+                                                        titleArg,
+                                                        promptArg
+                                                    )
+                                                } else {
+                                                    com.example.util.AppSettingsManager.setWakeWordAction(dialogContext, clean, editingWakeActionDraft)
+                                                    com.example.util.AppSettingsManager.setWakeWordStarterPrompt(
+                                                        context = dialogContext,
+                                                        phrase = clean,
+                                                        starterPrompt = promptArg,
+                                                        newChatTitle = titleArg
+                                                    )
+                                                }
                                                 editingWakeWordId = null
                                                 editingWakeWordDraft = ""
                                                 reassignNewChatTitleDraft = ""
@@ -1314,6 +1454,41 @@ fun WakeWordSettingsDialog(
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                }
+
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    supportedWakeActions.forEach { actionType ->
+                                        FilterChip(
+                                            selected = editingWakeActionDraft == actionType,
+                                            onClick = { editingWakeActionDraft = actionType },
+                                            label = { Text(actionType.shortBadge, style = MaterialTheme.typography.labelSmall) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("wake_word_dialog_edit_action_${item.id}_${actionType.name.lowercase(java.util.Locale.US)}")
+                                        )
+                                    }
+                                }
+
+                                if (editingWakeActionDraft == com.example.util.WakeWordActionType.START_NEW_CHAT) {
+                                    OutlinedTextField(
+                                        value = editingWakeNewChatTitleDraft,
+                                        onValueChange = { editingWakeNewChatTitleDraft = it },
+                                        label = { Text("New Chat Title (optional)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = editingWakeStarterPromptDraft,
+                                        onValueChange = { editingWakeStarterPromptDraft = it },
+                                        label = { Text("Starter Prompt (optional)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                 }
 
                                 // Re-bind this wake word to another existing chat or create a new chat on the fly

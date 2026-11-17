@@ -22,6 +22,8 @@ data class FirestoreChatDoc(
     val systemInstruction: String = "You are Gemini, a helpful, brilliant, and proactive AI companion.",
     val themeColorHex: String = "#38BDF8",
     val iconName: String = "Sparkles",
+    val category: String = "General",
+    val summary: String? = null,
     @field:PropertyName("isDefaultWakeChat")
     @get:PropertyName("isDefaultWakeChat")
     @set:PropertyName("isDefaultWakeChat")
@@ -61,7 +63,9 @@ data class FirestoreChatDoc(
             remoteId = resolvedRemoteId,
             userId = userId.takeIf { it.isNotBlank() },
             syncStatus = SyncStatus.SYNCED,
-            lastSyncedAt = now
+            lastSyncedAt = now,
+            category = category.ifBlank { "General" },
+            summary = summary?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -79,6 +83,8 @@ data class FirestoreChatDoc(
                 systemInstruction = chat.systemInstruction.take(3999).ifBlank { "You are Gemini, a helpful, brilliant, and proactive AI companion." },
                 themeColorHex = chat.themeColorHex.take(15).ifBlank { "#38BDF8" },
                 iconName = chat.iconName.take(63).ifBlank { "Sparkles" },
+                category = chat.category.take(63).ifBlank { "General" },
+                summary = chat.summary?.take(120),
                 isDefaultWakeChat = chat.isDefaultWakeChat,
                 isPersistent = chat.isPersistent
             )
@@ -211,7 +217,7 @@ data class FirestoreWakeWordDoc(
                 chatTitle = wakeWord.chatTitle.take(199),
                 isEnabled = wakeWord.isEnabled,
                 sensitivity = wakeWord.sensitivity.toDouble().coerceIn(0.50, 0.98),
-                metadata = (wakeWord.metadata ?: wakeWord.commandRole).take(499)
+                metadata = wakeWord.metadata?.take(255)
             )
         }
     }

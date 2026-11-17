@@ -33,6 +33,14 @@
           "type": "string",
           "description": "Icon identifier for the chat avatar."
         },
+        "category": {
+          "type": "string",
+          "description": "Optional category tag for organizing chat sessions."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Optional short summary of the chat session."
+        },
         "isDefaultWakeChat": {
           "type": "boolean",
           "description": "Whether this chat is the default fallback wake-word target."
@@ -253,6 +261,116 @@
         "lastHeartbeatEpochMs",
         "updatedAt"
       ]
+    },
+    "SyncedThreadDoc": {
+      "title": "SyncedThreadDoc",
+      "description": "Cloud-synced Nexus Workspace multi-channel thread turn document.",
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "description": "Thread identifier (e.g. 'multi_gemini_sync')."
+        },
+        "authorUid": {
+          "type": "string",
+          "description": "Authenticated Google user UID authoring this turn (request.auth.uid)."
+        },
+        "lastMessageId": {
+          "type": "string",
+          "description": "Local Room ChatThreadMessageEntity ID."
+        },
+        "channel": {
+          "type": "string",
+          "description": "Channel tag ('#multi-gemini-sync' or '#audio-bridge-feed')."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant", "gemini", "system"],
+          "description": "Turn speaker role."
+        },
+        "content": {
+          "type": "string",
+          "description": "Turn message content."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest synced turn (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "threadId",
+        "authorUid",
+        "lastMessageId",
+        "channel",
+        "role",
+        "content",
+        "updatedAt"
+      ]
+    },
+    "SoloWorldDeltaDoc": {
+      "title": "SoloWorldDeltaDoc",
+      "description": "Per-user 3D terrain sculpt, procedural object placement, or loot claim delta for a chat campaign.",
+      "type": "object",
+      "properties": {
+        "deltaId": { "type": "string" },
+        "userId": { "type": "string" },
+        "chatId": { "type": "integer" },
+        "authorUid": { "type": "string" },
+        "deltaType": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" },
+        "biomeSeed": { "type": "integer" },
+        "payloadJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "deltaId", "userId", "chatId", "authorUid", "deltaType",
+        "x", "y", "z", "biomeSeed", "payloadJson", "createdAt", "updatedAt"
+      ]
+    },
+    "AdventureRealmDoc": {
+      "title": "AdventureRealmDoc",
+      "description": "Shared multiplayer co-op party realm metadata.",
+      "type": "object",
+      "properties": {
+        "realmId": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "title": { "type": "string" },
+        "biomeSeed": { "type": "integer" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "realmId", "hostUid", "title", "biomeSeed", "memberUids", "createdAt", "updatedAt"
+      ]
+    },
+    "RealmWorldDeltaDoc": {
+      "title": "RealmWorldDeltaDoc",
+      "description": "Shared co-op party realm 3D terrain edit, structure placement, or loot claim delta.",
+      "type": "object",
+      "properties": {
+        "deltaId": { "type": "string" },
+        "realmId": { "type": "string" },
+        "chatId": { "type": "integer" },
+        "authorUid": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "deltaType": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" },
+        "biomeSeed": { "type": "integer" },
+        "payloadJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "deltaId", "realmId", "chatId", "authorUid", "memberUids", "deltaType",
+        "x", "y", "z", "biomeSeed", "payloadJson", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -274,11 +392,41 @@
       },
       "description": "Per-user synchronized custom wake words and sensitivity settings."
     },
+    "/users/{userId}/threads/{threadId}": {
+      "schema": {
+        "$ref": "#/entities/SyncedThreadDoc"
+      },
+      "description": "Per-user synchronized Nexus Workspace multi-channel thread turns."
+    },
+    "/users/note20_5g_user/threads/multi_gemini_sync": {
+      "schema": {
+        "$ref": "#/entities/SyncedThreadDoc"
+      },
+      "description": "Authenticated Galaxy Note 20 5G shared fallback sync thread bridge."
+    },
     "/presence/{uid}": {
       "schema": {
         "$ref": "#/entities/PlayerPresenceDoc"
       },
       "description": "Multiplayer presence and RPG status documents for the Adventure Engine."
+    },
+    "/users/{userId}/chats/{chatId}/world_deltas/{deltaId}": {
+      "schema": {
+        "$ref": "#/entities/SoloWorldDeltaDoc"
+      },
+      "description": "Per-user solo 3D terrain and object deltas."
+    },
+    "/adventure_realms/{realmId}": {
+      "schema": {
+        "$ref": "#/entities/AdventureRealmDoc"
+      },
+      "description": "Shared multiplayer co-op party realms."
+    },
+    "/adventure_realms/{realmId}/world_deltas/{deltaId}": {
+      "schema": {
+        "$ref": "#/entities/RealmWorldDeltaDoc"
+      },
+      "description": "Shared multiplayer co-op 3D terrain and loot deltas."
     }
   }
 }

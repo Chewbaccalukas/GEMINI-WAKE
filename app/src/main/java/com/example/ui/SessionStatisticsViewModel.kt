@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -78,11 +80,21 @@ data class SessionStatisticsUiState(
  */
 class SessionStatisticsViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val database = AppDatabase.getDatabase(application)
-    private val chatDao = database.chatDao()
-    private val messageDao = database.messageDao()
-    private val repository = ChatRepository(chatDao = chatDao, messageDao = messageDao)
-    private val webLinkHistoryManager = WebLinkHistoryManager(application)
+    private val database by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        AppDatabase.getDatabase(application)
+    }
+    private val chatDao by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        database.chatDao()
+    }
+    private val messageDao by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        database.messageDao()
+    }
+    private val repository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ChatRepository(chatDao = chatDao, messageDao = messageDao)
+    }
+    private val webLinkHistoryManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        WebLinkHistoryManager(application, asyncInitialLoad = true)
+    }
 
     private val _selectedDateRange = MutableStateFlow(StatisticsDateRange.LAST_7_DAYS)
     val selectedDateRange: StateFlow<StatisticsDateRange> = _selectedDateRange.asStateFlow()
@@ -99,23 +111,27 @@ class SessionStatisticsViewModel(application: Application) : AndroidViewModel(ap
     private val _pendingExportFormat = MutableStateFlow(BackupExportFormat.CSV)
     val pendingExportFormat: StateFlow<BackupExportFormat> = _pendingExportFormat.asStateFlow()
 
-    val uiState: StateFlow<SessionStatisticsUiState> = combine(
-        chatDao.observeAllChats(),
-        messageDao.observeActiveMessagesSince(0L),
-        messageDao.observeTotalActiveMessageCount(),
-        messageDao.observeTotalWakeWordMessageCount(),
-        webLinkHistoryManager.voiceCommandEntries
-    ) { chats, allActiveMessages, totalMsgCount, totalWakeMsgCount, voiceCommands ->
-        buildStatisticsState(
-            chats = chats,
-            allMessages = allActiveMessages,
-            totalMsgCount = totalMsgCount,
-            totalWakeMsgCount = totalWakeMsgCount,
-            voiceCommands = voiceCommands,
-            selectedRange = _selectedDateRange.value,
-            isExporting = _isExporting.value,
-            lastExportMessage = _lastExportMessage.value,
-            lastSharedFileUri = _lastSharedFileUri.value
+    val uiState: StateFlow<SessionStatisticsUiState> = flow {
+        emitAll(
+            combine(
+                chatDao.observeAllChats(),
+                messageDao.observeActiveMessagesSince(0L),
+                messageDao.observeTotalActiveMessageCount(),
+                messageDao.observeTotalWakeWordMessageCount(),
+                webLinkHistoryManager.voiceCommandEntries
+            ) { chats, allActiveMessages, totalMsgCount, totalWakeMsgCount, voiceCommands ->
+                buildStatisticsState(
+                    chats = chats,
+                    allMessages = allActiveMessages,
+                    totalMsgCount = totalMsgCount,
+                    totalWakeMsgCount = totalWakeMsgCount,
+                    voiceCommands = voiceCommands,
+                    selectedRange = _selectedDateRange.value,
+                    isExporting = _isExporting.value,
+                    lastExportMessage = _lastExportMessage.value,
+                    lastSharedFileUri = _lastSharedFileUri.value
+                )
+            }
         )
     }
         .combine(_selectedDateRange) { state, selectedRange ->
@@ -144,11 +160,6 @@ class SessionStatisticsViewModel(application: Application) : AndroidViewModel(ap
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = SessionStatisticsUiState(
                 selectedDateRange = StatisticsDateRange.LAST_7_DAYS,
-                activeBuckets = computeLast7DaysWakeSessionBuckets(emptyList()),
-                dailyBuckets = computeLast7DaysWakeSessionBuckets(emptyList()),
-                buckets30d = computeLast30DaysWakeSessionBuckets(emptyList()),
-                bucketsAllTime = computeAllTimeWakeSessionBuckets(emptyList()),
-                weeklyHeatmapCells = computeWeeklyActivityHeatmap(emptyList(), emptyList()),
                 isLoading = true
             )
         )

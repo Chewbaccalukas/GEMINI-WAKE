@@ -346,6 +346,15 @@ fun UsageLimitVsCacheComparisonCard(
                             )
                         }
                     }
+                    Text(
+                        text = "${maxOf(metrics.activeTurnCount, metrics.bufferedUserTurnsCount)} / ${metrics.maxBufferTurns} turns • Floor ${metrics.lowWatermarkTurns} | High ${metrics.highWatermarkTurns}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("comparison_card_turn_watermark_text")
+                    )
                 }
             }
         }

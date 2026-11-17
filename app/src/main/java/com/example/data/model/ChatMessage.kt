@@ -81,8 +81,19 @@ data class ChatMessage(
     val lastSyncedAt: Long = 0L, // Epoch ms when last synchronized with Cloud Firestore
 
     @ColumnInfo(name = "isDeleted", defaultValue = "0")
-    val isDeleted: Boolean = false // Soft-delete tombstone flag for hybrid cloud sync
+    val isDeleted: Boolean = false, // Soft-delete tombstone flag for hybrid cloud sync
+
+    @ColumnInfo(name = "audioTrackUri")
+    val audioTrackUri: String? = null // URI for the generated TTS audio track
 ) {
+    val imageUri: String?
+        get() = if (attachmentMimeType?.startsWith("image/") == true ||
+            attachmentUri?.let { uriStr ->
+                val lower = uriStr.lowercase()
+                lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".gif")
+            } == true
+        ) attachmentUri else null
+
     val resolvedRemoteId: String
         get() = remoteId?.takeIf { it.isNotBlank() } ?: "msg_$id"
 

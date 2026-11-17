@@ -1,6 +1,6 @@
 {
-  "name": "Gemini Wake",
-  "description": "Gemini voice-activated assistant that jumps directly to your chosen chat upon hearing your custom wake word.",
+  "name": "Gemi",
+  "description": "Gemi voice-activated AI assistant with integrated Floating Nexus Workspace Suite, multi-format document engine, and optional hardware-encrypted Vault.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

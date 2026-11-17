@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
@@ -49,6 +50,7 @@ object WakeWordDataStoreManager {
     const val DEFAULT_WAKE_WORD_SENSITIVITY = 0.78f
 
     val KEY_CUSTOM_WAKE_WORD_PHRASE = stringPreferencesKey("custom_wake_word_phrase")
+    val KEY_VOICE_SENSITIVITY = floatPreferencesKey("voice_sensitivity")
     val KEY_CUSTOM_WAKE_WORD_SENSITIVITY = floatPreferencesKey("custom_wake_word_sensitivity")
     val KEY_WAKE_WORD_DETECTION_SENSITIVITY = floatPreferencesKey("wake_word_detection_sensitivity")
     val KEY_SCREEN_OFF_BATTERY_SAVER_ENABLED = booleanPreferencesKey("screen_off_battery_saver_enabled")
@@ -62,6 +64,13 @@ object WakeWordDataStoreManager {
 
     private val _wakeWordSensitivityState = MutableStateFlow(DEFAULT_WAKE_WORD_SENSITIVITY)
     val wakeWordSensitivityState: StateFlow<Float> = _wakeWordSensitivityState.asStateFlow()
+
+    /**
+     * Reactive [StateFlow] of the user-adjustable Voice Sensitivity threshold (`0.50f..0.98f`)
+     * backed by Jetpack [DataStore].
+     */
+    val voiceSensitivityState: StateFlow<Float>
+        get() = wakeWordSensitivityState
 
     private val _screenOffBatterySaverState = MutableStateFlow(false)
     val screenOffBatterySaverState: StateFlow<Boolean> = _screenOffBatterySaverState.asStateFlow()
@@ -110,7 +119,14 @@ object WakeWordDataStoreManager {
                 _customWakeWordState.value = phrase
                 phrase
             }
+            .distinctUntilChanged()
     }
+
+    /**
+     * Observes the user-adjustable Voice Sensitivity threshold (`0.50f..0.98f`) for wake-word detection
+     * from Jetpack [DataStore].
+     */
+    fun observeVoiceSensitivity(context: Context): Flow<Float> = observeWakeWordSensitivity(context)
 
     /**
      * Observes the wake word detection sensitivity threshold (`0.50f..0.98f`) from Jetpack [DataStore].
@@ -122,12 +138,14 @@ object WakeWordDataStoreManager {
                 emit(emptyPreferences())
             }
             .map { preferences ->
-                val sensitivity = (preferences[KEY_WAKE_WORD_DETECTION_SENSITIVITY]
+                val sensitivity = (preferences[KEY_VOICE_SENSITIVITY]
+                    ?: preferences[KEY_WAKE_WORD_DETECTION_SENSITIVITY]
                     ?: preferences[KEY_CUSTOM_WAKE_WORD_SENSITIVITY]
                     ?: AppSettingsManager.getCustomWakeWordSensitivity(appContext)).coerceIn(0.50f, 0.98f)
                 _wakeWordSensitivityState.value = sensitivity
                 sensitivity
             }
+            .distinctUntilChanged()
     }
 
     /**
@@ -144,7 +162,8 @@ object WakeWordDataStoreManager {
                     ?.trim()
                     ?.takeIf { it.isNotBlank() }
                     ?: AppSettingsManager.getCustomWakeWordPhrase(appContext)
-                val sensitivity = (preferences[KEY_WAKE_WORD_DETECTION_SENSITIVITY]
+                val sensitivity = (preferences[KEY_VOICE_SENSITIVITY]
+                    ?: preferences[KEY_WAKE_WORD_DETECTION_SENSITIVITY]
                     ?: preferences[KEY_CUSTOM_WAKE_WORD_SENSITIVITY]
                     ?: AppSettingsManager.getCustomWakeWordSensitivity(appContext)).coerceIn(0.50f, 0.98f)
                 val targetChatId = preferences[KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID]?.takeIf { it > 0L }
@@ -164,7 +183,23 @@ object WakeWordDataStoreManager {
                 _customWakeWordConfigState.value = config
                 config
             }
+            .distinctUntilChanged { old, new ->
+                old.phrase == new.phrase &&
+                    old.sensitivity == new.sensitivity &&
+                    old.targetChatId == new.targetChatId &&
+                    old.screenOffBatterySaverEnabled == new.screenOffBatterySaverEnabled
+            }
     }
+
+    /**
+     * Persists the user-adjustable Voice Sensitivity threshold (`0.50f..0.98f`) for wake-word detection
+     * into Jetpack [DataStore] and synchronizes it with [AppSettingsManager], [WakeWordVoiceService],
+     * and [com.example.voice.LocalKeywordSpotterEngine].
+     */
+    suspend fun saveVoiceSensitivity(
+        context: Context,
+        sensitivity: Float
+    ): Float = saveWakeWordSensitivity(context, sensitivity)
 
     /**
      * Persists the wake word detection sensitivity threshold (`0.50f..0.98f`) into Jetpack [DataStore]
@@ -183,6 +218,7 @@ object WakeWordDataStoreManager {
         runCatching {
             kotlinx.coroutines.withTimeoutOrNull(1500L) {
                 resolveDataStore(appContext).edit { preferences ->
+                    preferences[KEY_VOICE_SENSITIVITY] = coercedSensitivity
                     preferences[KEY_WAKE_WORD_DETECTION_SENSITIVITY] = coercedSensitivity
                     preferences[KEY_CUSTOM_WAKE_WORD_SENSITIVITY] = coercedSensitivity
                     preferences[KEY_CUSTOM_WAKE_WORD_UPDATED_AT_MS] = now
@@ -208,8 +244,18 @@ object WakeWordDataStoreManager {
             context = appContext,
             sensitivity = coercedSensitivity
         )
+        com.example.voice.LocalKeywordSpotterEngine.syncConfiguration(
+            customWakePhrase = currentPhrase,
+            sensitivityThreshold = coercedSensitivity,
+            targetChatId = currentChatId
+        )
         return coercedSensitivity
     }
+
+    /**
+     * Reads the current Voice Sensitivity threshold (`0.50f..0.98f`) from Jetpack [DataStore].
+     */
+    suspend fun getVoiceSensitivity(context: Context): Float = getWakeWordSensitivity(context)
 
     /**
      * Reads the current wake word detection sensitivity threshold from Jetpack [DataStore].
@@ -239,6 +285,7 @@ object WakeWordDataStoreManager {
             kotlinx.coroutines.withTimeoutOrNull(1500L) {
                 resolveDataStore(appContext).edit { preferences ->
                     preferences[KEY_CUSTOM_WAKE_WORD_PHRASE] = sanitized
+                    preferences[KEY_VOICE_SENSITIVITY] = coercedSensitivity
                     preferences[KEY_CUSTOM_WAKE_WORD_SENSITIVITY] = coercedSensitivity
                     preferences[KEY_WAKE_WORD_DETECTION_SENSITIVITY] = coercedSensitivity
                     preferences[KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID] = chatId ?: -1L
@@ -283,6 +330,7 @@ object WakeWordDataStoreManager {
                 _screenOffBatterySaverState.value = enabled
                 enabled
             }
+            .distinctUntilChanged()
     }
 
     /**
@@ -349,6 +397,7 @@ object WakeWordDataStoreManager {
                     preferences[KEY_SELECTED_FIRESTORE_WAKE_CHAT_DOC_ID] = remoteDocId
                     preferences[KEY_SELECTED_FIRESTORE_WAKE_CHAT_TITLE] = chatTitle
                     preferences[KEY_CUSTOM_WAKE_WORD_PHRASE] = resolvedPhrase
+                    preferences[KEY_VOICE_SENSITIVITY] = coercedSensitivity
                     preferences[KEY_CUSTOM_WAKE_WORD_SENSITIVITY] = coercedSensitivity
                     preferences[KEY_WAKE_WORD_DETECTION_SENSITIVITY] = coercedSensitivity
                     preferences[KEY_CUSTOM_WAKE_WORD_UPDATED_AT_MS] = now

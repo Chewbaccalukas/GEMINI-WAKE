@@ -142,6 +142,7 @@ class WakeWordManager(
 
     private val _hasAudioFocus = MutableStateFlow(false)
     val hasAudioFocus: StateFlow<Boolean> = _hasAudioFocus.asStateFlow()
+    private val hasActiveAudioFocusOwnership = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val _isTextInputFocused = MutableStateFlow(false)
     val isTextInputFocused: StateFlow<Boolean> = _isTextInputFocused.asStateFlow()
@@ -516,6 +517,18 @@ class WakeWordManager(
         const val INITIAL_BACKOFF_MS = 500L
         const val MAX_BACKOFF_MS = 4000L
 
+        val BUILTIN_PHONETIC_WAKE_VARIANTS: List<String> = listOf(
+            "gemi",
+            "hey gemi",
+            "ok gemi",
+            "jimmy",
+            "jamie",
+            "gemma",
+            "gemini",
+            "jenny",
+            "semi"
+        )
+
         /**
          * Computes exponential backoff delay (500ms -> 1000ms -> 2000ms -> 4000ms)
          * when AudioRecord fails to initialize (-20 / NO_INIT) so the reader thread
@@ -526,7 +539,12 @@ class WakeWordManager(
             return (INITIAL_BACKOFF_MS * (1L shl safeAttempt)).coerceAtMost(MAX_BACKOFF_MS)
         }
 
-        fun configureRecognizerIntent(intent: Intent, callingPackage: String? = null): Intent {
+        fun configureRecognizerIntent(
+            intent: Intent,
+            callingPackage: String? = null,
+            possiblyCompleteSilenceMs: Long = 3000L,
+            completeSilenceMs: Long = 5000L
+        ): Intent {
             // Strictly strip any activity task flags (such as FLAG_ACTIVITY_NEW_TASK) from the
             // foreground SpeechRecognizer intent so Android 14 / Samsung One UI never treats
             // in-process SpeechRecognizer binding as a background task transition.
@@ -547,21 +565,21 @@ class WakeWordManager(
             }
             intent.putExtra(
                 android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                3000L
+                possiblyCompleteSilenceMs
             )
             intent.putExtra(
                 android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                5000L
+                completeSilenceMs
             )
             intent.putExtra(
                 android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
                 3000L
             )
-            val completeSilenceMs = intent.getLongExtra(
+            val resolvedCompleteSilenceMs = intent.getLongExtra(
                 android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
                 -1L
             )
-            val possiblyCompleteSilenceMs = intent.getLongExtra(
+            val resolvedPossiblyCompleteSilenceMs = intent.getLongExtra(
                 android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
                 -1L
             )
@@ -570,8 +588,8 @@ class WakeWordManager(
                 -1L
             )
             val intentTrace =
-                "EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS=${completeSilenceMs}ms " +
-                    "EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS=${possiblyCompleteSilenceMs}ms " +
+                "EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS=${resolvedCompleteSilenceMs}ms " +
+                    "EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS=${resolvedPossiblyCompleteSilenceMs}ms " +
                     "EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS=${minLengthMs}ms " +
                     "callingPackage=${callingPackage ?: "none"} flags=0x${Integer.toHexString(intent.flags)}"
             Log.d(TAG, "[SR-Trace] stage=RECOGNIZER_INTENT_CONFIGURED | $intentTrace")
@@ -761,8 +779,8 @@ class WakeWordManager(
         /** 500ms debounce before re-arming listening on AUDIOFOCUS_GAIN. */
         const val AUDIOFOCUS_GAIN_DEBOUNCE_MS = 500L
 
-        /** Strict 1500ms debounce for windowFocus changes to prevent rapid start/stop cycling on transient focus losses. */
-        const val WINDOW_FOCUS_DEBOUNCE_MS = 1500L
+        /** Fast 150ms settle window for windowFocus changes to eliminate focus-return dead zones. */
+        const val WINDOW_FOCUS_DEBOUNCE_MS = 150L
     }
 
     @Volatile
@@ -777,7 +795,11 @@ class WakeWordManager(
     private var windowFocusDebounceJob: kotlinx.coroutines.Job? = null
 
     private val audioFocusGainRunnable = Runnable {
-        if (_hasAudioFocus.value) {
+        if (_hasAudioFocus.value &&
+            !isExternalSpeechRecognizerActive &&
+            !WakeWordVoiceService.isExternalSpeechRecognizerActive.value &&
+            !WakeWordVoiceService.isForegroundCoordinatorOwningMic
+        ) {
             maybeResumeAfterYield()
         }
     }
@@ -836,6 +858,7 @@ class WakeWordManager(
     var onWakeAudioHandoff: ((ByteArray) -> Unit)? = null
     var onStopSpeechRecognizerForWakeHandoff: (() -> Unit)? = null
     var onWakeForceReset: ((chatId: Long, chatTitle: String, keyword: String, sanitizedQuery: String?) -> Unit)? = null
+    var onChatTurnCompleted: (() -> Unit)? = null
     var onSpeechStarted: (() -> Unit)? = null
     var onSilenceCutoffDetected: (() -> Unit)? = null
     var onKeywordProcessing: ((ShortArray) -> Unit)? = null
@@ -968,7 +991,14 @@ class WakeWordManager(
      * Requests AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE before acquiring AudioRecord.
      */
     fun requestExclusiveAudioFocus(): Boolean {
+        if (isExternalSpeechRecognizerActive ||
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
+            WakeWordVoiceService.isForegroundCoordinatorOwningMic
+        ) {
+            return false
+        }
         val manager = audioManager ?: return false
+        WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs = System.currentTimeMillis()
         return try {
             val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val attrs = AudioAttributes.Builder()
@@ -990,6 +1020,7 @@ class WakeWordManager(
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
                 )
             }
+            hasActiveAudioFocusOwnership.set(true)
             val granted = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             val responseLabel = WakeWordVoiceService.formatAudioFocusRequestResult(res)
             appendDiagnosticTraceLog(
@@ -1011,9 +1042,19 @@ class WakeWordManager(
 
     /**
      * Abandons AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE when releasing AudioRecord.
+     * Strictly idempotent so duplicate handoff calls when focus is already abandoned are no-ops.
      */
     fun abandonExclusiveAudioFocus() {
-        val manager = audioManager ?: return
+        val hadOwnership = hasActiveAudioFocusOwnership.getAndSet(false)
+        val hadAudioFocusFlag = _hasAudioFocus.value
+        if (!hadOwnership && !hadAudioFocusFlag) {
+            return
+        }
+        val manager = audioManager ?: run {
+            _hasAudioFocus.value = false
+            WakeWordVoiceService.setExclusiveAudioFocusState(false)
+            return
+        }
         try {
             val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 audioFocusRequest?.let { manager.abandonAudioFocusRequest(it) }
@@ -1054,6 +1095,24 @@ class WakeWordManager(
             )
             return
         }
+        val coordinatorOrSameProcessActive = isExternalSpeechRecognizerActive ||
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
+            WakeWordVoiceService.isForegroundCoordinatorOwningMic ||
+            WakeWordVoiceService.isSameProcessAudioFocusBounce()
+        val isAudioFocusGain = focusChange == AudioManager.AUDIOFOCUS_GAIN ||
+            focusChange == AudioManager.AUDIOFOCUS_GAIN_TRANSIENT ||
+            focusChange == AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+        if (coordinatorOrSameProcessActive && focusChange != AudioManager.AUDIOFOCUS_LOSS && !isAudioFocusGain) {
+            mainHandler.removeCallbacks(audioFocusGainRunnable)
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT && (audioRecord != null || isRecording)) {
+                releaseAudioRecordHardware(stopForegroundService = false)
+            }
+            appendDiagnosticTraceLog(
+                stage = "AUDIOFOCUS_CALLBACK",
+                details = "response=$responseLabel ignoredForCoordinator=true (extSrActive=$isExternalSpeechRecognizerActive coordinatorOwnsMic=${WakeWordVoiceService.isForegroundCoordinatorOwningMic})"
+            )
+            return
+        }
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
@@ -1070,7 +1129,9 @@ class WakeWordManager(
                 if (_isListening.value) {
                     stopAndReleaseForYield("Paused for external audio focus")
                 }
-                onAudioFocusChangeCallback?.invoke(focusChange)
+                if (!coordinatorOrSameProcessActive) {
+                    onAudioFocusChangeCallback?.invoke(focusChange)
+                }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 // Do NOT yield audio focus on CAN_DUCK — keep handsFreeMode and listening active
@@ -1089,11 +1150,24 @@ class WakeWordManager(
                 )
                 _hasAudioFocus.value = true
                 WakeWordVoiceService.setExclusiveAudioFocusState(true)
-                onAudioFocusChangeCallback?.invoke(focusChange)
-                mainHandler.removeCallbacks(audioFocusGainRunnable)
-                mainHandler.postDelayed(audioFocusGainRunnable, AUDIOFOCUS_GAIN_DEBOUNCE_MS)
+                if (!coordinatorOrSameProcessActive) {
+                    onAudioFocusChangeCallback?.invoke(focusChange)
+                    mainHandler.removeCallbacks(audioFocusGainRunnable)
+                    mainHandler.postDelayed(audioFocusGainRunnable, AUDIOFOCUS_GAIN_DEBOUNCE_MS)
+                }
             }
         }
+    }
+
+    /**
+     * Clears text-input focus and transient window-focus pause latches immediately before
+     * an explicit manual mic tap or wake-word dictation handoff.
+     */
+    fun clearTextInputFocusPauseForVoiceStart() {
+        _isTextInputFocused.value = false
+        isTransientFocusLoss = false
+        hasActiveWindowFocus = true
+        WakeWordVoiceService.clearInputFocusPaused()
     }
 
     /**
@@ -1105,7 +1179,11 @@ class WakeWordManager(
         val previous = _isTextInputFocused.value
         if (focused == previous) return
         _isTextInputFocused.value = focused
-        if (_isUserVoiceTurn.value) {
+        if (_isUserVoiceTurn.value ||
+            isExternalSpeechRecognizerActive ||
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
+            WakeWordVoiceService.isForegroundCoordinatorOwningMic
+        ) {
             return
         }
         if (focused) {
@@ -1160,8 +1238,15 @@ class WakeWordManager(
 
     private fun maybeResumeAfterYield() {
         if (isTransitioningAudioState) return
-        if (_isUserVoiceTurn.value) {
-            Log.d(TAG, "Suppressing maybeResumeAfterYield while isUserVoiceTurn=true")
+        if (_isUserVoiceTurn.value ||
+            isExternalSpeechRecognizerActive ||
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
+            WakeWordVoiceService.isForegroundCoordinatorOwningMic
+        ) {
+            Log.d(
+                TAG,
+                "Suppressing maybeResumeAfterYield while userVoiceTurn=${_isUserVoiceTurn.value} extSrActive=$isExternalSpeechRecognizerActive coordinatorOwnsMic=${WakeWordVoiceService.isForegroundCoordinatorOwningMic}"
+            )
             return
         }
         if (_isTextInputFocused.value || _isExternalMicActive.value) return
@@ -1556,6 +1641,7 @@ class WakeWordManager(
      */
     fun completeChatTurnAndReleaseMic() {
         _isUserVoiceTurn.value = false
+        onChatTurnCompleted?.invoke()
         isTransitioningAudioState = true
         WakeWordVoiceService.isTransitioningAudioState = true
         try {
@@ -1579,8 +1665,15 @@ class WakeWordManager(
      */
     fun restartWakeListeningAfterTurn() {
         if (!_isHandsFreeMode.value) return
-        if (_isUserVoiceTurn.value) {
-            Log.d(TAG, "Suppressing restartWakeListeningAfterTurn while isUserVoiceTurn=true")
+        if (_isUserVoiceTurn.value ||
+            isExternalSpeechRecognizerActive ||
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
+            WakeWordVoiceService.isForegroundCoordinatorOwningMic
+        ) {
+            Log.d(
+                TAG,
+                "Suppressing restartWakeListeningAfterTurn while userVoiceTurn=${_isUserVoiceTurn.value} extSrActive=$isExternalSpeechRecognizerActive coordinatorOwnsMic=${WakeWordVoiceService.isForegroundCoordinatorOwningMic}"
+            )
             return
         }
         transitionToPassiveListening()
@@ -2061,7 +2154,11 @@ class WakeWordManager(
      * Room-persisted WakeWord entries, ChatSession wake words, and default wake triggers.
      * Returns WakePhraseMatchResult with the matched ChatSession, wake word, and scrubbed follow-up query.
      */
-    fun matchWakePhraseInTranscript(transcript: String): WakePhraseMatchResult? {
+    fun matchWakePhraseInTranscript(
+        transcript: String,
+        peakRmsDbOverride: Float? = null,
+        uiPostureOverride: String? = null
+    ): WakePhraseMatchResult? {
         val normalized = transcript.trim()
         if (normalized.isEmpty()) return null
 
@@ -2079,6 +2176,16 @@ class WakeWordManager(
             return null
         }
         if (_isSleepMode.value) {
+            return null
+        }
+
+        // Evaluate custom tracker wake triggers, spoken variable/schedule commands,
+        // and interactive voice confirmation ("Confirm" / "Cancel") before routing to chat
+        if (com.example.tracker.ProgrammableTrackerManager.evaluateSpokenUtteranceForConfirmationOrTracking(
+                context = context,
+                rawTranscript = normalized
+            )
+        ) {
             return null
         }
 
@@ -2141,30 +2248,85 @@ class WakeWordManager(
             }
         }
 
-        // 2. Check default wake phrases ("hey gemini", "hey jimmy", "ok gemini", "gemini", "jimmy", "open")
-        val defaultPhrases = listOf(
-            "hey gemini",
-            "ok gemini",
-            "okay gemini",
-            "hi gemini",
-            "hey jimmy",
-            "ok jimmy",
-            "okay jimmy",
-            "hi jimmy",
-            "gemini",
-            "jimmy",
-            "open"
-        )
-        for (phrase in defaultPhrases) {
-            val regex = Regex("""^${Regex.escape(phrase)}\b[\s,.:;!?-]*""", RegexOption.IGNORE_CASE)
+        // 2. Check normalized built-in phonetic variants ("gemi", "hey gemi", "ok gemi", "jimmy", "jamie", "gemma", "gemini", "jenny", "semi"),
+        //    persisted custom wake aliases from DataStore, and default wake phrases
+        val dataStoreThreshold = com.example.util.AppSettingsManager.getWakeWordSensitivityThreshold(context)
+        val environmentPreset = com.example.util.AppSettingsManager.getWakeWordEnvironmentPreset(context)
+        val customAliases = com.example.util.AppSettingsManager.getCustomWakeAliases(context)
+        val effectivePosture = uiPostureOverride ?: WakeWordVoiceService.resolveCurrentUiPostureLabel()
+        val effectivePeakRmsDb = peakRmsDbOverride ?: _audioRmsDb.value.takeIf { it > 0f } ?: (environmentPreset.minVadRmsDb + 12f)
+
+        // Enforce far-field / environment VAD gate when an explicit acoustic RMS reading is supplied
+        if (peakRmsDbOverride != null && peakRmsDbOverride < environmentPreset.minVadRmsDb) {
+            WakeNearMissDiagnosticsRegistry.recordEvaluation(
+                heardText = normalized,
+                matchedOrClosestPhrase = BUILTIN_PHONETIC_WAKE_VARIANTS.first(),
+                confidenceScore = 0f,
+                threshold = dataStoreThreshold,
+                peakRmsDb = peakRmsDbOverride,
+                environmentPreset = environmentPreset,
+                outcome = WakeEvaluationOutcome.BELOW_VAD_RMS,
+                uiPosture = effectivePosture
+            )
+            return null
+        }
+
+        val defaultAndAliasPhrases = buildList {
+            addAll(customAliases.sortedByDescending { it.length })
+            addAll(BUILTIN_PHONETIC_WAKE_VARIANTS)
+            addAll(
+                listOf(
+                    "hey gemini",
+                    "ok gemini",
+                    "okay gemini",
+                    "hi gemini",
+                    "hey gemi",
+                    "ok gemi",
+                    "okay gemi",
+                    "hi gemi",
+                    "hey jimmy",
+                    "ok jimmy",
+                    "okay jimmy",
+                    "hi jimmy",
+                    "hey jamie",
+                    "hey gemma",
+                    "hey jenny",
+                    "hey semi",
+                    "gemini",
+                    "gemi",
+                    "jimmy",
+                    "jamie",
+                    "gemma",
+                    "jenny",
+                    "semi",
+                    "open"
+                )
+            )
+        }.map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase(java.util.Locale.US) }
+            .sortedByDescending { it.length }
+
+        for (phrase in defaultAndAliasPhrases) {
+            val regex = Regex("""^(?:hey\s+|ok\s+|okay\s+|hi\s+)?${Regex.escape(phrase)}\b[\s,.:;!?-]*""", RegexOption.IGNORE_CASE)
             val match = regex.find(lower)
             if (match != null) {
                 val targetChat = activeChats.firstOrNull { it.isDefaultWakeChat } ?: activeChats.firstOrNull()
                 val remainder = normalized.substring(match.range.last + 1).trim()
                 val scrubbedQuery = AudioCommandSanitizer.stripWakeWordTrigger(
                     rawText = remainder,
-                    customWakeWords = listOfNotNull(phrase, targetChat?.wakeWord)
+                    customWakeWords = (listOfNotNull(phrase, targetChat?.wakeWord) + customAliases + BUILTIN_PHONETIC_WAKE_VARIANTS).distinct()
                 ).takeIf { it.isNotBlank() }
+                WakeNearMissDiagnosticsRegistry.recordEvaluation(
+                    heardText = normalized,
+                    matchedOrClosestPhrase = phrase,
+                    confidenceScore = 1.0f,
+                    threshold = dataStoreThreshold,
+                    peakRmsDb = effectivePeakRmsDb,
+                    environmentPreset = environmentPreset,
+                    outcome = WakeEvaluationOutcome.MATCHED,
+                    uiPosture = effectivePosture
+                )
                 return WakePhraseMatchResult(
                     matchedChat = targetChat,
                     matchedWakeWord = targetChat?.wakeWord?.ifBlank { phrase } ?: phrase,
@@ -2173,28 +2335,48 @@ class WakeWordManager(
             }
         }
 
-        // 3. Sensitivity-scaled fuzzy prefix match on configured wake words (using each wake word's individual sensitivity) and active chats
+        // 3. Sensitivity-scaled fuzzy prefix match on configured wake words, active chats, phonetic variants, and custom aliases
         val strippedSalutation = normalized.replace(Regex("""^(?:hey|ok|okay|hi)\s+""", RegexOption.IGNORE_CASE), "").trim()
         val candidateTexts = listOf(normalized, strippedSalutation).distinct()
+        var bestScoreSeen = 0f
+        var bestTargetSeen = BUILTIN_PHONETIC_WAKE_VARIANTS.first()
 
         for (candidate in candidateTexts) {
             val words = candidate.split(Regex("\\s+")).filter { it.isNotBlank() }
             if (words.isEmpty()) continue
-            val globalThreshold = wakeWordSensitivity.coerceIn(0.50f, 0.98f)
+            val globalThreshold = minOf(
+                wakeWordSensitivity.coerceIn(0.40f, 0.98f),
+                dataStoreThreshold.coerceIn(0.40f, 0.95f)
+            )
 
             for (configured in enabledConfigured) {
                 val wake = configured.phrase.trim()
                 val wakeWordsList = wake.split(Regex("\\s+")).filter { it.isNotBlank() }
                 if (words.size >= wakeWordsList.size) {
                     val prefix = words.take(wakeWordsList.size).joinToString(" ")
-                    val effectiveThreshold = configured.sensitivity.coerceIn(0.50f, 0.98f)
-                    if (AudioCommandSanitizer.computePhraseSimilarity(prefix, wake) >= effectiveThreshold) {
+                    val effectiveThreshold = minOf(configured.sensitivity.coerceIn(0.40f, 0.98f), dataStoreThreshold)
+                    val sim = AudioCommandSanitizer.computePhraseSimilarity(prefix, wake)
+                    if (sim > bestScoreSeen) {
+                        bestScoreSeen = sim
+                        bestTargetSeen = wake
+                    }
+                    if (sim >= effectiveThreshold) {
                         val targetChat = resolveTargetChatForWakeWord(configured)
                         val remainder = words.drop(wakeWordsList.size).joinToString(" ").trim()
                         val scrubbedQuery = AudioCommandSanitizer.stripWakeWordTrigger(
                             rawText = remainder,
                             customWakeWords = listOfNotNull(wake, targetChat?.wakeWord).distinct()
                         ).takeIf { it.isNotBlank() }
+                        WakeNearMissDiagnosticsRegistry.recordEvaluation(
+                            heardText = normalized,
+                            matchedOrClosestPhrase = wake,
+                            confidenceScore = sim,
+                            threshold = effectiveThreshold,
+                            peakRmsDb = effectivePeakRmsDb,
+                            environmentPreset = environmentPreset,
+                            outcome = WakeEvaluationOutcome.MATCHED,
+                            uiPosture = effectivePosture
+                        )
                         return WakePhraseMatchResult(
                             matchedChat = targetChat,
                             matchedWakeWord = wake,
@@ -2216,12 +2398,27 @@ class WakeWordManager(
                 val wakeWordsList = wake.split(Regex("\\s+")).filter { it.isNotBlank() }
                 if (words.size >= wakeWordsList.size) {
                     val prefix = words.take(wakeWordsList.size).joinToString(" ")
-                    if (AudioCommandSanitizer.computePhraseSimilarity(prefix, wake) >= globalThreshold) {
+                    val sim = AudioCommandSanitizer.computePhraseSimilarity(prefix, wake)
+                    if (sim > bestScoreSeen) {
+                        bestScoreSeen = sim
+                        bestTargetSeen = wake
+                    }
+                    if (sim >= globalThreshold) {
                         val remainder = words.drop(wakeWordsList.size).joinToString(" ").trim()
                         val scrubbedQuery = AudioCommandSanitizer.stripWakeWordTrigger(
                             rawText = remainder,
                             customWakeWords = listOf(wake)
                         ).takeIf { it.isNotBlank() }
+                        WakeNearMissDiagnosticsRegistry.recordEvaluation(
+                            heardText = normalized,
+                            matchedOrClosestPhrase = wake,
+                            confidenceScore = sim,
+                            threshold = globalThreshold,
+                            peakRmsDb = effectivePeakRmsDb,
+                            environmentPreset = environmentPreset,
+                            outcome = WakeEvaluationOutcome.MATCHED,
+                            uiPosture = effectivePosture
+                        )
                         return WakePhraseMatchResult(
                             matchedChat = chat,
                             matchedWakeWord = wake,
@@ -2230,9 +2427,80 @@ class WakeWordManager(
                     }
                 }
             }
+
+            // Fuzzy match against phonetic variants + custom aliases using wakeWordSensitivityThreshold (0.40f..0.95f)
+            val fuzzyAliasTargets = (customAliases + BUILTIN_PHONETIC_WAKE_VARIANTS)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase(java.util.Locale.US) }
+            for (aliasPhrase in fuzzyAliasTargets) {
+                val aliasWords = aliasPhrase.split(Regex("\\s+")).filter { it.isNotBlank() }
+                if (words.size >= aliasWords.size) {
+                    val prefix = words.take(aliasWords.size).joinToString(" ")
+                    val sim = AudioCommandSanitizer.computePhraseSimilarity(prefix, aliasPhrase)
+                    if (sim > bestScoreSeen) {
+                        bestScoreSeen = sim
+                        bestTargetSeen = aliasPhrase
+                    }
+                    if (sim >= dataStoreThreshold) {
+                        val targetChat = activeChats.firstOrNull { it.isDefaultWakeChat } ?: activeChats.firstOrNull()
+                        val remainder = words.drop(aliasWords.size).joinToString(" ").trim()
+                        val scrubbedQuery = AudioCommandSanitizer.stripWakeWordTrigger(
+                            rawText = remainder,
+                            customWakeWords = (listOfNotNull(aliasPhrase, targetChat?.wakeWord) + customAliases + BUILTIN_PHONETIC_WAKE_VARIANTS).distinct()
+                        ).takeIf { it.isNotBlank() }
+                        WakeNearMissDiagnosticsRegistry.recordEvaluation(
+                            heardText = normalized,
+                            matchedOrClosestPhrase = aliasPhrase,
+                            confidenceScore = sim,
+                            threshold = dataStoreThreshold,
+                            peakRmsDb = effectivePeakRmsDb,
+                            environmentPreset = environmentPreset,
+                            outcome = WakeEvaluationOutcome.MATCHED,
+                            uiPosture = effectivePosture
+                        )
+                        return WakePhraseMatchResult(
+                            matchedChat = targetChat,
+                            matchedWakeWord = aliasPhrase,
+                            followUpQuery = scrubbedQuery
+                        )
+                    }
+                }
+            }
         }
 
+        WakeNearMissDiagnosticsRegistry.recordEvaluation(
+            heardText = normalized,
+            matchedOrClosestPhrase = bestTargetSeen,
+            confidenceScore = bestScoreSeen,
+            threshold = dataStoreThreshold,
+            peakRmsDb = effectivePeakRmsDb,
+            environmentPreset = environmentPreset,
+            outcome = if (bestScoreSeen >= 0.28f) WakeEvaluationOutcome.NEAR_MISS else WakeEvaluationOutcome.REJECTED,
+            uiPosture = effectivePosture
+        )
         return null
+    }
+
+    /**
+     * Evaluates a spoken candidate against built-in phonetic variants, custom DataStore wake aliases,
+     * and configured wake words at [thresholdOverride] (defaulting to DataStore `wakeWordSensitivityThreshold`,
+     * `0.40f..0.95f`), logging every evaluation into [WakeNearMissDiagnosticsRegistry].
+     */
+    fun evaluateWakeCandidateWithDiagnostics(
+        heardText: String,
+        peakRmsDb: Float? = null,
+        uiPostureOverride: String? = null,
+        thresholdOverride: Float? = null
+    ): WakePhraseMatchResult? {
+        if (thresholdOverride != null) {
+            com.example.util.AppSettingsManager.setWakeWordSensitivityThreshold(context, thresholdOverride)
+        }
+        return matchWakePhraseInTranscript(
+            transcript = heardText,
+            peakRmsDbOverride = peakRmsDb,
+            uiPostureOverride = uiPostureOverride
+        )
     }
 
     fun isRecognitionAvailable(): Boolean {
@@ -2397,15 +2665,39 @@ class WakeWordManager(
         } catch (e: IllegalArgumentException) {
             _audioRecordInitFailureCount.incrementAndGet()
             Log.w(TAG, "IllegalArgumentException initializing AudioRecord (source=$preferredSource): ${e.message}")
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceException(
+                component = "WakeWordManager",
+                operation = "createInitializedAudioRecord",
+                throwable = e,
+                metadata = mapOf("audio_source" to preferredSource.toString())
+            )
         } catch (e: IllegalStateException) {
             _audioRecordInitFailureCount.incrementAndGet()
             Log.w(TAG, "IllegalStateException initializing AudioRecord (source=$preferredSource): ${e.message}")
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceException(
+                component = "WakeWordManager",
+                operation = "createInitializedAudioRecord",
+                throwable = e,
+                metadata = mapOf("audio_source" to preferredSource.toString())
+            )
         } catch (e: UnsupportedOperationException) {
             _audioRecordInitFailureCount.incrementAndGet()
             Log.w(TAG, "UnsupportedOperationException initializing AudioRecord (source=$preferredSource): ${e.message}")
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceException(
+                component = "WakeWordManager",
+                operation = "createInitializedAudioRecord",
+                throwable = e,
+                metadata = mapOf("audio_source" to preferredSource.toString())
+            )
         } catch (t: Throwable) {
             _audioRecordInitFailureCount.incrementAndGet()
             Log.w(TAG, "Native failure initializing AudioRecord (source=$preferredSource): ${t.message}")
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceException(
+                component = "WakeWordManager",
+                operation = "createInitializedAudioRecord",
+                throwable = t,
+                metadata = mapOf("audio_source" to preferredSource.toString())
+            )
         }
         return null to MediaRecorder.AudioSource.MIC
     }
@@ -2416,6 +2708,10 @@ class WakeWordManager(
      */
     private fun releaseAudioRecordHardware(stopForegroundService: Boolean) {
         val threadToJoin: Thread?
+        val recordToRelease: AudioRecord?
+        val aecToRelease: AcousticEchoCanceler?
+        val nsToRelease: NoiseSuppressor?
+
         synchronized(audioRecordMutex) {
             isRecording = false
             isSpeechActive = false
@@ -2423,65 +2719,85 @@ class WakeWordManager(
             threadToJoin = recordingThread
             recordingThread = null
 
-            try {
-                acousticEchoCanceler?.enabled = false
-                acousticEchoCanceler?.release()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error releasing AcousticEchoCanceler", e)
-            }
+            aecToRelease = acousticEchoCanceler
             acousticEchoCanceler = null
             _isEchoCancelerActive.value = false
 
-            try {
-                noiseSuppressor?.enabled = false
-                noiseSuppressor?.release()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error releasing NoiseSuppressor", e)
-            }
+            nsToRelease = noiseSuppressor
             noiseSuppressor = null
 
-            val existingRecord = audioRecord
+            recordToRelease = audioRecord
             audioRecord = null
             WakeWordVoiceService.isAppRecordingActive = false
 
-            if (existingRecord != null) {
-                WakeWordVoiceService.registerOwnAudioSessionId(existingRecord.audioSessionId)
+            if (threadToJoin != null && Thread.currentThread() != threadToJoin) {
+                threadToJoin.interrupt()
+            }
+
+            if (recordToRelease != null) {
+                WakeWordVoiceService.registerOwnAudioSessionId(recordToRelease.audioSessionId)
                 try {
-                    if (existingRecord.state == AudioRecord.STATE_INITIALIZED) {
-                        existingRecord.stop()
+                    if (recordToRelease.state == AudioRecord.STATE_INITIALIZED &&
+                        recordToRelease.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                    ) {
+                        recordToRelease.stop()
                     }
                 } catch (e: IllegalStateException) {
                     Log.w(TAG, "IllegalStateException stopping AudioRecord: ${e.message}")
                 } catch (e: Exception) {
                     Log.e(TAG, "Error stopping AudioRecord", e)
                 }
+                if (aecToRelease != null) {
+                    try {
+                        aecToRelease.enabled = false
+                        aecToRelease.release()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Error releasing AcousticEchoCanceler", e)
+                    }
+                }
+                if (nsToRelease != null) {
+                    try {
+                        nsToRelease.enabled = false
+                        nsToRelease.release()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Error releasing NoiseSuppressor", e)
+                    }
+                }
                 try {
-                    existingRecord.release()
+                    recordToRelease.release()
                 } catch (e: Exception) {
                     Log.e(TAG, "Error releasing AudioRecord", e)
                 }
                 _activeAudioRecordCount.updateAndGet { count -> (count - 1).coerceAtLeast(0) }
+            } else {
+                if (aecToRelease != null) {
+                    runCatching {
+                        aecToRelease.enabled = false
+                        aecToRelease.release()
+                    }
+                }
+                if (nsToRelease != null) {
+                    runCatching {
+                        nsToRelease.enabled = false
+                        nsToRelease.release()
+                    }
+                }
             }
             _isListening.value = false
             _audioRmsDb.value = 0f
         }
 
-        if (threadToJoin != null && Thread.currentThread() != threadToJoin) {
-            threadToJoin.interrupt()
+        val isOnMainLooper = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        if (!isOnMainLooper && threadToJoin != null && Thread.currentThread() != threadToJoin && threadToJoin.isAlive) {
             try {
-                threadToJoin.join(200)
+                threadToJoin.join(80)
             } catch (_: InterruptedException) {}
         }
 
         abandonExclusiveAudioFocus()
 
         if (stopForegroundService) {
-            try {
-                val stopIntent = Intent(context, WakeWordVoiceService::class.java).apply {
-                    action = WakeWordVoiceService.ACTION_STOP_VOICE_SERVICE
-                }
-                context.startService(stopIntent)
-            } catch (_: Exception) {}
+            WakeWordVoiceService.stopServiceSafely(context)
         }
     }
 
@@ -2534,8 +2850,11 @@ class WakeWordManager(
                 transitionToPassiveListening()
             }
 
-            // Mutual Exclusion: if SpeechRecognizer is active, release any lingering AudioRecord and do not open a new one
-            if (isExternalSpeechRecognizerActive) {
+            // Mutual Exclusion: if SpeechRecognizer or foreground Coordinator owns the mic, release any lingering AudioRecord and do not open a new one
+            if (isExternalSpeechRecognizerActive ||
+                WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
+                WakeWordVoiceService.isForegroundCoordinatorOwningMic
+            ) {
                 if (audioRecord != null || isRecording) {
                     releaseAudioRecordHardware(stopForegroundService = false)
                 }
@@ -2639,9 +2958,19 @@ class WakeWordManager(
                         }
                     } catch (e: IllegalStateException) {
                         Log.e(TAG, "IllegalStateException calling AudioRecord.startRecording()", e)
+                        com.example.util.VoiceCrashlyticsMonitor.recordVoiceException(
+                            component = "WakeWordManager",
+                            operation = "startRecording",
+                            throwable = e
+                        )
                         false
                     } catch (t: Throwable) {
                         Log.e(TAG, "Native error calling AudioRecord.startRecording()", t)
+                        com.example.util.VoiceCrashlyticsMonitor.recordVoiceException(
+                            component = "WakeWordManager",
+                            operation = "startRecording",
+                            throwable = t
+                        )
                         false
                     }
 
@@ -2715,6 +3044,12 @@ class WakeWordManager(
                                             Log.e(
                                                 TAG,
                                                 "Aborting AudioRecord capture after $initRetryAttempt failed recovery attempts (readSize=$readSize)"
+                                            )
+                                            com.example.util.VoiceCrashlyticsMonitor.recordVoiceAnomaly(
+                                                component = "WakeWordManager",
+                                                operation = "audioRecord.read.circuitBreaker",
+                                                reason = "Aborted AudioRecord capture after $initRetryAttempt failed recovery attempts (readSize=$readSize)",
+                                                metadata = mapOf("read_size" to readSize.toString())
                                             )
                                             isRecording = false
                                             _isListening.value = false
@@ -2929,7 +3264,7 @@ class WakeWordManager(
                             }
                             }
                         } finally {
-                            if (isIntentionallyPaused || _isSleepMode.value) {
+                            if (isIntentionallyPaused || _isSleepMode.value || isExternalSpeechRecognizerActive) {
                                 releaseAudioRecordHardware(stopForegroundService = false)
                             }
                         }
@@ -2996,5 +3331,82 @@ class WakeWordManager(
             audioManager?.unregisterAudioRecordingCallback(audioRecordingCallback)
         } catch (_: Exception) {}
         stopContinuousListening()
+    }
+}
+
+enum class WakeEvaluationOutcome(val displayBadge: String) {
+    MATCHED("MATCHED"),
+    NEAR_MISS("NEAR-MISS"),
+    BELOW_VAD_RMS("LOW-RMS"),
+    REJECTED("REJECTED")
+}
+
+data class WakeNearMissDiagnosticEntry(
+    val id: Long,
+    val uiPosture: String,
+    val heardText: String,
+    val matchedOrClosestPhrase: String,
+    val confidenceScore: Float,
+    val threshold: Float,
+    val peakRmsDb: Float,
+    val environmentPreset: com.example.util.WakeWordEnvironmentPreset,
+    val outcome: WakeEvaluationOutcome,
+    val timestampEpochMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Thread-safe bounded 25-entry ring buffer logging wake-word & near-miss evaluations across
+ * `"Bare Home/Chat"` vs `"Overlay/Shade/Background"` UI postures for `SettingsDiagnosticsTab`.
+ */
+object WakeNearMissDiagnosticsRegistry {
+    const val MAX_DIAGNOSTIC_ENTRIES = 25
+
+    private val lock = Any()
+    private var nextId = 1L
+    private val ringBuffer = ArrayDeque<WakeNearMissDiagnosticEntry>(MAX_DIAGNOSTIC_ENTRIES)
+
+    private val _entriesFlow = MutableStateFlow<List<WakeNearMissDiagnosticEntry>>(emptyList())
+    val entriesFlow: StateFlow<List<WakeNearMissDiagnosticEntry>> = _entriesFlow.asStateFlow()
+
+    fun recordEvaluation(
+        heardText: String,
+        matchedOrClosestPhrase: String,
+        confidenceScore: Float,
+        threshold: Float,
+        peakRmsDb: Float,
+        environmentPreset: com.example.util.WakeWordEnvironmentPreset =
+            com.example.util.AppSettingsManager.wakeWordEnvironmentPresetState.value,
+        outcome: WakeEvaluationOutcome,
+        uiPosture: String = WakeWordVoiceService.resolveCurrentUiPostureLabel(),
+        timestampEpochMs: Long = System.currentTimeMillis()
+    ): WakeNearMissDiagnosticEntry {
+        val entry = synchronized(lock) {
+            val created = WakeNearMissDiagnosticEntry(
+                id = nextId++,
+                uiPosture = uiPosture,
+                heardText = heardText.trim(),
+                matchedOrClosestPhrase = matchedOrClosestPhrase.trim().ifBlank { "gemi" },
+                confidenceScore = confidenceScore.coerceIn(0f, 1f),
+                threshold = threshold.coerceIn(0.40f, 0.98f),
+                peakRmsDb = peakRmsDb.coerceAtLeast(0f),
+                environmentPreset = environmentPreset,
+                outcome = outcome,
+                timestampEpochMs = timestampEpochMs
+            )
+            ringBuffer.addFirst(created)
+            while (ringBuffer.size > MAX_DIAGNOSTIC_ENTRIES) {
+                ringBuffer.removeLast()
+            }
+            _entriesFlow.value = ringBuffer.toList()
+            created
+        }
+        return entry
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            ringBuffer.clear()
+            _entriesFlow.value = emptyList()
+        }
     }
 }

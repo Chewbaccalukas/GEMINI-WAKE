@@ -3,15 +3,38 @@ package com.example.util
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
 import com.example.bridge.LocalSyncRelayServer
 import com.example.cache.ChatMemoryBufferManager
 import com.example.coupler.ChromeBridgeSocketManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.io.File
 
 private const val TAG = "AppSettingsManager"
+
+val Context.studioSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = AppSettingsManager.STUDIO_SETTINGS_DATASTORE_NAME
+)
 
 /**
  * Result summary of a [AppSettingsManager.forceResetAndClear] system hygiene execution.
@@ -66,8 +89,85 @@ object AppSettingsManager {
     const val KEY_ADVENTURE_STEALTH_MODE = "adventure_stealth_mode_enabled"
     const val KEY_PINNED_FRIEND_UIDS = "adventure_pinned_friend_uids_csv"
     const val KEY_LOCAL_ADVENTURER_UID = "adventure_local_adventurer_uid"
+    const val KEY_GEMINI_MODEL_TIER = "gemini_model_tier"
+    const val KEY_USE_GOOGLE_SEARCH = "use_google_search"
+    const val KEY_USE_GOOGLE_MAPS = "use_google_maps"
+    const val KEY_ASSISTANT_VOICE_ENABLED = "assistant_voice_enabled"
+    const val KEY_ASSISTANT_VOICE_VOLUME = "assistant_voice_volume"
+    const val KEY_USER_TURN_BUFFER_LIMIT = "user_turn_buffer_limit"
+    const val KEY_MAX_BUFFER_TURNS = "max_buffer_turns"
+    const val KEY_PINNED_MESSAGE_IDS = "pinned_message_ids_csv"
+    const val MIN_CONFIGURABLE_BUFFER_TURNS = 15
+    const val MAX_CONFIGURABLE_BUFFER_TURNS = 100
+    const val DEFAULT_MAX_BUFFER_TURNS = 100
+    val PRESET_BUFFER_TURN_LIMITS = listOf(15, 50, 80, 100)
+    const val KEY_REQUIRE_STARTUP_LOCK = "require_startup_lock"
+    const val KEY_REQUIRE_VAULT_LOCK = "require_vault_lock"
+    const val KEY_NEXUS_OVERLAY_MODE = "nexus_overlay_mode"
+    const val KEY_NEXUS_WINDOW_NORM_X = "nexus_window_norm_x"
+    const val KEY_NEXUS_WINDOW_NORM_Y = "nexus_window_norm_y"
+    const val KEY_NEXUS_TAB_VISIBLE = "nexus_tab_visible"
+    const val KEY_NEXUS_QUICK_BAR_VISIBLE = "nexus_quick_bar_visible"
+    const val KEY_NEXUS_QUICK_BAR_COLLAPSED = "nexus_quick_bar_collapsed"
+    const val KEY_CHAT_TEXT_SIZE_MODE = "chat_text_size_mode"
+    const val KEY_CHAT_LAST_READ_MAP = "chat_last_read_timestamps_map"
+    const val KEY_SYNC_THREAD_LAST_READ_MAP = "sync_thread_last_read_timestamps_map"
+    const val KEY_CHAT_PROFILE_TAB_VISIBLE = "chat_profile_tab_visible"
+    const val KEY_CHAT_PROFILE_TAB_PINNED = "chat_profile_tab_pinned"
+    const val KEY_CHAT_PROFILE_AUTO_HIDE_ENABLED = "chat_profile_auto_hide_enabled"
+    const val KEY_NOTIFICATION_DELIVERY_MODE = "notification_delivery_mode"
+    const val STUDIO_SETTINGS_DATASTORE_NAME = "gemi_studio_settings"
+    const val KEY_LOCAL_STUDIO_STORAGE_LIMIT_MB = "local_studio_storage_limit_mb"
+    const val DEFAULT_LOCAL_STUDIO_STORAGE_LIMIT_MB = 1536L
+    const val KEY_STUDIO_DRIVE_UPLOAD_WIFI_ONLY = "studio_drive_upload_wifi_only"
+    const val DEFAULT_STUDIO_DRIVE_UPLOAD_WIFI_ONLY = true
+    const val KEY_STUDIO_LIFECYCLE_LOGGING_ENABLED = "studio_lifecycle_logging_enabled"
+    const val DEFAULT_STUDIO_LIFECYCLE_LOGGING_ENABLED = true
+    const val KEY_CRASHLYTICS_COLLECTION_ENABLED = "crashlytics_collection_enabled"
+    const val DEFAULT_CRASHLYTICS_COLLECTION_ENABLED = true
+    const val KEY_CRASHLYTICS_VERBOSE_VOICE_LOGS_ENABLED = "crashlytics_verbose_voice_logs_enabled"
+    const val DEFAULT_CRASHLYTICS_VERBOSE_VOICE_LOGS_ENABLED = true
+    const val DEFAULT_NEXUS_OVERLAY_MODE = "MINIMIZED_PILL"
+    const val DEFAULT_NEXUS_TAB_VISIBLE = true
+    const val DEFAULT_NEXUS_QUICK_BAR_VISIBLE = true
+    const val DEFAULT_NEXUS_QUICK_BAR_COLLAPSED = false
+    const val DEFAULT_CHAT_PROFILE_TAB_VISIBLE = true
+    const val DEFAULT_CHAT_PROFILE_TAB_PINNED = false
+    const val DEFAULT_CHAT_PROFILE_AUTO_HIDE_ENABLED = true
+    const val DEFAULT_USER_TURN_BUFFER_LIMIT = 100
     const val DEFAULT_CUSTOM_WAKE_WORD_PHRASE = "Hey Gemini"
     const val DEFAULT_CUSTOM_WAKE_WORD_SENSITIVITY = 0.78f
+    const val KEY_WAKE_WORD_SENSITIVITY_THRESHOLD = "wake_word_sensitivity_threshold_v34"
+    const val MIN_WAKE_WORD_SENSITIVITY_THRESHOLD = 0.40f
+    const val MAX_WAKE_WORD_SENSITIVITY_THRESHOLD = 0.95f
+    const val DEFAULT_WAKE_WORD_SENSITIVITY_THRESHOLD = 0.60f
+    const val KEY_WAKE_WORD_ENVIRONMENT_PRESET = "wake_word_environment_preset_v34"
+    const val KEY_CUSTOM_WAKE_ALIASES = "custom_wake_aliases_csv_v34"
+    const val KEY_DICTATION_SILENCE_THRESHOLD_SEC = "dictation_silence_threshold_sec_v41"
+    const val MIN_DICTATION_SILENCE_THRESHOLD_SEC = 0
+    const val MAX_DICTATION_SILENCE_THRESHOLD_SEC = 15
+    const val DEFAULT_DICTATION_SILENCE_THRESHOLD_SEC = 5
+    val PRESET_DICTATION_SILENCE_THRESHOLDS_SEC = listOf(0, 3, 5, 8, 10, 15)
+    const val KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION = "auto_send_after_manual_mic_dictation"
+    const val DEFAULT_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION = false
+    const val KEY_CHAT_RESPONSE_DAZZLER_ENABLED = "chat_response_dazzler_enabled"
+    const val DEFAULT_CHAT_RESPONSE_DAZZLER_ENABLED = true
+    const val KEY_CHAT_RESPONSE_DAZZLER_INTENSITY = "chat_response_dazzler_intensity"
+    const val KEY_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED = "chat_response_dazzler_haptic_enabled"
+    const val DEFAULT_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED = true
+    const val KEY_VOICE_RESPONSE_DELAY_MS = "voice_response_delay_ms_v46"
+    const val MIN_VOICE_RESPONSE_DELAY_MS = 0L
+    const val MAX_VOICE_RESPONSE_DELAY_MS = 1000L
+    const val DEFAULT_VOICE_RESPONSE_DELAY_MS = 180L
+    val PRESET_VOICE_RESPONSE_DELAYS_MS = listOf(0L, 180L, 400L, 800L)
+    const val KEY_SILENT_DEBUG_OVERLAY_ENABLED = "silent_debug_overlay_enabled_v46"
+    const val DEFAULT_SILENT_DEBUG_OVERLAY_ENABLED = false
+    const val KEY_SILENT_DEBUG_HUD_NORM_X = "silent_debug_hud_norm_x_v46"
+    const val KEY_SILENT_DEBUG_HUD_NORM_Y = "silent_debug_hud_norm_y_v46"
+    const val DEFAULT_SILENT_DEBUG_HUD_NORM_X = 0.03f
+    const val DEFAULT_SILENT_DEBUG_HUD_NORM_Y = 0.08f
+    const val KEY_WAKE_WORD_STARTER_PROMPT_MAP = "wake_word_starter_prompt_map_v46"
+    const val KEY_WAKE_WORD_NEW_CHAT_TITLE_MAP = "wake_word_new_chat_title_map_v46"
 
     const val DEFAULT_BATTERY_CAPACITY_MAH = 4300f
     const val BASE_IDLE_APP_DRAIN_MA = 145f
@@ -165,17 +265,527 @@ object AppSettingsManager {
     private val _customWakeWordSensitivity = MutableStateFlow(DEFAULT_CUSTOM_WAKE_WORD_SENSITIVITY)
     val customWakeWordSensitivity: StateFlow<Float> = _customWakeWordSensitivity.asStateFlow()
 
+    private val _geminiModelTier = MutableStateFlow(GeminiModelTier.STANDARD)
+    val geminiModelTier: StateFlow<GeminiModelTier> = _geminiModelTier.asStateFlow()
+
+    private val _useGoogleSearch = MutableStateFlow(false)
+    val useGoogleSearch: StateFlow<Boolean> = _useGoogleSearch.asStateFlow()
+
+    private val _useGoogleMaps = MutableStateFlow(false)
+    val useGoogleMaps: StateFlow<Boolean> = _useGoogleMaps.asStateFlow()
+
+    private val _assistantVoiceEnabled = MutableStateFlow(true)
+    val assistantVoiceEnabled: StateFlow<Boolean> = _assistantVoiceEnabled.asStateFlow()
+
+    private val _assistantVoiceVolume = MutableStateFlow(1.0f)
+    val assistantVoiceVolume: StateFlow<Float> = _assistantVoiceVolume.asStateFlow()
+
+    private val _userTurnBufferLimit = MutableStateFlow(DEFAULT_USER_TURN_BUFFER_LIMIT)
+    val userTurnBufferLimit: StateFlow<Int> = _userTurnBufferLimit.asStateFlow()
+
+    private val _maxBufferTurnsState = MutableStateFlow(DEFAULT_MAX_BUFFER_TURNS)
+    val maxBufferTurnsState: StateFlow<Int> = _maxBufferTurnsState.asStateFlow()
+
+    private val _pinnedMessageIds = MutableStateFlow<Set<Long>>(emptySet())
+    val pinnedMessageIds: StateFlow<Set<Long>> = _pinnedMessageIds.asStateFlow()
+
+    private val _requireStartupLock = MutableStateFlow(false)
+    val requireStartupLock: StateFlow<Boolean> = _requireStartupLock.asStateFlow()
+
+    private val _requireVaultLock = MutableStateFlow(false)
+    val requireVaultLock: StateFlow<Boolean> = _requireVaultLock.asStateFlow()
+
+    private val _nexusOverlayMode = MutableStateFlow(DEFAULT_NEXUS_OVERLAY_MODE)
+    val nexusOverlayMode: StateFlow<String> = _nexusOverlayMode.asStateFlow()
+
+    private val _nexusWindowNormX = MutableStateFlow(0.04f)
+    val nexusWindowNormX: StateFlow<Float> = _nexusWindowNormX.asStateFlow()
+
+    private val _nexusWindowNormY = MutableStateFlow(0.14f)
+    val nexusWindowNormY: StateFlow<Float> = _nexusWindowNormY.asStateFlow()
+
+    private val _nexusTabVisible = MutableStateFlow(DEFAULT_NEXUS_TAB_VISIBLE)
+    val nexusTabVisible: StateFlow<Boolean> = _nexusTabVisible.asStateFlow()
+
+    private val _nexusQuickBarVisible = MutableStateFlow(DEFAULT_NEXUS_QUICK_BAR_VISIBLE)
+    val nexusQuickBarVisible: StateFlow<Boolean> = _nexusQuickBarVisible.asStateFlow()
+
+    private val _nexusQuickBarCollapsed = MutableStateFlow(DEFAULT_NEXUS_QUICK_BAR_COLLAPSED)
+    val nexusQuickBarCollapsed: StateFlow<Boolean> = _nexusQuickBarCollapsed.asStateFlow()
+
+    private val _chatTextSizeMode = MutableStateFlow(ChatTextSizeMode.COMPACT)
+    val chatTextSizeMode: StateFlow<ChatTextSizeMode> = _chatTextSizeMode.asStateFlow()
+
+    private val _chatLastReadMap = MutableStateFlow<Map<Long, Long>>(emptyMap())
+    val chatLastReadMap: StateFlow<Map<Long, Long>> = _chatLastReadMap.asStateFlow()
+
+    private val _syncThreadLastReadMap = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val syncThreadLastReadMap: StateFlow<Map<String, Long>> = _syncThreadLastReadMap.asStateFlow()
+
+    private val _chatProfileTabVisible = MutableStateFlow(DEFAULT_CHAT_PROFILE_TAB_VISIBLE)
+    val chatProfileTabVisible: StateFlow<Boolean> = _chatProfileTabVisible.asStateFlow()
+
+    private val _chatProfileTabPinned = MutableStateFlow(DEFAULT_CHAT_PROFILE_TAB_PINNED)
+    val chatProfileTabPinned: StateFlow<Boolean> = _chatProfileTabPinned.asStateFlow()
+
+    private val _chatProfileAutoHideEnabled = MutableStateFlow(DEFAULT_CHAT_PROFILE_AUTO_HIDE_ENABLED)
+    val chatProfileAutoHideEnabled: StateFlow<Boolean> = _chatProfileAutoHideEnabled.asStateFlow()
+
+    private val _notificationDeliveryMode = MutableStateFlow(NotificationDeliveryMode.AUDIBLE)
+    val notificationDeliveryMode: StateFlow<NotificationDeliveryMode> = _notificationDeliveryMode.asStateFlow()
+
+    private val _activeCriticalDazzleAlert = MutableStateFlow<CriticalDazzleAlertState?>(null)
+    val activeCriticalDazzleAlert: StateFlow<CriticalDazzleAlertState?> = _activeCriticalDazzleAlert.asStateFlow()
+
+    private val _crashlyticsCollectionEnabled = MutableStateFlow(DEFAULT_CRASHLYTICS_COLLECTION_ENABLED)
+    val crashlyticsCollectionEnabled: StateFlow<Boolean> = _crashlyticsCollectionEnabled.asStateFlow()
+
+    private val _crashlyticsVerboseVoiceLogsEnabled = MutableStateFlow(DEFAULT_CRASHLYTICS_VERBOSE_VOICE_LOGS_ENABLED)
+    val crashlyticsVerboseVoiceLogsEnabled: StateFlow<Boolean> = _crashlyticsVerboseVoiceLogsEnabled.asStateFlow()
+
+    private val LOCAL_STUDIO_STORAGE_LIMIT_MB = longPreferencesKey(KEY_LOCAL_STUDIO_STORAGE_LIMIT_MB)
+    private val STUDIO_DRIVE_UPLOAD_WIFI_ONLY = booleanPreferencesKey(KEY_STUDIO_DRIVE_UPLOAD_WIFI_ONLY)
+    private val STUDIO_LIFECYCLE_LOGGING_ENABLED = booleanPreferencesKey(KEY_STUDIO_LIFECYCLE_LOGGING_ENABLED)
+    private val MAX_BUFFER_TURNS_PREF = intPreferencesKey(KEY_MAX_BUFFER_TURNS)
+    private val PINNED_MESSAGE_IDS_PREF = stringPreferencesKey(KEY_PINNED_MESSAGE_IDS)
+    private val WAKE_SENSITIVITY_THRESHOLD_PREF = floatPreferencesKey(KEY_WAKE_WORD_SENSITIVITY_THRESHOLD)
+    private val WAKE_ENV_PRESET_PREF = stringPreferencesKey(KEY_WAKE_WORD_ENVIRONMENT_PRESET)
+    private val CUSTOM_WAKE_ALIASES_PREF = stringPreferencesKey(KEY_CUSTOM_WAKE_ALIASES)
+    private val DICTATION_SILENCE_THRESHOLD_SEC_PREF = intPreferencesKey(KEY_DICTATION_SILENCE_THRESHOLD_SEC)
+    private val AUTO_SEND_AFTER_MANUAL_MIC_DICTATION_PREF = booleanPreferencesKey(KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION)
+
+    private val _wakeWordSensitivityThresholdState = MutableStateFlow(DEFAULT_WAKE_WORD_SENSITIVITY_THRESHOLD)
+    val wakeWordSensitivityThresholdState: StateFlow<Float> = _wakeWordSensitivityThresholdState.asStateFlow()
+
+    private val _wakeWordEnvironmentPresetState = MutableStateFlow(WakeWordEnvironmentPreset.RELAXED_FAR_FIELD)
+    val wakeWordEnvironmentPresetState: StateFlow<WakeWordEnvironmentPreset> = _wakeWordEnvironmentPresetState.asStateFlow()
+
+    private val _customWakeAliasesState = MutableStateFlow<Set<String>>(emptySet())
+    val customWakeAliasesState: StateFlow<Set<String>> = _customWakeAliasesState.asStateFlow()
+
+    private val _dictationSilenceThresholdSecState = MutableStateFlow(DEFAULT_DICTATION_SILENCE_THRESHOLD_SEC)
+    val dictationSilenceThresholdSecState: StateFlow<Int> = _dictationSilenceThresholdSecState.asStateFlow()
+
+    private val _autoSendAfterManualMicDictationState = MutableStateFlow(DEFAULT_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION)
+    val autoSendAfterManualMicDictationState: StateFlow<Boolean> = _autoSendAfterManualMicDictationState.asStateFlow()
+
+    private val _chatResponseDazzlerEnabled = MutableStateFlow(DEFAULT_CHAT_RESPONSE_DAZZLER_ENABLED)
+    val chatResponseDazzlerEnabled: StateFlow<Boolean> = _chatResponseDazzlerEnabled.asStateFlow()
+
+    private val _chatResponseDazzlerIntensity = MutableStateFlow(DazzlerWaveIntensity.SUBTLE)
+    val chatResponseDazzlerIntensity: StateFlow<DazzlerWaveIntensity> = _chatResponseDazzlerIntensity.asStateFlow()
+
+    private val _chatResponseDazzlerHapticEnabled = MutableStateFlow(DEFAULT_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED)
+    val chatResponseDazzlerHapticEnabled: StateFlow<Boolean> = _chatResponseDazzlerHapticEnabled.asStateFlow()
+
+    private val _voiceResponseDelayMs = MutableStateFlow(DEFAULT_VOICE_RESPONSE_DELAY_MS)
+    val voiceResponseDelayMs: StateFlow<Long> = _voiceResponseDelayMs.asStateFlow()
+
+    private val _silentDebugOverlayEnabled = MutableStateFlow(DEFAULT_SILENT_DEBUG_OVERLAY_ENABLED)
+    val silentDebugOverlayEnabled: StateFlow<Boolean> = _silentDebugOverlayEnabled.asStateFlow()
+
+    private val _silentDebugHudNormX = MutableStateFlow(DEFAULT_SILENT_DEBUG_HUD_NORM_X)
+    val silentDebugHudNormX: StateFlow<Float> = _silentDebugHudNormX.asStateFlow()
+
+    private val _silentDebugHudNormY = MutableStateFlow(DEFAULT_SILENT_DEBUG_HUD_NORM_Y)
+    val silentDebugHudNormY: StateFlow<Float> = _silentDebugHudNormY.asStateFlow()
+
+    private val _wakeWordStarterPromptMap = MutableStateFlow<Map<String, String>>(emptyMap())
+    val wakeWordStarterPromptMap: StateFlow<Map<String, String>> = _wakeWordStarterPromptMap.asStateFlow()
+
+    private val _wakeWordNewChatTitleMap = MutableStateFlow<Map<String, String>>(emptyMap())
+    val wakeWordNewChatTitleMap: StateFlow<Map<String, String>> = _wakeWordNewChatTitleMap.asStateFlow()
+
+    private val CHAT_RESPONSE_DAZZLER_ENABLED_PREF = booleanPreferencesKey(KEY_CHAT_RESPONSE_DAZZLER_ENABLED)
+    private val CHAT_RESPONSE_DAZZLER_INTENSITY_PREF = stringPreferencesKey(KEY_CHAT_RESPONSE_DAZZLER_INTENSITY)
+    private val CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED_PREF = booleanPreferencesKey(KEY_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED)
+    private val VOICE_RESPONSE_DELAY_MS_PREF = longPreferencesKey(KEY_VOICE_RESPONSE_DELAY_MS)
+    private val SILENT_DEBUG_OVERLAY_ENABLED_PREF = booleanPreferencesKey(KEY_SILENT_DEBUG_OVERLAY_ENABLED)
+
+    private val settingsIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var appContextRef: Context? = null
+
+    private val _boundStudioDataStore = MutableStateFlow<DataStore<Preferences>?>(null)
+
+    private val _localStudioStorageLimitMbState = MutableStateFlow(DEFAULT_LOCAL_STUDIO_STORAGE_LIMIT_MB)
+    val localStudioStorageLimitMbState: StateFlow<Long> = _localStudioStorageLimitMbState.asStateFlow()
+
+    private val _studioDriveUploadWifiOnlyState = MutableStateFlow(DEFAULT_STUDIO_DRIVE_UPLOAD_WIFI_ONLY)
+    val studioDriveUploadWifiOnlyState: StateFlow<Boolean> = _studioDriveUploadWifiOnlyState.asStateFlow()
+
+    private val _studioLifecycleLoggingEnabledState = MutableStateFlow(DEFAULT_STUDIO_LIFECYCLE_LOGGING_ENABLED)
+    val studioLifecycleLoggingEnabledState: StateFlow<Boolean> = _studioLifecycleLoggingEnabledState.asStateFlow()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val localStudioStorageLimitMb: Flow<Long> = _boundStudioDataStore
+        .flatMapLatest { dataStore ->
+            if (dataStore != null) {
+                dataStore.data
+                    .catch { emit(emptyPreferences()) }
+                    .map { preferences ->
+                        val resolved = preferences[LOCAL_STUDIO_STORAGE_LIMIT_MB]
+                            ?: _localStudioStorageLimitMbState.value
+                        _localStudioStorageLimitMbState.value = resolved
+                        resolved
+                    }
+            } else {
+                _localStudioStorageLimitMbState
+            }
+        }
+        .distinctUntilChanged()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val studioDriveUploadWifiOnly: Flow<Boolean> = _boundStudioDataStore
+        .flatMapLatest { dataStore ->
+            if (dataStore != null) {
+                dataStore.data
+                    .catch { emit(emptyPreferences()) }
+                    .map { preferences ->
+                        val resolved = preferences[STUDIO_DRIVE_UPLOAD_WIFI_ONLY]
+                            ?: _studioDriveUploadWifiOnlyState.value
+                        _studioDriveUploadWifiOnlyState.value = resolved
+                        resolved
+                    }
+            } else {
+                _studioDriveUploadWifiOnlyState
+            }
+        }
+        .distinctUntilChanged()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val studioLifecycleLoggingEnabled: Flow<Boolean> = _boundStudioDataStore
+        .flatMapLatest { dataStore ->
+            if (dataStore != null) {
+                dataStore.data
+                    .catch { emit(emptyPreferences()) }
+                    .map { preferences ->
+                        val resolved = preferences[STUDIO_LIFECYCLE_LOGGING_ENABLED]
+                            ?: _studioLifecycleLoggingEnabledState.value
+                        _studioLifecycleLoggingEnabledState.value = resolved
+                        resolved
+                    }
+            } else {
+                _studioLifecycleLoggingEnabledState
+            }
+        }
+        .distinctUntilChanged()
+
+    private fun bindStudioDataStore(context: Context): DataStore<Preferences> {
+        val appContext = context.applicationContext ?: context
+        appContextRef = appContext
+        val ds = appContext.studioSettingsDataStore
+        if (_boundStudioDataStore.value !== ds) {
+            _boundStudioDataStore.value = ds
+        }
+        return ds
+    }
+
+    fun observeLocalStudioStorageLimitMb(context: Context): Flow<Long> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val resolved = preferences[LOCAL_STUDIO_STORAGE_LIMIT_MB]
+                    ?: prefs(context).takeIf { it.contains(KEY_LOCAL_STUDIO_STORAGE_LIMIT_MB) }
+                        ?.getLong(KEY_LOCAL_STUDIO_STORAGE_LIMIT_MB, DEFAULT_LOCAL_STUDIO_STORAGE_LIMIT_MB)
+                    ?: DEFAULT_LOCAL_STUDIO_STORAGE_LIMIT_MB
+                _localStudioStorageLimitMbState.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
+    fun observeStudioDriveUploadWifiOnly(context: Context): Flow<Boolean> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val resolved = preferences[STUDIO_DRIVE_UPLOAD_WIFI_ONLY]
+                    ?: prefs(context).takeIf { it.contains(KEY_STUDIO_DRIVE_UPLOAD_WIFI_ONLY) }
+                        ?.getBoolean(KEY_STUDIO_DRIVE_UPLOAD_WIFI_ONLY, DEFAULT_STUDIO_DRIVE_UPLOAD_WIFI_ONLY)
+                    ?: DEFAULT_STUDIO_DRIVE_UPLOAD_WIFI_ONLY
+                _studioDriveUploadWifiOnlyState.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
+    fun observeStudioLifecycleLoggingEnabled(context: Context): Flow<Boolean> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val resolved = preferences[STUDIO_LIFECYCLE_LOGGING_ENABLED]
+                    ?: prefs(context).takeIf { it.contains(KEY_STUDIO_LIFECYCLE_LOGGING_ENABLED) }
+                        ?.getBoolean(KEY_STUDIO_LIFECYCLE_LOGGING_ENABLED, DEFAULT_STUDIO_LIFECYCLE_LOGGING_ENABLED)
+                    ?: DEFAULT_STUDIO_LIFECYCLE_LOGGING_ENABLED
+                _studioLifecycleLoggingEnabledState.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val maxBufferTurns: Flow<Int> = _boundStudioDataStore
+        .flatMapLatest { dataStore ->
+            if (dataStore != null) {
+                dataStore.data
+                    .catch { emit(emptyPreferences()) }
+                    .map { preferences ->
+                        val resolved = (preferences[MAX_BUFFER_TURNS_PREF] ?: _maxBufferTurnsState.value)
+                            .coerceIn(MIN_CONFIGURABLE_BUFFER_TURNS, MAX_CONFIGURABLE_BUFFER_TURNS)
+                        _maxBufferTurnsState.value = resolved
+                        resolved
+                    }
+            } else {
+                _maxBufferTurnsState
+            }
+        }
+        .distinctUntilChanged()
+
+    fun observeMaxBufferTurns(context: Context): Flow<Int> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val raw = preferences[MAX_BUFFER_TURNS_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_MAX_BUFFER_TURNS) }
+                        ?.getInt(KEY_MAX_BUFFER_TURNS, DEFAULT_MAX_BUFFER_TURNS)
+                    ?: DEFAULT_MAX_BUFFER_TURNS
+                val resolved = raw.coerceIn(MIN_CONFIGURABLE_BUFFER_TURNS, MAX_CONFIGURABLE_BUFFER_TURNS)
+                _maxBufferTurnsState.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
+    fun observePinnedMessageIds(context: Context): Flow<Set<Long>> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val rawCsv = preferences[PINNED_MESSAGE_IDS_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_PINNED_MESSAGE_IDS) }
+                        ?.getString(KEY_PINNED_MESSAGE_IDS, "")
+                    ?: ""
+                val resolved = parseFavoriteIds(rawCsv)
+                _pinnedMessageIds.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
+    fun observeWakeWordSensitivityThreshold(context: Context): Flow<Float> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val raw = preferences[WAKE_SENSITIVITY_THRESHOLD_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_WAKE_WORD_SENSITIVITY_THRESHOLD) }
+                        ?.getFloat(KEY_WAKE_WORD_SENSITIVITY_THRESHOLD, DEFAULT_WAKE_WORD_SENSITIVITY_THRESHOLD)
+                    ?: DEFAULT_WAKE_WORD_SENSITIVITY_THRESHOLD
+                val resolved = raw.coerceIn(MIN_WAKE_WORD_SENSITIVITY_THRESHOLD, MAX_WAKE_WORD_SENSITIVITY_THRESHOLD)
+                _wakeWordSensitivityThresholdState.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
+    fun observeWakeWordEnvironmentPreset(context: Context): Flow<WakeWordEnvironmentPreset> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val raw = preferences[WAKE_ENV_PRESET_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_WAKE_WORD_ENVIRONMENT_PRESET) }
+                        ?.getString(KEY_WAKE_WORD_ENVIRONMENT_PRESET, WakeWordEnvironmentPreset.RELAXED_FAR_FIELD.name)
+                    ?: WakeWordEnvironmentPreset.RELAXED_FAR_FIELD.name
+                val resolved = WakeWordEnvironmentPreset.fromName(raw)
+                _wakeWordEnvironmentPresetState.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
+    fun observeCustomWakeAliases(context: Context): Flow<Set<String>> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val raw = preferences[CUSTOM_WAKE_ALIASES_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_CUSTOM_WAKE_ALIASES) }
+                        ?.getString(KEY_CUSTOM_WAKE_ALIASES, "")
+                    ?: ""
+                val resolved = parseCustomWakeAliases(raw)
+                _customWakeAliasesState.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
+    fun observeDictationSilenceThresholdSec(context: Context): Flow<Int> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val raw = preferences[DICTATION_SILENCE_THRESHOLD_SEC_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_DICTATION_SILENCE_THRESHOLD_SEC) }
+                        ?.getInt(KEY_DICTATION_SILENCE_THRESHOLD_SEC, DEFAULT_DICTATION_SILENCE_THRESHOLD_SEC)
+                    ?: DEFAULT_DICTATION_SILENCE_THRESHOLD_SEC
+                val clamped = raw.coerceIn(MIN_DICTATION_SILENCE_THRESHOLD_SEC, MAX_DICTATION_SILENCE_THRESHOLD_SEC)
+                _dictationSilenceThresholdSecState.value = clamped
+                clamped
+            }
+            .distinctUntilChanged()
+    }
+
+    fun observeAutoSendAfterManualMicDictation(context: Context): Flow<Boolean> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val resolved = preferences[AUTO_SEND_AFTER_MANUAL_MIC_DICTATION_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION) }
+                        ?.getBoolean(KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION, DEFAULT_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION)
+                    ?: DEFAULT_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION
+                _autoSendAfterManualMicDictationState.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
+    suspend fun setLocalStudioStorageLimitMb(limitMb: Long) {
+        val sanitized = limitMb.coerceAtLeast(1L)
+        _localStudioStorageLimitMbState.value = sanitized
+        appContextRef?.let { ctx ->
+            prefs(ctx).edit().putLong(KEY_LOCAL_STUDIO_STORAGE_LIMIT_MB, sanitized).apply()
+        }
+        val ds = _boundStudioDataStore.value ?: appContextRef?.let { bindStudioDataStore(it) }
+        if (ds != null) {
+            ds.edit { preferences ->
+                preferences[LOCAL_STUDIO_STORAGE_LIMIT_MB] = sanitized
+            }
+        }
+    }
+
+    suspend fun setLocalStudioStorageLimitMb(context: Context, limitMb: Long) {
+        bindStudioDataStore(context)
+        setLocalStudioStorageLimitMb(limitMb)
+    }
+
+    fun getLocalStudioStorageLimitMb(context: Context): Long {
+        ensureInitialized(context)
+        return _localStudioStorageLimitMbState.value
+    }
+
+    suspend fun setStudioDriveUploadWifiOnly(wifiOnly: Boolean) {
+        _studioDriveUploadWifiOnlyState.value = wifiOnly
+        appContextRef?.let { ctx ->
+            prefs(ctx).edit().putBoolean(KEY_STUDIO_DRIVE_UPLOAD_WIFI_ONLY, wifiOnly).apply()
+        }
+        val ds = _boundStudioDataStore.value ?: appContextRef?.let { bindStudioDataStore(it) }
+        if (ds != null) {
+            ds.edit { preferences ->
+                preferences[STUDIO_DRIVE_UPLOAD_WIFI_ONLY] = wifiOnly
+            }
+        }
+    }
+
+    suspend fun setStudioDriveUploadWifiOnly(context: Context, wifiOnly: Boolean) {
+        bindStudioDataStore(context)
+        setStudioDriveUploadWifiOnly(wifiOnly)
+    }
+
+    fun isStudioDriveUploadWifiOnly(context: Context): Boolean {
+        ensureInitialized(context)
+        return _studioDriveUploadWifiOnlyState.value
+    }
+
+    suspend fun setStudioLifecycleLoggingEnabled(enabled: Boolean) {
+        _studioLifecycleLoggingEnabledState.value = enabled
+        appContextRef?.let { ctx ->
+            prefs(ctx).edit().putBoolean(KEY_STUDIO_LIFECYCLE_LOGGING_ENABLED, enabled).apply()
+        }
+        val ds = _boundStudioDataStore.value ?: appContextRef?.let { bindStudioDataStore(it) }
+        if (ds != null) {
+            ds.edit { preferences ->
+                preferences[STUDIO_LIFECYCLE_LOGGING_ENABLED] = enabled
+            }
+        }
+    }
+
+    suspend fun setStudioLifecycleLoggingEnabled(context: Context, enabled: Boolean) {
+        bindStudioDataStore(context)
+        setStudioLifecycleLoggingEnabled(enabled)
+    }
+
+    fun isStudioLifecycleLoggingEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _studioLifecycleLoggingEnabledState.value
+    }
+
+    fun isCrashlyticsCollectionEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _crashlyticsCollectionEnabled.value
+    }
+
+    fun setCrashlyticsCollectionEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _crashlyticsCollectionEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_CRASHLYTICS_COLLECTION_ENABLED, enabled).apply()
+    }
+
+    fun isCrashlyticsVerboseVoiceLogsEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _crashlyticsVerboseVoiceLogsEnabled.value
+    }
+
+    fun setCrashlyticsVerboseVoiceLogsEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _crashlyticsVerboseVoiceLogsEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_CRASHLYTICS_VERBOSE_VOICE_LOGS_ENABLED, enabled).apply()
+    }
+
+    val chromeSyncNetworkMode: StateFlow<com.example.bridge.ChromeSyncNetworkMode>
+        get() = com.example.bridge.ChromeSyncWorker.syncNetworkMode
+
+    val chromeSyncWifiOnly: StateFlow<Boolean>
+        get() = com.example.bridge.ChromeSyncWorker.isWifiOnlySyncEnabled
+
+    fun setChromeSyncWifiOnly(context: Context, wifiOnly: Boolean): com.example.bridge.ChromeSyncNetworkMode {
+        ensureInitialized(context)
+        return com.example.bridge.ChromeSyncWorker.setWifiOnlySyncConstraint(context, wifiOnly)
+    }
+
+    fun setChromeSyncNetworkMode(
+        context: Context,
+        mode: com.example.bridge.ChromeSyncNetworkMode
+    ): com.example.bridge.ChromeSyncNetworkMode {
+        ensureInitialized(context)
+        return com.example.bridge.ChromeSyncWorker.setSyncNetworkMode(context, mode)
+    }
+
+    fun isChromeSyncWifiOnly(context: Context): Boolean {
+        ensureInitialized(context)
+        return com.example.bridge.ChromeSyncWorker.loadSavedNetworkMode(context).isWifiOnly
+    }
+
     @Volatile
     private var isInitialized = false
 
     private fun prefs(context: Context): SharedPreferences {
-        return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val appContext = context.applicationContext ?: context
+        appContextRef = appContext
+        return appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     /**
      * Hydrates reactive state flows from SharedPreferences on app startup.
      */
     fun ensureInitialized(context: Context) {
+        bindStudioDataStore(context)
         if (isInitialized) return
         synchronized(this) {
             if (isInitialized) return
@@ -220,6 +830,131 @@ object AppSettingsManager {
             _categoryWakeWordMap.value = parseStringKeyValueMap(sp.getString(KEY_CATEGORY_WAKE_WORD_MAP, ""))
             _isStealthMode.value = sp.getBoolean(KEY_ADVENTURE_STEALTH_MODE, false)
             _pinnedFriendUids.value = parseStringSetCsv(sp.getString(KEY_PINNED_FRIEND_UIDS, ""))
+            val rawStoredTier = sp.getString(KEY_GEMINI_MODEL_TIER, null)
+            val isLegacyRetired = rawStoredTier != null && (
+                rawStoredTier.contains("1.5", ignoreCase = true) ||
+                rawStoredTier.contains("2.5", ignoreCase = true) ||
+                rawStoredTier.equals("gemini-1.5-flash", ignoreCase = true) ||
+                rawStoredTier.equals("gemini-1.5-pro", ignoreCase = true) ||
+                rawStoredTier.equals("gemini-2.5-flash", ignoreCase = true)
+            )
+            val savedModelTier = if (isLegacyRetired) {
+                sp.edit().putString(KEY_GEMINI_MODEL_TIER, GeminiModelTier.STANDARD.name).apply()
+                GeminiModelTier.STANDARD
+            } else {
+                GeminiModelTier.fromNameOrLabel(rawStoredTier ?: GeminiModelTier.STANDARD.name)
+            }
+            _geminiModelTier.value = savedModelTier
+            _useGoogleSearch.value = sp.getBoolean(KEY_USE_GOOGLE_SEARCH, false)
+            _useGoogleMaps.value = sp.getBoolean(KEY_USE_GOOGLE_MAPS, false)
+            _assistantVoiceEnabled.value = sp.getBoolean(KEY_ASSISTANT_VOICE_ENABLED, true)
+            _assistantVoiceVolume.value = sp.getFloat(KEY_ASSISTANT_VOICE_VOLUME, 1.0f)
+            _userTurnBufferLimit.value = sp.getInt(KEY_USER_TURN_BUFFER_LIMIT, DEFAULT_USER_TURN_BUFFER_LIMIT)
+                .coerceIn(1, MAX_CONFIGURABLE_BUFFER_TURNS)
+            _maxBufferTurnsState.value = sp.getInt(KEY_MAX_BUFFER_TURNS, DEFAULT_MAX_BUFFER_TURNS)
+                .coerceIn(MIN_CONFIGURABLE_BUFFER_TURNS, MAX_CONFIGURABLE_BUFFER_TURNS)
+            _pinnedMessageIds.value = parseFavoriteIds(sp.getString(KEY_PINNED_MESSAGE_IDS, ""))
+            _wakeWordSensitivityThresholdState.value = sp.getFloat(
+                KEY_WAKE_WORD_SENSITIVITY_THRESHOLD,
+                DEFAULT_WAKE_WORD_SENSITIVITY_THRESHOLD
+            ).coerceIn(MIN_WAKE_WORD_SENSITIVITY_THRESHOLD, MAX_WAKE_WORD_SENSITIVITY_THRESHOLD)
+            _wakeWordEnvironmentPresetState.value = WakeWordEnvironmentPreset.fromName(
+                sp.getString(KEY_WAKE_WORD_ENVIRONMENT_PRESET, WakeWordEnvironmentPreset.RELAXED_FAR_FIELD.name)
+            )
+            _customWakeAliasesState.value = parseCustomWakeAliases(sp.getString(KEY_CUSTOM_WAKE_ALIASES, ""))
+            _dictationSilenceThresholdSecState.value = sp.getInt(
+                KEY_DICTATION_SILENCE_THRESHOLD_SEC,
+                DEFAULT_DICTATION_SILENCE_THRESHOLD_SEC
+            ).coerceIn(MIN_DICTATION_SILENCE_THRESHOLD_SEC, MAX_DICTATION_SILENCE_THRESHOLD_SEC)
+            _autoSendAfterManualMicDictationState.value = sp.getBoolean(
+                KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION,
+                DEFAULT_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION
+            )
+            _chatResponseDazzlerEnabled.value = sp.getBoolean(
+                KEY_CHAT_RESPONSE_DAZZLER_ENABLED,
+                DEFAULT_CHAT_RESPONSE_DAZZLER_ENABLED
+            )
+            _chatResponseDazzlerIntensity.value = DazzlerWaveIntensity.fromName(
+                sp.getString(KEY_CHAT_RESPONSE_DAZZLER_INTENSITY, DazzlerWaveIntensity.SUBTLE.name)
+            )
+            _chatResponseDazzlerHapticEnabled.value = sp.getBoolean(
+                KEY_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED,
+                DEFAULT_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED
+            )
+            _voiceResponseDelayMs.value = sp.getLong(
+                KEY_VOICE_RESPONSE_DELAY_MS,
+                DEFAULT_VOICE_RESPONSE_DELAY_MS
+            ).coerceIn(MIN_VOICE_RESPONSE_DELAY_MS, MAX_VOICE_RESPONSE_DELAY_MS)
+            _silentDebugOverlayEnabled.value = sp.getBoolean(
+                KEY_SILENT_DEBUG_OVERLAY_ENABLED,
+                DEFAULT_SILENT_DEBUG_OVERLAY_ENABLED
+            )
+            _silentDebugHudNormX.value = sp.getFloat(
+                KEY_SILENT_DEBUG_HUD_NORM_X,
+                DEFAULT_SILENT_DEBUG_HUD_NORM_X
+            ).coerceIn(0f, 1f)
+            _silentDebugHudNormY.value = sp.getFloat(
+                KEY_SILENT_DEBUG_HUD_NORM_Y,
+                DEFAULT_SILENT_DEBUG_HUD_NORM_Y
+            ).coerceIn(0f, 1f)
+            _wakeWordStarterPromptMap.value = parseStringKeyValueMap(
+                sp.getString(KEY_WAKE_WORD_STARTER_PROMPT_MAP, "")
+            )
+            _wakeWordNewChatTitleMap.value = parseStringKeyValueMap(
+                sp.getString(KEY_WAKE_WORD_NEW_CHAT_TITLE_MAP, "")
+            )
+            val savedStartupLock = sp.getBoolean(KEY_REQUIRE_STARTUP_LOCK, false)
+            val savedVaultLock = sp.getBoolean(KEY_REQUIRE_VAULT_LOCK, false)
+            _requireStartupLock.value = savedStartupLock
+            _requireVaultLock.value = savedVaultLock
+            com.example.security.VaultSessionManager.initializeBootPosture(
+                requireStartupLock = savedStartupLock,
+                requireVaultLock = savedVaultLock
+            )
+            _nexusOverlayMode.value = sp.getString(KEY_NEXUS_OVERLAY_MODE, DEFAULT_NEXUS_OVERLAY_MODE)
+                ?.takeIf { it.isNotBlank() } ?: DEFAULT_NEXUS_OVERLAY_MODE
+            _nexusWindowNormX.value = sp.getFloat(KEY_NEXUS_WINDOW_NORM_X, 0.04f).coerceIn(0f, 0.95f)
+            _nexusWindowNormY.value = sp.getFloat(KEY_NEXUS_WINDOW_NORM_Y, 0.14f).coerceIn(0f, 0.90f)
+            _nexusTabVisible.value = sp.getBoolean(KEY_NEXUS_TAB_VISIBLE, DEFAULT_NEXUS_TAB_VISIBLE)
+            _nexusQuickBarVisible.value = sp.getBoolean(KEY_NEXUS_QUICK_BAR_VISIBLE, DEFAULT_NEXUS_QUICK_BAR_VISIBLE)
+            _nexusQuickBarCollapsed.value = sp.getBoolean(KEY_NEXUS_QUICK_BAR_COLLAPSED, DEFAULT_NEXUS_QUICK_BAR_COLLAPSED)
+            _chatTextSizeMode.value = ChatTextSizeMode.fromNameOrLabel(sp.getString(KEY_CHAT_TEXT_SIZE_MODE, ChatTextSizeMode.COMPACT.name))
+            _chatLastReadMap.value = parseTimestampMap(sp.getString(KEY_CHAT_LAST_READ_MAP, ""))
+            _syncThreadLastReadMap.value = parseStringTimestampMap(sp.getString(KEY_SYNC_THREAD_LAST_READ_MAP, ""))
+            _chatProfileTabVisible.value = sp.getBoolean(KEY_CHAT_PROFILE_TAB_VISIBLE, DEFAULT_CHAT_PROFILE_TAB_VISIBLE)
+            _chatProfileTabPinned.value = sp.getBoolean(KEY_CHAT_PROFILE_TAB_PINNED, DEFAULT_CHAT_PROFILE_TAB_PINNED)
+            _chatProfileAutoHideEnabled.value = sp.getBoolean(KEY_CHAT_PROFILE_AUTO_HIDE_ENABLED, DEFAULT_CHAT_PROFILE_AUTO_HIDE_ENABLED)
+            _notificationDeliveryMode.value = NotificationDeliveryMode.fromName(
+                sp.getString(KEY_NOTIFICATION_DELIVERY_MODE, NotificationDeliveryMode.AUDIBLE.name)
+            )
+            _crashlyticsCollectionEnabled.value = sp.getBoolean(
+                KEY_CRASHLYTICS_COLLECTION_ENABLED,
+                DEFAULT_CRASHLYTICS_COLLECTION_ENABLED
+            )
+            _crashlyticsVerboseVoiceLogsEnabled.value = sp.getBoolean(
+                KEY_CRASHLYTICS_VERBOSE_VOICE_LOGS_ENABLED,
+                DEFAULT_CRASHLYTICS_VERBOSE_VOICE_LOGS_ENABLED
+            )
+            if (sp.contains(KEY_LOCAL_STUDIO_STORAGE_LIMIT_MB)) {
+                _localStudioStorageLimitMbState.value = sp.getLong(
+                    KEY_LOCAL_STUDIO_STORAGE_LIMIT_MB,
+                    DEFAULT_LOCAL_STUDIO_STORAGE_LIMIT_MB
+                ).coerceAtLeast(1L)
+            }
+            if (sp.contains(KEY_STUDIO_DRIVE_UPLOAD_WIFI_ONLY)) {
+                _studioDriveUploadWifiOnlyState.value = sp.getBoolean(
+                    KEY_STUDIO_DRIVE_UPLOAD_WIFI_ONLY,
+                    DEFAULT_STUDIO_DRIVE_UPLOAD_WIFI_ONLY
+                )
+            }
+            if (sp.contains(KEY_STUDIO_LIFECYCLE_LOGGING_ENABLED)) {
+                _studioLifecycleLoggingEnabledState.value = sp.getBoolean(
+                    KEY_STUDIO_LIFECYCLE_LOGGING_ENABLED,
+                    DEFAULT_STUDIO_LIFECYCLE_LOGGING_ENABLED
+                )
+            }
+            com.example.bridge.ChromeSyncWorker.loadSavedNetworkMode(context)
+            com.example.ai.GeminiRepository.onModelTierUpdated(savedModelTier)
             val customCats = parseCustomCategories(sp.getString(KEY_CUSTOM_CATEGORIES_CSV, ""))
             _availableCategories.value = (DEFAULT_CHAT_CATEGORIES + customCats + parsedCategoryMap.values)
                 .map { it.trim() }
@@ -257,6 +992,28 @@ object AppSettingsManager {
         return map.entries
             .filter { it.key > 0L && it.value > 0L }
             .joinToString(";;") { "${it.key}::${it.value}" }
+    }
+
+    private fun parseStringTimestampMap(serialized: String?): Map<String, Long> {
+        if (serialized.isNullOrBlank()) return emptyMap()
+        val result = mutableMapOf<String, Long>()
+        serialized.split(";;").forEach { entry ->
+            val parts = entry.split("::", limit = 2)
+            if (parts.size == 2) {
+                val key = parts[0].trim()
+                val ts = parts[1].trim().toLongOrNull()
+                if (key.isNotBlank() && ts != null && ts > 0L) {
+                    result[key] = ts
+                }
+            }
+        }
+        return result
+    }
+
+    private fun serializeStringTimestampMap(map: Map<String, Long>): String {
+        return map.entries
+            .filter { it.key.isNotBlank() && it.value > 0L }
+            .joinToString(";;") { "${it.key.replace(";;", "_").replace("::", "_").trim()}::${it.value}" }
     }
 
     private fun parseCategoryMap(serialized: String?): Map<Long, String> {
@@ -807,6 +1564,453 @@ object AppSettingsManager {
     fun isOfflineQuestQueueingEnabled(context: Context): Boolean {
         ensureInitialized(context)
         return _offlineQuestQueueingEnabled.value
+    }
+
+    fun setUseGoogleSearch(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _useGoogleSearch.value = enabled
+        prefs(context).edit().putBoolean(KEY_USE_GOOGLE_SEARCH, enabled).apply()
+        com.example.ai.GeminiRepository.getInstance().invalidateAndRefreshModelForTier(
+            _geminiModelTier.value,
+            com.example.ai.GeminiRepository.resolveModelNameForTier(_geminiModelTier.value)
+        )
+    }
+
+    fun setUseGoogleMaps(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _useGoogleMaps.value = enabled
+        prefs(context).edit().putBoolean(KEY_USE_GOOGLE_MAPS, enabled).apply()
+        com.example.ai.GeminiRepository.getInstance().invalidateAndRefreshModelForTier(
+            _geminiModelTier.value,
+            com.example.ai.GeminiRepository.resolveModelNameForTier(_geminiModelTier.value)
+        )
+    }
+
+    fun setAssistantVoiceEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _assistantVoiceEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_ASSISTANT_VOICE_ENABLED, enabled).apply()
+    }
+
+    fun setAssistantVoiceVolume(context: Context, volume: Float) {
+        ensureInitialized(context)
+        val clamped = volume.coerceIn(0f, 1f)
+        _assistantVoiceVolume.value = clamped
+        prefs(context).edit().putFloat(KEY_ASSISTANT_VOICE_VOLUME, clamped).apply()
+    }
+
+    fun setUserTurnBufferLimit(context: Context, limit: Int): Int {
+        ensureInitialized(context)
+        val clamped = limit.coerceIn(1, MAX_CONFIGURABLE_BUFFER_TURNS)
+        _userTurnBufferLimit.value = clamped
+        prefs(context).edit().putInt(KEY_USER_TURN_BUFFER_LIMIT, clamped).apply()
+        if (clamped >= MIN_CONFIGURABLE_BUFFER_TURNS) {
+            _maxBufferTurnsState.value = clamped
+            prefs(context).edit().putInt(KEY_MAX_BUFFER_TURNS, clamped).apply()
+            val ds = bindStudioDataStore(context)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[MAX_BUFFER_TURNS_PREF] = clamped
+                    }
+                }
+            }
+        }
+        return clamped
+    }
+
+    fun getUserTurnBufferLimit(context: Context): Int {
+        ensureInitialized(context)
+        val stored = prefs(context)
+            .getInt(KEY_USER_TURN_BUFFER_LIMIT, DEFAULT_USER_TURN_BUFFER_LIMIT)
+            .coerceIn(1, MAX_CONFIGURABLE_BUFFER_TURNS)
+        if (stored != _userTurnBufferLimit.value) {
+            _userTurnBufferLimit.value = stored
+        }
+        return _userTurnBufferLimit.value
+    }
+
+    fun getMaxBufferTurns(context: Context? = null): Int {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_MAX_BUFFER_TURNS)) {
+                val stored = sp.getInt(KEY_MAX_BUFFER_TURNS, DEFAULT_MAX_BUFFER_TURNS)
+                    .coerceIn(MIN_CONFIGURABLE_BUFFER_TURNS, MAX_CONFIGURABLE_BUFFER_TURNS)
+                if (stored != _maxBufferTurnsState.value) {
+                    _maxBufferTurnsState.value = stored
+                }
+            }
+        }
+        return _maxBufferTurnsState.value.coerceIn(MIN_CONFIGURABLE_BUFFER_TURNS, MAX_CONFIGURABLE_BUFFER_TURNS)
+    }
+
+    fun setMaxBufferTurns(context: Context, limit: Int): Int {
+        ensureInitialized(context)
+        val clamped = limit.coerceIn(MIN_CONFIGURABLE_BUFFER_TURNS, MAX_CONFIGURABLE_BUFFER_TURNS)
+        _maxBufferTurnsState.value = clamped
+        _userTurnBufferLimit.value = clamped
+        prefs(context).edit()
+            .putInt(KEY_MAX_BUFFER_TURNS, clamped)
+            .putInt(KEY_USER_TURN_BUFFER_LIMIT, clamped)
+            .apply()
+        val ds = bindStudioDataStore(context)
+        settingsIoScope.launch {
+            runCatching {
+                ds.edit { preferences ->
+                    preferences[MAX_BUFFER_TURNS_PREF] = clamped
+                }
+            }
+        }
+        return clamped
+    }
+
+    suspend fun setMaxBufferTurnsAsync(context: Context, limit: Int): Int {
+        ensureInitialized(context)
+        val clamped = limit.coerceIn(MIN_CONFIGURABLE_BUFFER_TURNS, MAX_CONFIGURABLE_BUFFER_TURNS)
+        _maxBufferTurnsState.value = clamped
+        _userTurnBufferLimit.value = clamped
+        prefs(context).edit()
+            .putInt(KEY_MAX_BUFFER_TURNS, clamped)
+            .putInt(KEY_USER_TURN_BUFFER_LIMIT, clamped)
+            .apply()
+        val ds = bindStudioDataStore(context)
+        ds.edit { preferences ->
+            preferences[MAX_BUFFER_TURNS_PREF] = clamped
+        }
+        return clamped
+    }
+
+    fun isMessagePinned(context: Context? = null, messageId: Long): Boolean {
+        if (messageId <= 0L) return false
+        if (context != null) {
+            ensureInitialized(context)
+        }
+        return messageId in _pinnedMessageIds.value
+    }
+
+    fun getPinnedMessageIds(context: Context? = null): Set<Long> {
+        if (context != null) {
+            ensureInitialized(context)
+        }
+        return _pinnedMessageIds.value
+    }
+
+    fun setMessagePinned(context: Context, messageId: Long, pinned: Boolean): Boolean {
+        if (messageId <= 0L) return false
+        ensureInitialized(context)
+        val updated = _pinnedMessageIds.value.toMutableSet().apply {
+            if (pinned) add(messageId) else remove(messageId)
+        }.toSet()
+        _pinnedMessageIds.value = updated
+        val csv = updated.sorted().joinToString(",")
+        prefs(context).edit().putString(KEY_PINNED_MESSAGE_IDS, csv).apply()
+        val ds = bindStudioDataStore(context)
+        settingsIoScope.launch {
+            runCatching {
+                ds.edit { preferences ->
+                    preferences[PINNED_MESSAGE_IDS_PREF] = csv
+                }
+            }
+        }
+        return pinned
+    }
+
+    fun togglePinnedMessage(context: Context, messageId: Long): Boolean {
+        if (messageId <= 0L) return false
+        val next = !isMessagePinned(context, messageId)
+        return setMessagePinned(context, messageId, next)
+    }
+
+    suspend fun togglePinnedMessageAsync(context: Context, messageId: Long): Boolean {
+        if (messageId <= 0L) return false
+        ensureInitialized(context)
+        val next = messageId !in _pinnedMessageIds.value
+        val updated = _pinnedMessageIds.value.toMutableSet().apply {
+            if (next) add(messageId) else remove(messageId)
+        }.toSet()
+        _pinnedMessageIds.value = updated
+        val csv = updated.sorted().joinToString(",")
+        prefs(context).edit().putString(KEY_PINNED_MESSAGE_IDS, csv).apply()
+        val ds = bindStudioDataStore(context)
+        ds.edit { preferences ->
+            preferences[PINNED_MESSAGE_IDS_PREF] = csv
+        }
+        return next
+    }
+
+    fun clearPinnedMessages(context: Context) {
+        ensureInitialized(context)
+        _pinnedMessageIds.value = emptySet()
+        prefs(context).edit().remove(KEY_PINNED_MESSAGE_IDS).apply()
+        val ds = bindStudioDataStore(context)
+        settingsIoScope.launch {
+            runCatching {
+                ds.edit { preferences ->
+                    preferences.remove(PINNED_MESSAGE_IDS_PREF)
+                }
+            }
+        }
+    }
+
+    fun setRequireStartupLock(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        prefs(context).edit().putBoolean(KEY_REQUIRE_STARTUP_LOCK, enabled).apply()
+        _requireStartupLock.value = enabled
+        com.example.security.VaultSessionManager.syncLockPosture(
+            requireStartupLock = enabled,
+            requireVaultLock = _requireVaultLock.value
+        )
+    }
+
+    fun setRequireVaultLock(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        prefs(context).edit().putBoolean(KEY_REQUIRE_VAULT_LOCK, enabled).apply()
+        _requireVaultLock.value = enabled
+        if (enabled) {
+            com.example.security.VaultSessionManager.lockVaultNow()
+        } else {
+            com.example.security.VaultSessionManager.syncLockPosture(
+                requireStartupLock = _requireStartupLock.value,
+                requireVaultLock = false
+            )
+        }
+    }
+
+    fun setNexusOverlayMode(context: Context, mode: String) {
+        ensureInitialized(context)
+        val clean = mode.trim().ifBlank { DEFAULT_NEXUS_OVERLAY_MODE }
+        prefs(context).edit().putString(KEY_NEXUS_OVERLAY_MODE, clean).apply()
+        _nexusOverlayMode.value = clean
+    }
+
+    fun setNexusWindowNormalizedOffset(context: Context, normX: Float, normY: Float) {
+        ensureInitialized(context)
+        val safeX = normX.coerceIn(0f, 0.95f)
+        val safeY = normY.coerceIn(0f, 0.90f)
+        prefs(context).edit()
+            .putFloat(KEY_NEXUS_WINDOW_NORM_X, safeX)
+            .putFloat(KEY_NEXUS_WINDOW_NORM_Y, safeY)
+            .apply()
+        _nexusWindowNormX.value = safeX
+        _nexusWindowNormY.value = safeY
+    }
+
+    fun isNexusTabVisible(context: Context): Boolean {
+        ensureInitialized(context)
+        val persisted = prefs(context).getBoolean(KEY_NEXUS_TAB_VISIBLE, DEFAULT_NEXUS_TAB_VISIBLE)
+        _nexusTabVisible.value = persisted
+        return persisted
+    }
+
+    fun setNexusTabVisible(context: Context, visible: Boolean) {
+        ensureInitialized(context)
+        prefs(context).edit().putBoolean(KEY_NEXUS_TAB_VISIBLE, visible).apply()
+        _nexusTabVisible.value = visible
+    }
+
+    fun toggleNexusTabVisible(context: Context): Boolean {
+        val next = !isNexusTabVisible(context)
+        setNexusTabVisible(context, next)
+        return next
+    }
+
+    fun isNexusQuickBarVisible(context: Context): Boolean {
+        ensureInitialized(context)
+        val persisted = prefs(context).getBoolean(KEY_NEXUS_QUICK_BAR_VISIBLE, DEFAULT_NEXUS_QUICK_BAR_VISIBLE)
+        _nexusQuickBarVisible.value = persisted
+        return persisted
+    }
+
+    fun setNexusQuickBarVisible(context: Context, visible: Boolean) {
+        ensureInitialized(context)
+        prefs(context).edit().putBoolean(KEY_NEXUS_QUICK_BAR_VISIBLE, visible).apply()
+        _nexusQuickBarVisible.value = visible
+    }
+
+    fun isNexusQuickBarCollapsed(context: Context): Boolean {
+        ensureInitialized(context)
+        val persisted = prefs(context).getBoolean(KEY_NEXUS_QUICK_BAR_COLLAPSED, DEFAULT_NEXUS_QUICK_BAR_COLLAPSED)
+        _nexusQuickBarCollapsed.value = persisted
+        return persisted
+    }
+
+    fun setNexusQuickBarCollapsed(context: Context, collapsed: Boolean) {
+        ensureInitialized(context)
+        prefs(context).edit().putBoolean(KEY_NEXUS_QUICK_BAR_COLLAPSED, collapsed).apply()
+        _nexusQuickBarCollapsed.value = collapsed
+    }
+
+    fun toggleNexusQuickBarCollapsed(context: Context): Boolean {
+        val next = !isNexusQuickBarCollapsed(context)
+        setNexusQuickBarCollapsed(context, next)
+        return next
+    }
+
+    fun getChatTextSizeMode(context: Context? = null): ChatTextSizeMode {
+        if (context != null) {
+            ensureInitialized(context)
+            val raw = prefs(context).getString(KEY_CHAT_TEXT_SIZE_MODE, null)
+            if (!raw.isNullOrBlank()) {
+                val parsed = ChatTextSizeMode.fromNameOrLabel(raw)
+                if (parsed != _chatTextSizeMode.value) {
+                    _chatTextSizeMode.value = parsed
+                }
+            }
+        }
+        return _chatTextSizeMode.value
+    }
+
+    fun setChatTextSizeMode(context: Context?, mode: ChatTextSizeMode): ChatTextSizeMode {
+        if (context != null) {
+            ensureInitialized(context)
+            prefs(context).edit().putString(KEY_CHAT_TEXT_SIZE_MODE, mode.name).apply()
+        }
+        _chatTextSizeMode.value = mode
+        return mode
+    }
+
+    fun markChatRead(
+        context: Context?,
+        chatId: Long,
+        timestampMs: Long = System.currentTimeMillis()
+    ): Map<Long, Long> {
+        if (chatId <= 0L) return _chatLastReadMap.value
+        if (context != null) {
+            ensureInitialized(context)
+        }
+        val safeTs = timestampMs.coerceAtLeast(1L)
+        val existing = _chatLastReadMap.value[chatId] ?: 0L
+        if (safeTs <= existing) return _chatLastReadMap.value
+        val updated = _chatLastReadMap.value.toMutableMap().apply {
+            put(chatId, safeTs)
+        }.toMap()
+        _chatLastReadMap.value = updated
+        if (context != null) {
+            prefs(context).edit()
+                .putString(KEY_CHAT_LAST_READ_MAP, serializeTimestampMap(updated))
+                .apply()
+        }
+        return updated
+    }
+
+    fun setChatLastReadTimestamp(
+        context: Context?,
+        chatId: Long,
+        timestampMs: Long
+    ): Map<Long, Long> {
+        if (chatId <= 0L) return _chatLastReadMap.value
+        if (context != null) {
+            ensureInitialized(context)
+        }
+        val updated = _chatLastReadMap.value.toMutableMap().apply {
+            if (timestampMs <= 0L) remove(chatId) else put(chatId, timestampMs)
+        }.toMap()
+        _chatLastReadMap.value = updated
+        if (context != null) {
+            prefs(context).edit()
+                .putString(KEY_CHAT_LAST_READ_MAP, serializeTimestampMap(updated))
+                .apply()
+        }
+        return updated
+    }
+
+    fun markSyncThreadRead(
+        context: Context?,
+        threadId: String,
+        timestampMs: Long = System.currentTimeMillis()
+    ): Map<String, Long> {
+        val cleanId = threadId.trim()
+        if (cleanId.isBlank()) return _syncThreadLastReadMap.value
+        if (context != null) {
+            ensureInitialized(context)
+        }
+        val safeTs = timestampMs.coerceAtLeast(1L)
+        val existing = _syncThreadLastReadMap.value[cleanId] ?: 0L
+        if (safeTs <= existing) return _syncThreadLastReadMap.value
+        val updated = _syncThreadLastReadMap.value.toMutableMap().apply {
+            put(cleanId, safeTs)
+        }.toMap()
+        _syncThreadLastReadMap.value = updated
+        if (context != null) {
+            prefs(context).edit()
+                .putString(KEY_SYNC_THREAD_LAST_READ_MAP, serializeStringTimestampMap(updated))
+                .apply()
+        }
+        return updated
+    }
+
+    fun setSyncThreadLastReadTimestamp(
+        context: Context?,
+        threadId: String,
+        timestampMs: Long
+    ): Map<String, Long> {
+        val cleanId = threadId.trim()
+        if (cleanId.isBlank()) return _syncThreadLastReadMap.value
+        if (context != null) {
+            ensureInitialized(context)
+        }
+        val updated = _syncThreadLastReadMap.value.toMutableMap().apply {
+            if (timestampMs <= 0L) remove(cleanId) else put(cleanId, timestampMs)
+        }.toMap()
+        _syncThreadLastReadMap.value = updated
+        if (context != null) {
+            prefs(context).edit()
+                .putString(KEY_SYNC_THREAD_LAST_READ_MAP, serializeStringTimestampMap(updated))
+                .apply()
+        }
+        return updated
+    }
+
+    fun clearAllReadWatermarks(context: Context? = null) {
+        if (context != null) {
+            ensureInitialized(context)
+            prefs(context).edit()
+                .remove(KEY_CHAT_LAST_READ_MAP)
+                .remove(KEY_SYNC_THREAD_LAST_READ_MAP)
+                .apply()
+        }
+        _chatLastReadMap.value = emptyMap()
+        _syncThreadLastReadMap.value = emptyMap()
+    }
+
+    fun isChatProfileTabVisible(context: Context): Boolean {
+        ensureInitialized(context)
+        val persisted = prefs(context).getBoolean(KEY_CHAT_PROFILE_TAB_VISIBLE, DEFAULT_CHAT_PROFILE_TAB_VISIBLE)
+        _chatProfileTabVisible.value = persisted
+        return persisted
+    }
+
+    fun setChatProfileTabVisible(context: Context, visible: Boolean) {
+        ensureInitialized(context)
+        prefs(context).edit().putBoolean(KEY_CHAT_PROFILE_TAB_VISIBLE, visible).apply()
+        _chatProfileTabVisible.value = visible
+    }
+
+    fun isChatProfileTabPinned(context: Context): Boolean {
+        ensureInitialized(context)
+        val persisted = prefs(context).getBoolean(KEY_CHAT_PROFILE_TAB_PINNED, DEFAULT_CHAT_PROFILE_TAB_PINNED)
+        _chatProfileTabPinned.value = persisted
+        return persisted
+    }
+
+    fun setChatProfileTabPinned(context: Context, pinned: Boolean) {
+        ensureInitialized(context)
+        prefs(context).edit().putBoolean(KEY_CHAT_PROFILE_TAB_PINNED, pinned).apply()
+        _chatProfileTabPinned.value = pinned
+    }
+
+    fun isChatProfileAutoHideEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        val persisted = prefs(context).getBoolean(KEY_CHAT_PROFILE_AUTO_HIDE_ENABLED, DEFAULT_CHAT_PROFILE_AUTO_HIDE_ENABLED)
+        _chatProfileAutoHideEnabled.value = persisted
+        return persisted
+    }
+
+    fun setChatProfileAutoHideEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        prefs(context).edit().putBoolean(KEY_CHAT_PROFILE_AUTO_HIDE_ENABLED, enabled).apply()
+        _chatProfileAutoHideEnabled.value = enabled
     }
 
     /**
@@ -1374,6 +2578,90 @@ object AppSettingsManager {
             ?: WakeWordActionType.OPEN_CHAT
     }
 
+    fun setWakeWordStarterPrompt(
+        context: Context,
+        phrase: String,
+        starterPrompt: String?,
+        newChatTitle: String? = null
+    ) {
+        ensureInitialized(context)
+        val key = phrase.trim().lowercase(java.util.Locale.ROOT)
+        if (key.isBlank()) return
+        val cleanPrompt = starterPrompt?.trim()?.takeIf { it.isNotBlank() }
+        val updatedPrompts = _wakeWordStarterPromptMap.value.toMutableMap().apply {
+            if (cleanPrompt == null) remove(key) else put(key, cleanPrompt)
+        }.toMap()
+        _wakeWordStarterPromptMap.value = updatedPrompts
+
+        val cleanTitle = newChatTitle?.trim()?.takeIf { it.isNotBlank() }
+        val updatedTitles = _wakeWordNewChatTitleMap.value.toMutableMap().apply {
+            if (cleanTitle == null) remove(key) else put(key, cleanTitle)
+        }.toMap()
+        _wakeWordNewChatTitleMap.value = updatedTitles
+
+        prefs(context).edit()
+            .putString(KEY_WAKE_WORD_STARTER_PROMPT_MAP, serializeStringKeyValueMap(updatedPrompts))
+            .putString(KEY_WAKE_WORD_NEW_CHAT_TITLE_MAP, serializeStringKeyValueMap(updatedTitles))
+            .apply()
+    }
+
+    fun getWakeWordStarterPrompt(context: Context, phrase: String): String? {
+        ensureInitialized(context)
+        return _wakeWordStarterPromptMap.value[phrase.trim().lowercase(java.util.Locale.ROOT)]
+    }
+
+    fun getWakeWordNewChatTitle(context: Context, phrase: String): String? {
+        ensureInitialized(context)
+        return _wakeWordNewChatTitleMap.value[phrase.trim().lowercase(java.util.Locale.ROOT)]
+    }
+
+    fun getWakeWordActionMetadata(context: Context, phrase: String): WakeWordActionMetadata {
+        return WakeWordActionMetadata(
+            actionType = getWakeWordAction(context, phrase),
+            newChatTitle = getWakeWordNewChatTitle(context, phrase),
+            starterPrompt = getWakeWordStarterPrompt(context, phrase)
+        )
+    }
+
+    fun encodeWakeWordActionMetadata(
+        actionType: WakeWordActionType,
+        newChatTitle: String? = null,
+        starterPrompt: String? = null
+    ): String {
+        val cleanTitle = newChatTitle?.trim().orEmpty().replace("|", " ").take(64)
+        val cleanPrompt = starterPrompt?.trim().orEmpty().replace("|", " ").take(140)
+        return "ACT:${actionType.name}|TITLE:$cleanTitle|PROMPT:$cleanPrompt".take(255)
+    }
+
+    fun decodeWakeWordActionMetadata(metadata: String?): WakeWordActionMetadata {
+        if (metadata.isNullOrBlank()) return WakeWordActionMetadata()
+        if (!metadata.startsWith("ACT:")) {
+            return WakeWordActionMetadata(actionType = WakeWordActionType.OPEN_CHAT)
+        }
+        val parts = metadata.split("|")
+        var action = WakeWordActionType.OPEN_CHAT
+        var title: String? = null
+        var prompt: String? = null
+        parts.forEach { part ->
+            when {
+                part.startsWith("ACT:") -> {
+                    action = WakeWordActionType.fromName(part.removePrefix("ACT:"))
+                }
+                part.startsWith("TITLE:") -> {
+                    title = part.removePrefix("TITLE:").trim().takeIf { it.isNotBlank() }
+                }
+                part.startsWith("PROMPT:") -> {
+                    prompt = part.removePrefix("PROMPT:").trim().takeIf { it.isNotBlank() }
+                }
+            }
+        }
+        return WakeWordActionMetadata(
+            actionType = action,
+            newChatTitle = title,
+            starterPrompt = prompt
+        )
+    }
+
     private fun parseStringKeyValueMap(raw: String?): Map<String, String> {
         if (raw.isNullOrBlank()) return emptyMap()
         val result = mutableMapOf<String, String>()
@@ -1477,6 +2765,732 @@ object AppSettingsManager {
         sp.edit().putString(KEY_LOCAL_ADVENTURER_UID, generated).apply()
         return generated
     }
+
+    // =========================================================================
+    // Top Search Bar History & Smart Chat Routing on Wake ("Default Chat on Wake")
+    // =========================================================================
+
+    const val KEY_SEARCH_HISTORY = "home_search_history_entries_v1"
+    const val MAX_SEARCH_HISTORY_ITEMS = 10
+    const val KEY_DEFAULT_WAKE_ROUTING_MODE = "default_wake_chat_routing_mode"
+    const val KEY_LAST_ACTIVE_CHAT_ID = "last_active_chat_id_for_wake"
+    const val KEY_DESIGNATED_WAKE_FAVORITE_CHAT_ID = "designated_wake_favorite_chat_id"
+
+    private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
+    private val _defaultWakeRoutingMode = MutableStateFlow(DefaultWakeChatRoutingMode.LAST_ACTIVE_CHAT)
+    val defaultWakeRoutingMode: StateFlow<DefaultWakeChatRoutingMode> = _defaultWakeRoutingMode.asStateFlow()
+
+    private val _lastActiveChatId = MutableStateFlow(0L)
+    val lastActiveChatId: StateFlow<Long> = _lastActiveChatId.asStateFlow()
+
+    private val _designatedWakeFavoriteChatId = MutableStateFlow(0L)
+    val designatedWakeFavoriteChatId: StateFlow<Long> = _designatedWakeFavoriteChatId.asStateFlow()
+
+    fun getSearchHistory(context: Context): List<String> {
+        ensureInitialized(context)
+        val raw = prefs(context).getString(KEY_SEARCH_HISTORY, null).orEmpty()
+        val parsed = raw.split("\u001F").map { it.trim() }.filter { it.isNotBlank() }.distinct().take(MAX_SEARCH_HISTORY_ITEMS)
+        _searchHistory.value = parsed
+        return parsed
+    }
+
+    fun addSearchHistoryQuery(context: Context, query: String): List<String> {
+        ensureInitialized(context)
+        val clean = query.trim()
+        if (clean.length < 2) return getSearchHistory(context)
+        val current = getSearchHistory(context)
+        val updated = (listOf(clean) + current.filterNot { it.equals(clean, ignoreCase = true) })
+            .take(MAX_SEARCH_HISTORY_ITEMS)
+        _searchHistory.value = updated
+        prefs(context).edit().putString(KEY_SEARCH_HISTORY, updated.joinToString("\u001F")).apply()
+        return updated
+    }
+
+    fun removeSearchHistoryQuery(context: Context, query: String): List<String> {
+        ensureInitialized(context)
+        val clean = query.trim()
+        val updated = getSearchHistory(context).filterNot { it.equals(clean, ignoreCase = true) }
+        _searchHistory.value = updated
+        prefs(context).edit().putString(KEY_SEARCH_HISTORY, updated.joinToString("\u001F")).apply()
+        return updated
+    }
+
+    fun clearSearchHistory(context: Context): List<String> {
+        ensureInitialized(context)
+        _searchHistory.value = emptyList()
+        prefs(context).edit().remove(KEY_SEARCH_HISTORY).apply()
+        return emptyList()
+    }
+
+    fun getDefaultWakeRoutingMode(context: Context): DefaultWakeChatRoutingMode {
+        ensureInitialized(context)
+        val raw = prefs(context).getString(KEY_DEFAULT_WAKE_ROUTING_MODE, null)
+        val mode = DefaultWakeChatRoutingMode.fromName(raw)
+        _defaultWakeRoutingMode.value = mode
+        return mode
+    }
+
+    fun setDefaultWakeRoutingMode(context: Context, mode: DefaultWakeChatRoutingMode) {
+        ensureInitialized(context)
+        _defaultWakeRoutingMode.value = mode
+        prefs(context).edit().putString(KEY_DEFAULT_WAKE_ROUTING_MODE, mode.name).apply()
+    }
+
+    fun getLastActiveChatId(context: Context): Long {
+        ensureInitialized(context)
+        val id = prefs(context).getLong(KEY_LAST_ACTIVE_CHAT_ID, 0L)
+        _lastActiveChatId.value = id
+        return id
+    }
+
+    fun setLastActiveChatId(context: Context, chatId: Long) {
+        if (chatId <= 0L) return
+        ensureInitialized(context)
+        _lastActiveChatId.value = chatId
+        prefs(context).edit().putLong(KEY_LAST_ACTIVE_CHAT_ID, chatId).apply()
+    }
+
+    fun getDesignatedWakeFavoriteChatId(context: Context): Long {
+        ensureInitialized(context)
+        val id = prefs(context).getLong(KEY_DESIGNATED_WAKE_FAVORITE_CHAT_ID, 0L)
+        _designatedWakeFavoriteChatId.value = id
+        return id
+    }
+
+    fun setDesignatedWakeFavoriteChatId(context: Context, chatId: Long) {
+        ensureInitialized(context)
+        _designatedWakeFavoriteChatId.value = chatId
+        prefs(context).edit().putLong(KEY_DESIGNATED_WAKE_FAVORITE_CHAT_ID, chatId).apply()
+    }
+
+    fun getGeminiModelTier(context: Context? = null): GeminiModelTier {
+        if (context != null) {
+            ensureInitialized(context)
+            val raw = prefs(context).getString(KEY_GEMINI_MODEL_TIER, null)
+            if (!raw.isNullOrBlank()) {
+                val parsed = GeminiModelTier.fromNameOrLabel(raw)
+                if (parsed != _geminiModelTier.value) {
+                    _geminiModelTier.value = parsed
+                    com.example.ai.GeminiRepository.onModelTierUpdated(parsed)
+                }
+            }
+        }
+        return _geminiModelTier.value
+    }
+
+    fun setGeminiModelTier(context: Context?, tier: GeminiModelTier): GeminiModelTier {
+        if (context != null) {
+            ensureInitialized(context)
+            prefs(context).edit().putString(KEY_GEMINI_MODEL_TIER, tier.name).apply()
+        }
+        _geminiModelTier.value = tier
+        com.example.ai.GeminiRepository.onModelTierUpdated(tier)
+        return tier
+    }
+
+    fun setGeminiModelTier(tier: GeminiModelTier): GeminiModelTier {
+        return setGeminiModelTier(context = null, tier = tier)
+    }
+
+    /**
+     * Resolves the target chat ID according to the user's configured [DefaultWakeChatRoutingMode].
+     * Returns `-1L` when [DefaultWakeChatRoutingMode.CREATE_NEW_CHAT] is active so the caller creates
+     * a fresh chat session.
+     */
+    fun resolveDefaultWakeTargetChatId(
+        context: Context,
+        chats: List<com.example.data.model.ChatSession>
+    ): Long? {
+        val activeChats = chats.filter { !it.isDeleted && it.id > 0L }
+        val mode = getDefaultWakeRoutingMode(context)
+        return when (mode) {
+            DefaultWakeChatRoutingMode.CREATE_NEW_CHAT -> -1L
+            DefaultWakeChatRoutingMode.LAST_ACTIVE_CHAT -> {
+                val lastId = getLastActiveChatId(context)
+                activeChats.firstOrNull { it.id == lastId }?.id
+                    ?: activeChats.maxByOrNull { it.lastUpdatedAt }?.id
+                    ?: activeChats.firstOrNull { it.isDefaultWakeChat }?.id
+                    ?: activeChats.firstOrNull()?.id
+            }
+            DefaultWakeChatRoutingMode.PINNED_FAVORITE_CHAT -> {
+                val designatedId = getDesignatedWakeFavoriteChatId(context)
+                val favorites = _favoriteChatIds.value
+                val pinned = _pinnedChatIds.value
+                activeChats.firstOrNull { it.id == designatedId }?.id
+                    ?: activeChats.firstOrNull { it.isPinned || pinned.contains(it.id) || favorites.contains(it.id) }?.id
+                    ?: activeChats.firstOrNull { it.isDefaultWakeChat }?.id
+                    ?: activeChats.firstOrNull()?.id
+            }
+        }
+    }
+
+    fun getNotificationDeliveryMode(context: Context): NotificationDeliveryMode {
+        ensureInitialized(context)
+        return _notificationDeliveryMode.value
+    }
+
+    fun setNotificationDeliveryMode(context: Context, mode: NotificationDeliveryMode) {
+        ensureInitialized(context)
+        _notificationDeliveryMode.value = mode
+        prefs(context).edit()
+            .putString(KEY_NOTIFICATION_DELIVERY_MODE, mode.name)
+            .apply()
+    }
+
+    /**
+     * Triggers the high-contrast AMOLED perimeter [com.example.ui.components.CriticalScreenEdgeDazzleOverlay]
+     * across ALL notification modes (Audible, Vibration, Silent) so critical tasks, alarms, and
+     * variable thresholds are never missed on the Samsung Galaxy Note 20 5G.
+     */
+    fun triggerCriticalScreenDazzle(
+        context: Context? = null,
+        title: String,
+        subtitle: String = "",
+        categoryLabel: String = "CRITICAL"
+    ): CriticalDazzleAlertState {
+        if (context != null) {
+            ensureInitialized(context)
+        }
+        val modeSnapshot = _notificationDeliveryMode.value
+        val alert = CriticalDazzleAlertState(
+            alertId = System.currentTimeMillis(),
+            title = title.trim().ifBlank { "Critical Alert" },
+            subtitle = subtitle.trim().ifBlank { "Delivery mode: ${modeSnapshot.displayLabel}" },
+            categoryLabel = categoryLabel.trim().ifBlank { "CRITICAL" },
+            deliveryMode = modeSnapshot,
+            triggeredAtMs = System.currentTimeMillis()
+        )
+        _activeCriticalDazzleAlert.value = alert
+        return alert
+    }
+
+    fun dismissCriticalScreenDazzle() {
+        _activeCriticalDazzleAlert.value = null
+    }
+
+    private fun parseCustomWakeAliases(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return raw.split("\u001F", ",")
+            .map { it.trim().lowercase(java.util.Locale.US).replace(Regex("\\s+"), " ") }
+            .filter { it.isNotBlank() }
+            .toCollection(LinkedHashSet())
+    }
+
+    private fun serializeCustomWakeAliases(aliases: Collection<String>): String {
+        return aliases
+            .map { it.trim().lowercase(java.util.Locale.US).replace(Regex("\\s+"), " ") }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("\u001F")
+    }
+
+    fun getWakeWordSensitivityThreshold(context: Context? = null): Float {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_WAKE_WORD_SENSITIVITY_THRESHOLD)) {
+                val persisted = sp.getFloat(
+                    KEY_WAKE_WORD_SENSITIVITY_THRESHOLD,
+                    DEFAULT_WAKE_WORD_SENSITIVITY_THRESHOLD
+                ).coerceIn(MIN_WAKE_WORD_SENSITIVITY_THRESHOLD, MAX_WAKE_WORD_SENSITIVITY_THRESHOLD)
+                _wakeWordSensitivityThresholdState.value = persisted
+            }
+        }
+        return _wakeWordSensitivityThresholdState.value.coerceIn(
+            MIN_WAKE_WORD_SENSITIVITY_THRESHOLD,
+            MAX_WAKE_WORD_SENSITIVITY_THRESHOLD
+        )
+    }
+
+    fun setWakeWordSensitivityThreshold(context: Context?, threshold: Float): Float {
+        val coerced = threshold.coerceIn(
+            MIN_WAKE_WORD_SENSITIVITY_THRESHOLD,
+            MAX_WAKE_WORD_SENSITIVITY_THRESHOLD
+        )
+        _wakeWordSensitivityThresholdState.value = coerced
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putFloat(KEY_WAKE_WORD_SENSITIVITY_THRESHOLD, coerced)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[WAKE_SENSITIVITY_THRESHOLD_PREF] = coerced
+                    }
+                }
+            }
+        }
+        return coerced
+    }
+
+    fun getWakeWordEnvironmentPreset(context: Context? = null): WakeWordEnvironmentPreset {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_WAKE_WORD_ENVIRONMENT_PRESET)) {
+                val persisted = WakeWordEnvironmentPreset.fromName(
+                    sp.getString(KEY_WAKE_WORD_ENVIRONMENT_PRESET, WakeWordEnvironmentPreset.RELAXED_FAR_FIELD.name)
+                )
+                _wakeWordEnvironmentPresetState.value = persisted
+            }
+        }
+        return _wakeWordEnvironmentPresetState.value
+    }
+
+    fun setWakeWordEnvironmentPreset(
+        context: Context?,
+        preset: WakeWordEnvironmentPreset
+    ): WakeWordEnvironmentPreset {
+        _wakeWordEnvironmentPresetState.value = preset
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putString(KEY_WAKE_WORD_ENVIRONMENT_PRESET, preset.name)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[WAKE_ENV_PRESET_PREF] = preset.name
+                    }
+                }
+            }
+        }
+        return preset
+    }
+
+    fun getCustomWakeAliases(context: Context? = null): Set<String> {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_CUSTOM_WAKE_ALIASES)) {
+                _customWakeAliasesState.value = parseCustomWakeAliases(
+                    sp.getString(KEY_CUSTOM_WAKE_ALIASES, "")
+                )
+            }
+        }
+        return _customWakeAliasesState.value
+    }
+
+    fun setCustomWakeAliases(context: Context?, aliases: Collection<String>): Set<String> {
+        val normalized = aliases
+            .map { it.trim().lowercase(java.util.Locale.US).replace(Regex("\\s+"), " ") }
+            .filter { it.isNotBlank() }
+            .toCollection(LinkedHashSet())
+        _customWakeAliasesState.value = normalized
+        val serialized = serializeCustomWakeAliases(normalized)
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putString(KEY_CUSTOM_WAKE_ALIASES, serialized)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[CUSTOM_WAKE_ALIASES_PREF] = serialized
+                    }
+                }
+            }
+        }
+        return normalized
+    }
+
+    fun addCustomWakeAlias(context: Context?, alias: String): Set<String> {
+        val clean = alias.trim().lowercase(java.util.Locale.US).replace(Regex("\\s+"), " ")
+        if (clean.isBlank()) return getCustomWakeAliases(context)
+        val updated = LinkedHashSet(getCustomWakeAliases(context)).apply { add(clean) }
+        return setCustomWakeAliases(context, updated)
+    }
+
+    fun removeCustomWakeAlias(context: Context?, alias: String): Set<String> {
+        val clean = alias.trim().lowercase(java.util.Locale.US).replace(Regex("\\s+"), " ")
+        val updated = getCustomWakeAliases(context).filterNot { it.equals(clean, ignoreCase = true) }
+        return setCustomWakeAliases(context, updated)
+    }
+
+    fun getDictationSilenceThresholdSec(context: Context? = null): Int {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_DICTATION_SILENCE_THRESHOLD_SEC)) {
+                _dictationSilenceThresholdSecState.value = sp.getInt(
+                    KEY_DICTATION_SILENCE_THRESHOLD_SEC,
+                    DEFAULT_DICTATION_SILENCE_THRESHOLD_SEC
+                ).coerceIn(MIN_DICTATION_SILENCE_THRESHOLD_SEC, MAX_DICTATION_SILENCE_THRESHOLD_SEC)
+            }
+        }
+        return _dictationSilenceThresholdSecState.value
+    }
+
+    fun setDictationSilenceThresholdSec(context: Context?, seconds: Int): Int {
+        val clamped = seconds.coerceIn(MIN_DICTATION_SILENCE_THRESHOLD_SEC, MAX_DICTATION_SILENCE_THRESHOLD_SEC)
+        _dictationSilenceThresholdSecState.value = clamped
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putInt(KEY_DICTATION_SILENCE_THRESHOLD_SEC, clamped)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[DICTATION_SILENCE_THRESHOLD_SEC_PREF] = clamped
+                    }
+                }
+            }
+        }
+        return clamped
+    }
+
+    fun isAutoSendAfterManualMicDictationEnabled(context: Context? = null): Boolean {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION)) {
+                _autoSendAfterManualMicDictationState.value = sp.getBoolean(
+                    KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION,
+                    DEFAULT_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION
+                )
+            }
+        }
+        return _autoSendAfterManualMicDictationState.value
+    }
+
+    fun setAutoSendAfterManualMicDictationEnabled(context: Context?, enabled: Boolean): Boolean {
+        _autoSendAfterManualMicDictationState.value = enabled
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putBoolean(KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION, enabled)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[AUTO_SEND_AFTER_MANUAL_MIC_DICTATION_PREF] = enabled
+                    }
+                }
+            }
+        }
+        return enabled
+    }
+
+    fun isChatResponseDazzlerEnabled(context: Context? = null): Boolean {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_CHAT_RESPONSE_DAZZLER_ENABLED)) {
+                _chatResponseDazzlerEnabled.value = sp.getBoolean(
+                    KEY_CHAT_RESPONSE_DAZZLER_ENABLED,
+                    DEFAULT_CHAT_RESPONSE_DAZZLER_ENABLED
+                )
+            }
+        }
+        return _chatResponseDazzlerEnabled.value
+    }
+
+    fun setChatResponseDazzlerEnabled(context: Context?, enabled: Boolean): Boolean {
+        _chatResponseDazzlerEnabled.value = enabled
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putBoolean(KEY_CHAT_RESPONSE_DAZZLER_ENABLED, enabled)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[CHAT_RESPONSE_DAZZLER_ENABLED_PREF] = enabled
+                    }
+                }
+            }
+        }
+        return enabled
+    }
+
+    fun getChatResponseDazzlerIntensity(context: Context? = null): DazzlerWaveIntensity {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_CHAT_RESPONSE_DAZZLER_INTENSITY)) {
+                _chatResponseDazzlerIntensity.value = DazzlerWaveIntensity.fromName(
+                    sp.getString(KEY_CHAT_RESPONSE_DAZZLER_INTENSITY, DazzlerWaveIntensity.SUBTLE.name)
+                )
+            }
+        }
+        return _chatResponseDazzlerIntensity.value
+    }
+
+    fun setChatResponseDazzlerIntensity(
+        context: Context?,
+        intensity: DazzlerWaveIntensity
+    ): DazzlerWaveIntensity {
+        _chatResponseDazzlerIntensity.value = intensity
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putString(KEY_CHAT_RESPONSE_DAZZLER_INTENSITY, intensity.name)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[CHAT_RESPONSE_DAZZLER_INTENSITY_PREF] = intensity.name
+                    }
+                }
+            }
+        }
+        return intensity
+    }
+
+    fun isChatResponseDazzlerHapticEnabled(context: Context? = null): Boolean {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED)) {
+                _chatResponseDazzlerHapticEnabled.value = sp.getBoolean(
+                    KEY_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED,
+                    DEFAULT_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED
+                )
+            }
+        }
+        return _chatResponseDazzlerHapticEnabled.value
+    }
+
+    fun setChatResponseDazzlerHapticEnabled(context: Context?, enabled: Boolean): Boolean {
+        _chatResponseDazzlerHapticEnabled.value = enabled
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putBoolean(KEY_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED, enabled)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED_PREF] = enabled
+                    }
+                }
+            }
+        }
+        return enabled
+    }
+
+    fun getVoiceResponseDelayMs(context: Context? = null): Long {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_VOICE_RESPONSE_DELAY_MS)) {
+                _voiceResponseDelayMs.value = sp.getLong(
+                    KEY_VOICE_RESPONSE_DELAY_MS,
+                    DEFAULT_VOICE_RESPONSE_DELAY_MS
+                ).coerceIn(MIN_VOICE_RESPONSE_DELAY_MS, MAX_VOICE_RESPONSE_DELAY_MS)
+            }
+        }
+        return _voiceResponseDelayMs.value
+    }
+
+    fun setVoiceResponseDelayMs(context: Context?, delayMs: Long): Long {
+        val clamped = delayMs.coerceIn(MIN_VOICE_RESPONSE_DELAY_MS, MAX_VOICE_RESPONSE_DELAY_MS)
+        _voiceResponseDelayMs.value = clamped
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putLong(KEY_VOICE_RESPONSE_DELAY_MS, clamped)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[VOICE_RESPONSE_DELAY_MS_PREF] = clamped
+                    }
+                }
+            }
+        }
+        return clamped
+    }
+
+    fun observeVoiceResponseDelayMs(context: Context): Flow<Long> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val raw = preferences[VOICE_RESPONSE_DELAY_MS_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_VOICE_RESPONSE_DELAY_MS) }
+                        ?.getLong(KEY_VOICE_RESPONSE_DELAY_MS, DEFAULT_VOICE_RESPONSE_DELAY_MS)
+                    ?: DEFAULT_VOICE_RESPONSE_DELAY_MS
+                val clamped = raw.coerceIn(MIN_VOICE_RESPONSE_DELAY_MS, MAX_VOICE_RESPONSE_DELAY_MS)
+                _voiceResponseDelayMs.value = clamped
+                clamped
+            }
+            .distinctUntilChanged()
+    }
+
+    fun isSilentDebugOverlayEnabled(context: Context? = null): Boolean {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_SILENT_DEBUG_OVERLAY_ENABLED)) {
+                _silentDebugOverlayEnabled.value = sp.getBoolean(
+                    KEY_SILENT_DEBUG_OVERLAY_ENABLED,
+                    DEFAULT_SILENT_DEBUG_OVERLAY_ENABLED
+                )
+            }
+        }
+        return _silentDebugOverlayEnabled.value
+    }
+
+    fun setSilentDebugOverlayEnabled(context: Context?, enabled: Boolean): Boolean {
+        _silentDebugOverlayEnabled.value = enabled
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putBoolean(KEY_SILENT_DEBUG_OVERLAY_ENABLED, enabled)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[SILENT_DEBUG_OVERLAY_ENABLED_PREF] = enabled
+                    }
+                }
+            }
+        }
+        return enabled
+    }
+
+    fun observeSilentDebugOverlayEnabled(context: Context): Flow<Boolean> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val resolved = preferences[SILENT_DEBUG_OVERLAY_ENABLED_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_SILENT_DEBUG_OVERLAY_ENABLED) }
+                        ?.getBoolean(KEY_SILENT_DEBUG_OVERLAY_ENABLED, DEFAULT_SILENT_DEBUG_OVERLAY_ENABLED)
+                    ?: DEFAULT_SILENT_DEBUG_OVERLAY_ENABLED
+                _silentDebugOverlayEnabled.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
+    fun setSilentDebugHudNormalizedPosition(context: Context?, normX: Float, normY: Float) {
+        val clampedX = normX.coerceIn(0f, 1f)
+        val clampedY = normY.coerceIn(0f, 1f)
+        _silentDebugHudNormX.value = clampedX
+        _silentDebugHudNormY.value = clampedY
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putFloat(KEY_SILENT_DEBUG_HUD_NORM_X, clampedX)
+                .putFloat(KEY_SILENT_DEBUG_HUD_NORM_Y, clampedY)
+                .apply()
+        }
+    }
+}
+
+/**
+ * Mutually exclusive Gemini model intelligence tier selectable in Settings and Home screens:
+ * - [STANDARD]: Gemini 3.8 Flash (`gemini-3.8-flash`) - Default
+ * - [LOW_LATENCY]: Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`)
+ * - [HIGH_THINKING]: Gemini 4 Argon (`gemini-4-argon`)
+ */
+enum class GeminiModelTier(
+    val displayLabel: String,
+    val shortBadge: String,
+    val description: String,
+    val modelName: String
+) {
+    STANDARD(
+        displayLabel = "Gemini 3.8 Flash (Default)",
+        shortBadge = "3.8 Flash",
+        description = "Default balanced intelligence for everyday chat, voice & multimodal tasks",
+        modelName = "gemini-3.8-flash"
+    ),
+    LOW_LATENCY(
+        displayLabel = "Gemini 3.5 Flash-Lite",
+        shortBadge = "3.5 Flash-Lite",
+        description = "Ultra-fast low-latency responses for real-time chat and rapid voice turns",
+        modelName = "gemini-3.5-flash-lite"
+    ),
+    HIGH_THINKING(
+        displayLabel = "Gemini 4 Argon",
+        shortBadge = "4 Argon",
+        description = "Deep thinking, complex reasoning, code generation, and advanced analysis",
+        modelName = "gemini-4-argon"
+    );
+
+    companion object {
+        fun fromNameOrLabel(raw: String?): GeminiModelTier {
+            if (raw.isNullOrBlank()) return STANDARD
+            val normalized = raw.trim()
+            if (normalized.contains("1.5", ignoreCase = true) ||
+                normalized.contains("2.5", ignoreCase = true)
+            ) {
+                return STANDARD
+            }
+            return entries.firstOrNull {
+                it.name.equals(normalized, ignoreCase = true) ||
+                    it.displayLabel.equals(normalized, ignoreCase = true) ||
+                    it.shortBadge.equals(normalized, ignoreCase = true) ||
+                    it.modelName.equals(normalized, ignoreCase = true)
+            } ?: when {
+                normalized.contains("argon", ignoreCase = true) ||
+                    normalized.contains("4", ignoreCase = true) ||
+                    normalized.contains("think", ignoreCase = true) ||
+                    normalized.contains("high", ignoreCase = true) -> HIGH_THINKING
+                normalized.contains("lite", ignoreCase = true) ||
+                    normalized.contains("3.5", ignoreCase = true) ||
+                    normalized.contains("low", ignoreCase = true) ||
+                    normalized.contains("latency", ignoreCase = true) ||
+                    normalized.contains("fast", ignoreCase = true) -> LOW_LATENCY
+                else -> STANDARD
+            }
+        }
+
+        fun fromName(raw: String?): GeminiModelTier = fromNameOrLabel(raw)
+    }
+}
+
+/**
+ * User-configurable Default Chat on Wake routing policy.
+ */
+enum class DefaultWakeChatRoutingMode(val displayLabel: String, val description: String) {
+    LAST_ACTIVE_CHAT(
+        displayLabel = "Last Active Chat",
+        description = "Routes wake-word detections to the most recently opened chat session"
+    ),
+    PINNED_FAVORITE_CHAT(
+        displayLabel = "Pinned / Favorite Chat",
+        description = "Routes wake-word detections to your designated pinned or favorite chat"
+    ),
+    CREATE_NEW_CHAT(
+        displayLabel = "Create New Chat",
+        description = "Automatically creates and opens a new chat session on wake-word detection"
+    );
+
+    companion object {
+        fun fromName(raw: String?): DefaultWakeChatRoutingMode {
+            if (raw.isNullOrBlank()) return LAST_ACTIVE_CHAT
+            return entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: LAST_ACTIVE_CHAT
+        }
+    }
 }
 
 /**
@@ -1573,6 +3587,7 @@ enum class WakeWordActionType(
     val shortBadge: String
 ) {
     OPEN_CHAT("Open Linked Chat", "Open Chat"),
+    START_NEW_CHAT("Start New Chat / Story", "New Chat"),
     SUMMARIZE_RECENT("Open Chat & Summarize History", "Summarize"),
     START_PROFILE_PROMPT("Open Chat & Run Initial Profile Prompt", "Profile Prompt"),
     TOGGLE_QUIET_MODE("Toggle Quiet Mode", "Quiet Mode"),
@@ -1585,6 +3600,12 @@ enum class WakeWordActionType(
         }
     }
 }
+
+data class WakeWordActionMetadata(
+    val actionType: WakeWordActionType = WakeWordActionType.OPEN_CHAT,
+    val newChatTitle: String? = null,
+    val starterPrompt: String? = null
+)
 
 data class ResolvedLocationContext(
     val effectiveProfile: ContextLocationProfile,
@@ -1607,5 +3628,188 @@ data class BatteryDrainEstimate(
     val lowPowerModeEnabled: Boolean,
     val formattedLabel: String
 )
+
+/**
+ * User-selectable chat message typography & density tier for the full-width scrolling feed
+ * on the Samsung Galaxy Note 20 5G (`SM-N981U`, `412dp × 915dp`).
+ *
+ * Defaults to [COMPACT] (`13.sp` body / `18.sp` line height).
+ */
+enum class ChatTextSizeMode(
+    val displayLabel: String,
+    val shortLabel: String,
+    val bodyFontSizeSp: Int,
+    val bodyLineHeightSp: Int,
+    val codeFontSizeSp: Int,
+    val codeLineHeightSp: Int,
+    val headerFontSizeSp: Int
+) {
+    COMPACT(
+        displayLabel = "Compact (13sp)",
+        shortLabel = "13sp",
+        bodyFontSizeSp = 13,
+        bodyLineHeightSp = 18,
+        codeFontSizeSp = 12,
+        codeLineHeightSp = 16,
+        headerFontSizeSp = 11
+    ),
+    STANDARD(
+        displayLabel = "Standard (15sp)",
+        shortLabel = "15sp",
+        bodyFontSizeSp = 15,
+        bodyLineHeightSp = 21,
+        codeFontSizeSp = 13,
+        codeLineHeightSp = 18,
+        headerFontSizeSp = 12
+    );
+
+    companion object {
+        fun fromNameOrLabel(raw: String?): ChatTextSizeMode {
+            if (raw.isNullOrBlank()) return COMPACT
+            val clean = raw.trim()
+            return entries.firstOrNull {
+                it.name.equals(clean, ignoreCase = true) ||
+                    it.displayLabel.equals(clean, ignoreCase = true) ||
+                    it.shortLabel.equals(clean, ignoreCase = true)
+            } ?: if (clean.contains("15") || clean.contains("standard", ignoreCase = true)) {
+                STANDARD
+            } else {
+                COMPACT
+            }
+        }
+    }
+}
+
+/**
+ * User-configurable Notification Delivery Mode persisted in [AppSettingsManager]:
+ * - [AUDIBLE]: Standard sound + vibration alert delivery
+ * - [VIBRATION]: Haptic vibration only (sound muted)
+ * - [SILENT]: Silent visual delivery (zero sound, zero vibration)
+ */
+enum class NotificationDeliveryMode(
+    val displayLabel: String,
+    val description: String
+) {
+    AUDIBLE(
+        displayLabel = "Audible",
+        description = "Full audible chime and haptic alert delivery"
+    ),
+    VIBRATION(
+        displayLabel = "Vibration",
+        description = "Tactile vibration alerts with notification sound muted"
+    ),
+    SILENT(
+        displayLabel = "Silent",
+        description = "Silent visual-only notifications with sound and vibration muted"
+    );
+
+    companion object {
+        fun fromName(raw: String?): NotificationDeliveryMode {
+            if (raw.isNullOrBlank()) return AUDIBLE
+            return entries.firstOrNull {
+                it.name.equals(raw.trim(), ignoreCase = true) ||
+                    it.displayLabel.equals(raw.trim(), ignoreCase = true)
+            } ?: AUDIBLE
+        }
+    }
+}
+
+data class CriticalDazzleAlertState(
+    val alertId: Long,
+    val title: String,
+    val subtitle: String,
+    val categoryLabel: String,
+    val deliveryMode: NotificationDeliveryMode,
+    val triggeredAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Far-field acoustic environment preset persisted in Jetpack DataStore via [AppSettingsManager].
+ * Defaults to [RELAXED_FAR_FIELD] to lower the minimum RMS/VAD gate for articulated-arm tablet
+ * and desk-stand wake-word pickup.
+ */
+enum class WakeWordEnvironmentPreset(
+    val displayLabel: String,
+    val minVadRmsDb: Float,
+    val minPcmSampleAbs: Int,
+    val description: String
+) {
+    RELAXED_FAR_FIELD(
+        displayLabel = "Relaxed / Far-Field",
+        minVadRmsDb = 10.0f,
+        minPcmSampleAbs = 85,
+        description = "Lowered VAD/RMS floor (10 dB) for articulated-arm tablet & far-field pickup"
+    ),
+    BALANCED(
+        displayLabel = "Balanced",
+        minVadRmsDb = 18.0f,
+        minPcmSampleAbs = 180,
+        description = "Balanced VAD/RMS floor (18 dB) for handheld & arm's-length speech"
+    ),
+    STRICT(
+        displayLabel = "Strict",
+        minVadRmsDb = 26.0f,
+        minPcmSampleAbs = 320,
+        description = "Elevated VAD/RMS floor (26 dB) to reject background chatter & TV audio"
+    );
+
+    companion object {
+        fun fromName(raw: String?): WakeWordEnvironmentPreset {
+            if (raw.isNullOrBlank()) return RELAXED_FAR_FIELD
+            val clean = raw.trim()
+            return entries.firstOrNull {
+                it.name.equals(clean, ignoreCase = true) ||
+                    it.displayLabel.equals(clean, ignoreCase = true)
+            } ?: RELAXED_FAR_FIELD
+        }
+    }
+}
+
+/**
+ * User-configurable intensity preset for the Cyber-AMOLED Chat Response Dazzler Pulse Ring.
+ * Defaults to [SUBTLE] for non-distracting specular feedback around the chat message window.
+ */
+enum class DazzlerWaveIntensity(
+    val displayLabel: String,
+    val alphaMultiplier: Float,
+    val haloWidthDp: Float,
+    val coreStrokeDp: Float,
+    val description: String
+) {
+    SUBTLE(
+        displayLabel = "Subtle",
+        alphaMultiplier = 0.72f,
+        haloWidthDp = 6.0f,
+        coreStrokeDp = 1.45f,
+        description = "Delicate Cyber-AMOLED specular perimeter shimmer (Default)"
+    ),
+    BALANCED(
+        displayLabel = "Balanced",
+        alphaMultiplier = 1.0f,
+        haloWidthDp = 9.0f,
+        coreStrokeDp = 1.80f,
+        description = "Crisp cyan-violet sweep with luminous white-gold wave crest"
+    ),
+    VIVID(
+        displayLabel = "Vivid",
+        alphaMultiplier = 1.28f,
+        haloWidthDp = 12.0f,
+        coreStrokeDp = 2.15f,
+        description = "Pronounced Cyber-AMOLED wave crest & inward specular halo"
+    );
+
+    companion object {
+        fun fromName(raw: String?): DazzlerWaveIntensity {
+            if (raw.isNullOrBlank()) return SUBTLE
+            val clean = raw.trim()
+            return entries.firstOrNull {
+                it.name.equals(clean, ignoreCase = true) ||
+                    it.displayLabel.equals(clean, ignoreCase = true)
+            } ?: SUBTLE
+        }
+    }
+}
+
+
 
 

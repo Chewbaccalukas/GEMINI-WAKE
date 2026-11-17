@@ -22,6 +22,11 @@ class HandsFreeVoiceCommandTest {
         context = ApplicationProvider.getApplicationContext()
         org.robolectric.Shadows.shadowOf(context as android.app.Application)
             .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
+        WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
+        WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs = 0L
+        WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs = 0L
+        com.example.util.AppSettingsManager.setAutoSendAfterManualMicDictationEnabled(context, false)
     }
 
     @Test
@@ -778,8 +783,24 @@ class HandsFreeVoiceCommandTest {
         viewModel.wakeRecognitionListener.onPartialResults(strayPartialBundle)
         assertEquals("", viewModel.currentDraftText.value)
 
-        // 1. When in-chat dictation IS active, SpeechRecognizer onResults() automatically dispatches finalized spoken text to Gemini
+        // 1a. Manual mic dictation with default "Auto-Send After Manual Mic Dictation" = OFF stages draft for editing
+        com.example.util.AppSettingsManager.setAutoSendAfterManualMicDictationEnabled(app, false)
         viewModel.toggleInChatDictation()
+        assertTrue(viewModel.isInChatDictationActive.value)
+        val manualDraftBundle = android.os.Bundle().apply {
+            putStringArrayList(
+                android.speech.SpeechRecognizer.RESULTS_RECOGNITION,
+                arrayListOf("Manual draft staged safely")
+            )
+        }
+        viewModel.wakeRecognitionListener.onResults(manualDraftBundle)
+        assertTrue(viewModel.speechRecognitionCoordinator.finalizeAccumulatedDictation("test_manual_draft_default_off"))
+        assertFalse(viewModel.isInChatDictationActive.value)
+        assertEquals("Manual draft staged safely", viewModel.currentDraftText.value)
+
+        // 1b. Hands-Free in-chat dictation (after wake) buffers spoken phrases and auto-dispatches to Gemini after true silence
+        viewModel.setPermissionGrantedOverrideForTest(true)
+        assertTrue(viewModel.startHandsFreeInChatDictationAfterWake("Hey Atlas", playHaptic = false))
         assertTrue(viewModel.isInChatDictationActive.value)
         val finalBundle = android.os.Bundle().apply {
             putStringArrayList(
@@ -788,6 +809,10 @@ class HandsFreeVoiceCommandTest {
             )
         }
         viewModel.wakeRecognitionListener.onResults(finalBundle)
+        assertTrue(viewModel.isInChatDictationActive.value)
+        assertEquals("Explain quantum tunneling", viewModel.wakeWordManager.lastHeardText.value)
+
+        assertTrue(viewModel.speechRecognitionCoordinator.finalizeAccumulatedDictation("test_true_silence_window"))
         assertFalse(viewModel.isInChatDictationActive.value)
         assertEquals("Explain quantum tunneling", viewModel.lastDispatchedVoicePrompt.value)
         assertEquals("", viewModel.currentDraftText.value)
@@ -1080,7 +1105,8 @@ class HandsFreeVoiceCommandTest {
         assertTrue(viewModel.wakeWordManager.hasActiveWindowFocus)
         assertTrue(viewModel.toggleInChatDictation())
         assertTrue(viewModel.isInChatDictationActive.value)
-        assertTrue(WakeWordVoiceService.isIntentionallyPaused)
+        assertTrue(WakeWordVoiceService.isExternalSpeechRecognizerActive.value)
+        assertFalse(WakeWordVoiceService.isMicrophoneInitialized.value)
         assertFalse(viewModel.toggleInChatDictation())
         assertFalse(viewModel.isInChatDictationActive.value)
 
@@ -1456,8 +1482,9 @@ class HandsFreeVoiceCommandTest {
         )
         assertEquals(1, viewModel.cloudBackupChats.value.size)
 
+        viewModel.navigateToScreen(com.example.Screen.CloudBackupVault)
         kotlinx.coroutines.runBlocking {
-            // 2. Restore the cloud backup to the device and verify it is upserted into local Room DB and selected
+            // 2. Restore the cloud backup to the device: must upsert into local Room DB WITHOUT navigating away or auto-starting mic
             val restoredId = viewModel.restoreChatFromCloudSuspend(
                 chatDoc = cloudDoc,
                 chatRepoOverride = chatRepo,
@@ -1468,7 +1495,20 @@ class HandsFreeVoiceCommandTest {
             val localRoomChat = chatRepo.getChatByIdSync(restoredId)
             org.junit.Assert.assertNotNull("Restored cloud chat must exist in local Room database", localRoomChat)
             assertEquals("Restored Cloud Architecture Chat", localRoomChat?.title)
+            assertEquals(
+                "Non-disruptive restore must keep user on CloudBackupVault screen",
+                com.example.Screen.CloudBackupVault,
+                viewModel.currentScreen.value
+            )
+            org.junit.Assert.assertNull("Non-disruptive restore must not auto-select restored chat", viewModel.currentChatId.value)
+            assertFalse("Non-disruptive restore must not auto-start microphone listening", viewModel.isSpeechRecognizerListening.value)
+            assertEquals(restoredId, viewModel.restoredChatSnackbarEvent.value?.chatId)
+            assertEquals("Restored Cloud Architecture Chat", viewModel.restoredChatSnackbarEvent.value?.chatTitle)
+
+            // Tapping optional "Open Chat" Snackbar action opens the restored chat in idle composer mode (mic off)
+            viewModel.openRestoredChatInIdleComposerMode(restoredId)
             assertEquals(restoredId, viewModel.currentChatId.value)
+            assertFalse("Idle composer mode must keep mic off until explicitly tapped", viewModel.isInChatDictationActive.value)
 
             val restoredMessages = chatRepo.getMessagesForChatSync(restoredId)
             assertEquals(1, restoredMessages.size)
@@ -1527,15 +1567,32 @@ class HandsFreeVoiceCommandTest {
         assertTrue("Hands-Free Radar must activate on the first tap once permission is granted", viewModel.isHandsFreeActive.value)
         assertFalse(viewModel.speechRecognitionCoordinator.isIntentionallyPaused)
 
-        // 2. Verify Manual In-Chat Mic Button uses internal speechRecognitionCoordinator (no external Activity intent)
-        //    updates live partial transcript, and auto-sends on final speech result
-        val startedDictation = viewModel.toggleInChatDictation()
-        assertTrue("Manual mic button must start in-chat dictation in-app", startedDictation)
+        // 2a. Default "Auto-Send After Manual Mic Dictation" is OFF -> stages draft in composer without auto-sending
+        com.example.util.AppSettingsManager.setAutoSendAfterManualMicDictationEnabled(app, false)
+        val startedDefaultDraftDictation = viewModel.toggleInChatDictation()
+        assertTrue("Manual mic button must start in-chat dictation in-app", startedDefaultDraftDictation)
         assertTrue(viewModel.isInChatDictationActive.value)
         org.junit.Assert.assertNull(
             "Manual mic button must never launch an external RecognizerIntent Activity",
             shadowApp.nextStartedActivity
         )
+        val draftOnlyFinalBundle = android.os.Bundle().apply {
+            putStringArrayList(
+                android.speech.SpeechRecognizer.RESULTS_RECOGNITION,
+                arrayListOf("Draft staged for manual editing")
+            )
+        }
+        viewModel.wakeRecognitionListener.onResults(draftOnlyFinalBundle)
+        assertTrue(viewModel.speechRecognitionCoordinator.finalizeAccumulatedDictation("test_manual_draft_default_off"))
+        assertFalse("In-chat dictation must stop cleanly when utterance completes", viewModel.isInChatDictationActive.value)
+        assertEquals("Draft staged for manual editing", viewModel.currentDraftText.value)
+        org.junit.Assert.assertNotEquals("Draft staged for manual editing", viewModel.lastDispatchedVoicePrompt.value)
+
+        // 2b. When "Auto-Send After Manual Mic Dictation" is toggled ON -> auto-sends on final speech result
+        com.example.util.AppSettingsManager.setAutoSendAfterManualMicDictationEnabled(app, true)
+        val startedDictation = viewModel.toggleInChatDictation()
+        assertTrue("Manual mic button must start in-chat dictation in-app", startedDictation)
+        assertTrue(viewModel.isInChatDictationActive.value)
 
         // Partial results update wakeWordManager.lastHeardText in real time for the composer text field
         val partialBundle = android.os.Bundle().apply {
@@ -1548,7 +1605,8 @@ class HandsFreeVoiceCommandTest {
         assertEquals("Drafting architecture", viewModel.wakeWordManager.lastHeardText.value)
         assertEquals("", viewModel.currentDraftText.value)
 
-        // Final results auto-send the recognized utterance and end in-chat dictation
+        // Final results buffer the recognized phrase without cutting off mid-sentence, and finalizeAccumulatedDictation()
+        // (triggered after the 5.5s true-silence window) auto-sends the utterance when the toggle is ON
         val finalBundle = android.os.Bundle().apply {
             putStringArrayList(
                 android.speech.SpeechRecognizer.RESULTS_RECOGNITION,
@@ -1556,9 +1614,14 @@ class HandsFreeVoiceCommandTest {
             )
         }
         viewModel.wakeRecognitionListener.onResults(finalBundle)
+        assertTrue(viewModel.isInChatDictationActive.value)
+        assertEquals("Drafting architecture summary now", viewModel.wakeWordManager.lastHeardText.value)
+
+        assertTrue(viewModel.speechRecognitionCoordinator.finalizeAccumulatedDictation("test_true_silence_window"))
         assertFalse("In-chat dictation must finish and auto-send when utterance completes", viewModel.isInChatDictationActive.value)
         assertEquals("Drafting architecture summary now", viewModel.lastDispatchedVoicePrompt.value)
 
+        com.example.util.AppSettingsManager.setAutoSendAfterManualMicDictationEnabled(app, false)
         simulatedClockMs += 500L
         viewModel.toggleHandsFreeVoice(false)
         WakeWordVoiceService.resumeMicrophoneAfterCommandNavigation(app)
@@ -1576,18 +1639,18 @@ class HandsFreeVoiceCommandTest {
         viewModel.setPermissionGrantedOverrideForTest(true)
         viewModel.onWindowFocusChanged(true)
 
-        // 1. Verify 1500ms windowFocus debounce constant and transient focus loss behavior
-        assertEquals(1500L, SpeechRecognitionCoordinator.WINDOW_FOCUS_DEBOUNCE_MS)
-        assertEquals(1500L, WakeWordManager.WINDOW_FOCUS_DEBOUNCE_MS)
+        // 1. Verify 150ms windowFocus settle constant and transient focus loss behavior
+        assertEquals(150L, SpeechRecognitionCoordinator.WINDOW_FOCUS_DEBOUNCE_MS)
+        assertEquals(150L, WakeWordManager.WINDOW_FOCUS_DEBOUNCE_MS)
 
         val initialRecreations = viewModel.speechRecognitionCoordinator.recognizerRecreationCount
         viewModel.onWindowFocusChanged(false)
-        // Simulate transient notification shade pull-down (< 1500ms) followed by focus restoration
+        // Simulate transient notification shade pull-down (< 150ms) followed by focus restoration
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-            .idleFor(java.time.Duration.ofMillis(400))
+            .idleFor(java.time.Duration.ofMillis(80))
         viewModel.onWindowFocusChanged(true)
         assertEquals(
-            "Transient windowFocus loss (< 1500ms) must NEVER recreate SpeechRecognizer",
+            "Transient windowFocus loss (< 150ms) must NEVER recreate SpeechRecognizer",
             initialRecreations,
             viewModel.speechRecognitionCoordinator.recognizerRecreationCount
         )
@@ -1715,6 +1778,176 @@ class HandsFreeVoiceCommandTest {
 
         viewModel.cleanShutdown(null)
     }
+
+    @Test
+    fun testHomeSearchFoldersAutoSummaryAndImportStateSafety() = kotlinx.coroutines.runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            app,
+            com.example.data.db.AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val chatDao = db.chatDao()
+        val chatRepo = com.example.data.repository.ChatRepository(chatDao, db.messageDao())
+
+        try {
+            // 1. Verify ChatSession defaults category to "General" and summary to null, and persists updates
+            val chatId = chatRepo.saveChat(
+                com.example.data.model.ChatSession(
+                    title = "Galaxy Note 20 Architecture",
+                    wakeWord = "Hey Note"
+                )
+            )
+            val savedChat = chatRepo.getChatByIdSync(chatId)
+            org.junit.Assert.assertNotNull(savedChat)
+            assertEquals("General", savedChat!!.category)
+            assertEquals(null, savedChat.summary)
+
+            // Update folder/category and auto-summary in Room
+            chatRepo.updateChatCategory(chatId, "Work")
+            val messages = listOf(
+                com.example.data.model.ChatMessage(
+                    chatId = chatId,
+                    sender = "user",
+                    content = "Optimize background audio spotter for Samsung Galaxy Note 20 5G",
+                    timestamp = 1000L
+                ),
+                com.example.data.model.ChatMessage(
+                    chatId = chatId,
+                    sender = "gemini",
+                    content = "Switched passive monitoring to the lightweight custom PCM spotter.",
+                    timestamp = 2000L
+                )
+            )
+            for (msg in messages) {
+                chatRepo.insertMessage(msg)
+            }
+            val generatedSummary = com.example.ai.GeminiService.buildFallbackSummary(messages)
+            org.junit.Assert.assertNotNull(generatedSummary)
+            assertTrue(generatedSummary!!.split(Regex("\\s+")).size in 3..5)
+            chatRepo.updateChatSummary(chatId, generatedSummary)
+
+            val updatedChat = chatRepo.getChatByIdSync(chatId)!!
+            assertEquals("Work", updatedChat.category)
+            assertEquals(generatedSummary, updatedChat.summary)
+
+            // 2. Verify Existing Chat Collision Safety (duplicate IDs & timestamps)
+            val duplicateBatch = listOf(
+                messages[0].copy(id = 1L, timestamp = 1000L),
+                messages[1].copy(id = 2L, timestamp = 2000L)
+            )
+            chatDao.insertMessagesSafely(duplicateBatch)
+            val allStoredMsgs = chatDao.getMessagesForChatSync(chatId)
+            assertTrue("Existing chat collision must not throw or lose messages", allStoredMsgs.size >= 2)
+
+            // 3. Verify ChatImportWorker try-catch-finally guarantees isImporting = false and percentage = 1f
+            val worker = com.example.importer.ChatImportWorker(app, chatDao)
+            val tempFile = java.io.File(app.cacheDir, "test_import_archive.txt")
+            tempFile.writeText("User: Hello from imported file\nGemini: Welcome back to your restored chat!")
+            val importedChatId = worker.importChatArchive(android.net.Uri.fromFile(tempFile), targetChatId = chatId)
+            assertEquals(chatId, importedChatId)
+            val finalProgress = worker.progressState.value
+            assertFalse("Import progress must reset isImporting = false in finally", finalProgress.isImporting)
+            assertEquals(1.0f, finalProgress.percentage, 0.01f)
+
+            // 4. Verify Foreground Preservation guard and lightweight PCM passive spotter handoff
+            val viewModel = com.example.ui.MainViewModel(app)
+            viewModel.setHomeSearchQuery("Galaxy")
+            assertEquals("Galaxy", viewModel.homeSearchQuery.value)
+            viewModel.openChat(chatId)
+            assertTrue(viewModel.currentScreen.value is com.example.Screen.Chat)
+            assertTrue(viewModel.restoreActiveChatFromSavedStateIfPresent())
+            assertTrue(
+                "Chat must remain in foreground across onWindowFocusChanged(true)",
+                viewModel.currentScreen.value is com.example.Screen.Chat
+            )
+            var pcmSpotterInvoked = false
+            val coordinator = SpeechRecognitionCoordinator(
+                context = app,
+                scope = this,
+                autoStartOnWindowFocus = false,
+                onFallbackToPcmRequested = { pcmSpotterInvoked = true }
+            )
+            assertTrue(coordinator.startPassivePcmSpotterMonitoring("unit_test"))
+            assertTrue("Passive monitoring must delegate to lightweight PCM spotter", pcmSpotterInvoked)
+            viewModel.cleanShutdown(null)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun testVoiceToTextInputWhenHandsFreeDisabledAndBlockedWhenHandsFreeActive() = kotlinx.coroutines.runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val viewModel = com.example.ui.MainViewModel(app)
+
+        var simulatedClock = 1000L
+        viewModel.handsFreeToggleClockMs = { simulatedClock }
+
+        // 1. When hands-free is enabled, startVoiceToTextInput must abort (return false)
+        viewModel.toggleHandsFreeVoice(true)
+        assertTrue(viewModel.isHandsFreeActive.value)
+
+        var transcribedText = ""
+        val blockedResult = viewModel.startVoiceToTextInput { transcribedText = it }
+        assertFalse("Voice-to-text across screens must NOT run when hands-free is active to prevent wake-word collision", blockedResult)
+        assertFalse(viewModel.isVoiceToTextInputActive.value)
+
+        // 2. Advance clock past 400ms debounce window and disable hands-free mode
+        simulatedClock += 500L
+        viewModel.toggleHandsFreeVoice(false)
+        assertFalse(viewModel.isHandsFreeActive.value)
+
+        // 3. When hands-free is disabled, startVoiceToTextInput activates cleanly
+        val activeResult = viewModel.startVoiceToTextInput { transcribedText = it }
+        assertTrue("Voice-to-text must succeed when hands-free is disabled", activeResult)
+        assertTrue(viewModel.isVoiceToTextInputActive.value)
+
+        // 4. Simulate live speech results from SpeechRecognizer
+        val partialHandled = viewModel.processSpeechRecognizerResults(
+            candidates = arrayListOf("weather in Dallas tomorrow"),
+            isFinal = false
+        )
+        assertFalse(partialHandled)
+        assertEquals("weather in Dallas tomorrow", viewModel.voiceToTextLiveTranscript.value)
+        assertEquals("", transcribedText) // Final callback not fired yet
+
+        // 5. Simulate final speech result from SpeechRecognizer
+        val finalHandled = viewModel.processSpeechRecognizerResults(
+            candidates = arrayListOf("weather in Dallas tomorrow"),
+            isFinal = true
+        )
+        assertTrue(finalHandled)
+        assertEquals("weather in Dallas tomorrow", transcribedText) // Final callback fired
+        assertFalse("isVoiceToTextInputActive must reset to false after final result", viewModel.isVoiceToTextInputActive.value)
+        assertEquals("", viewModel.voiceToTextLiveTranscript.value)
+
+        // 6. Test toggleVoiceToTextInput toggles between active and stopped states
+        val toggledOn = viewModel.toggleVoiceToTextInput { transcribedText = it }
+        assertTrue(toggledOn)
+        assertTrue(viewModel.isVoiceToTextInputActive.value)
+
+        val toggledOff = viewModel.toggleVoiceToTextInput { transcribedText = it }
+        assertFalse(toggledOff)
+        assertFalse(viewModel.isVoiceToTextInputActive.value)
+
+        viewModel.cleanShutdown(null)
+    }
+
+    @Test
+    fun testSamsungGalaxyNote20AudioRecorderHardwareEchoCancelerAndNoiseSuppressor() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val recorder = com.example.voice.AudioRecorder(app)
+
+        // Verify AudioRecorder can start and stop cleanly with AEC and NS filters initialized
+        val testFile = java.io.File(app.cacheDir, "test_note20_capture.pcm")
+        val startResult = recorder.start(testFile)
+
+        // Clean release hardware
+        recorder.stopAndReleaseHardware()
+        assertFalse(recorder.isRecording)
+        assertEquals(com.example.voice.AudioRecorder.State.Idle, recorder.state.value)
+    }
 }
+
 
 

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Gemini Wake"
+rootProject.name = "Gemi"
 
 include(":app")

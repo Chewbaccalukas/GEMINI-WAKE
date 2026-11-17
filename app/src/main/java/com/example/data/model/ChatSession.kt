@@ -89,7 +89,13 @@ data class ChatSession(
     val colorPaletteId: String = "OCEAN_CYAN", // Predefined chat color palette identifier
 
     @ColumnInfo(name = "backgroundStyle", defaultValue = "'DEFAULT'")
-    val backgroundStyle: String = "DEFAULT" // Predefined background preset ID or "custom:<uri>"
+    val backgroundStyle: String = "DEFAULT", // Predefined background preset ID or "custom:<uri>"
+
+    @ColumnInfo(name = "category", defaultValue = "'General'")
+    val category: String = "General", // Folder/category organization (e.g. "General", "Work", "Personal", "Projects")
+
+    @ColumnInfo(name = "summary")
+    val summary: String? = null // Auto-generated 3-5 word conversation summary
 ) {
     val resolvedRemoteId: String
         get() = remoteId?.takeIf { it.isNotBlank() } ?: "chat_$id"
@@ -106,4 +112,3 @@ data class ChatSession(
 
 val ChatSession.pinned: Boolean
     get() = isPinned
-

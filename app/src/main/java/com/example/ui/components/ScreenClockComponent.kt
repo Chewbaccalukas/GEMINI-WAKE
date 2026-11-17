@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -38,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -142,7 +144,10 @@ fun ScreenClockCard(
                             selectedLabelColor = accentColor,
                             selectedLeadingIconColor = accentColor
                         ),
-                        modifier = Modifier.testTag("clock_mode_live")
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("clock_mode_live")
                     )
 
                     FilterChip(
@@ -166,7 +171,10 @@ fun ScreenClockCard(
                             selectedLabelColor = accentColor,
                             selectedLeadingIconColor = accentColor
                         ),
-                        modifier = Modifier.testTag("clock_mode_stopwatch")
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("clock_mode_stopwatch")
                     )
                 }
 
@@ -179,10 +187,13 @@ fun ScreenClockCard(
                         1.dp,
                         if (isLargeText) accentColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
                     ),
-                    modifier = Modifier.testTag("screen_clock_toggle_size")
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("screen_clock_toggle_size")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -322,26 +333,32 @@ fun ScreenClockCard(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
                                         onClick = onToggleStopwatch,
-                                        modifier = Modifier.size(if (isLargeText) 40.dp else 32.dp)
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("screen_clock_stopwatch_toggle_btn")
                                     ) {
                                         Icon(
                                             imageVector = if (isStopwatchRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
                                             contentDescription = "Toggle Timer",
                                             tint = accentColor,
-                                            modifier = Modifier.size(if (isLargeText) 24.dp else 18.dp)
+                                            modifier = Modifier.size(if (isLargeText) 24.dp else 20.dp)
                                         )
                                     }
 
                                     if (stopwatchSeconds > 0) {
                                         IconButton(
                                             onClick = onResetStopwatch,
-                                            modifier = Modifier.size(if (isLargeText) 40.dp else 32.dp)
+                                            modifier = Modifier
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("screen_clock_stopwatch_reset_btn")
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Refresh,
                                                 contentDescription = "Reset Timer",
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(if (isLargeText) 20.dp else 16.dp)
+                                                modifier = Modifier.size(if (isLargeText) 20.dp else 18.dp)
                                             )
                                         }
                                     }

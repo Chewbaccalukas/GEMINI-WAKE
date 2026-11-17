@@ -477,7 +477,8 @@ class WakeWordRoomPersistenceTest {
         assertEquals(100, recentMessages.size)
         assertEquals("Spoken voice message number 115", recentMessages.first().content)
         assertTrue(recentMessages.first().hasTranscribedText)
-        assertTrue(recentMessages.first().isAudioPlaceholderAttachment)
+        assertFalse(recentMessages.first().isAudioPlaceholderAttachment)
+        assertNull(recentMessages.first().attachmentName)
 
         val recentCommands = chatRepo.getRecentVoiceCommands().first()
         assertEquals(100, recentCommands.size)

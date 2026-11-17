@@ -596,11 +596,16 @@ class WakeWordRepository(
             }
             val now = System.currentTimeMillis()
             val existingForTarget = wakeWordDao.getChatWakeWordsForChatSync(chatId)
+            val preservedMetadata = if (existing.metadata?.startsWith("ACT:") == true) {
+                existing.metadata
+            } else {
+                resolvedTitle
+            }
             wakeWordDao.updateWakeWordChatBinding(
                 id = id,
                 chatId = chatId,
                 chatTitle = resolvedTitle,
-                metadata = resolvedTitle,
+                metadata = preservedMetadata,
                 updatedAt = now
             )
             if (existingForTarget.isEmpty() && targetChat != null) {
@@ -616,6 +621,22 @@ class WakeWordRepository(
                     }
                 }
             }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    suspend fun updateWakeWordActionMetadata(
+        id: Long,
+        metadata: String?
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            wakeWordDao.updateWakeWordMetadata(
+                id = id,
+                metadata = metadata,
+                updatedAt = System.currentTimeMillis()
+            )
             true
         } catch (_: Throwable) {
             false

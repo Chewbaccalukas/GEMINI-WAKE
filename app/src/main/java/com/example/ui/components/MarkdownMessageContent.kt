@@ -35,17 +35,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +63,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -72,6 +77,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.util.AppSettingsManager
+import com.example.util.ChatTextSizeMode
 import com.example.util.WebLinkHistoryManager
 import kotlinx.coroutines.delay
 
@@ -150,14 +158,15 @@ fun MarkdownMessageContent(
     messageId: Long = 0L,
     onOpenLink: (String, String?) -> Unit = { _, _ -> },
     wrapInSelectionContainer: Boolean = true,
+    textSizeMode: ChatTextSizeMode = AppSettingsManager.chatTextSizeMode.collectAsState().value,
     modifier: Modifier = Modifier
 ) {
     val segments = remember(content) { parseMarkdownSegments(content) }
 
     val bodyContent: @Composable () -> Unit = {
         Column(
-            modifier = if (wrapInSelectionContainer) Modifier else modifier,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = if (wrapInSelectionContainer) Modifier.fillMaxWidth() else modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             segments.forEach { segment ->
                 when (segment) {
@@ -168,6 +177,7 @@ fun MarkdownMessageContent(
                                 text = cleanText,
                                 textColor = textColor,
                                 linkColor = linkColor,
+                                textSizeMode = textSizeMode,
                                 onOpenLink = onOpenLink
                             )
                         }
@@ -177,7 +187,8 @@ fun MarkdownMessageContent(
                             language = segment.language,
                             code = segment.code,
                             messageId = messageId,
-                            blockIndex = segment.blockIndex
+                            blockIndex = segment.blockIndex,
+                            textSizeMode = textSizeMode
                         )
                     }
                 }
@@ -186,7 +197,7 @@ fun MarkdownMessageContent(
     }
 
     if (wrapInSelectionContainer) {
-        SelectionContainer(modifier = modifier) {
+        SelectionContainer(modifier = modifier.fillMaxWidth()) {
             bodyContent()
         }
     } else {
@@ -207,6 +218,7 @@ fun MarkdownCodeBlockCard(
     code: String,
     messageId: Long = 0L,
     blockIndex: Int = 0,
+    textSizeMode: ChatTextSizeMode = AppSettingsManager.chatTextSizeMode.collectAsState().value,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -220,12 +232,12 @@ fun MarkdownCodeBlockCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(8.dp),
         color = Color(0xFF0F172A),
         border = BorderStroke(1.dp, Color(0xFF334155)),
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .padding(vertical = 2.dp)
             .testTag("markdown_code_block_${messageId}_$blockIndex")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -239,7 +251,7 @@ fun MarkdownCodeBlockCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -308,14 +320,14 @@ fun MarkdownCodeBlockCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
             ) {
                 Text(
                     text = code,
                     style = TextStyle(
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
+                        fontSize = textSizeMode.codeFontSizeSp.sp,
+                        lineHeight = textSizeMode.codeLineHeightSp.sp,
                         color = Color(0xFFF8FAFC)
                     ),
                     modifier = Modifier.testTag("markdown_code_content_${messageId}_$blockIndex")
@@ -455,6 +467,7 @@ private fun SelectableLinkifiedProse(
     text: String,
     textColor: Color,
     linkColor: Color,
+    textSizeMode: ChatTextSizeMode = ChatTextSizeMode.COMPACT,
     onOpenLink: (String, String?) -> Unit
 ) {
     val annotatedString = remember(text, textColor, linkColor) {
@@ -468,7 +481,12 @@ private fun SelectableLinkifiedProse(
 
     Text(
         text = annotatedString,
-        style = MaterialTheme.typography.bodyLarge.copy(color = textColor)
+        style = MaterialTheme.typography.bodyMedium.copy(
+            fontSize = textSizeMode.bodyFontSizeSp.sp,
+            lineHeight = textSizeMode.bodyLineHeightSp.sp,
+            color = textColor
+        ),
+        modifier = Modifier.fillMaxWidth()
     )
 }
 
@@ -847,3 +865,104 @@ fun ChatThemeCustomizationDialog(
         }
     )
 }
+
+/**
+ * Compact, accessible 48dp touch-target selector switching between [ChatTextSizeMode.COMPACT] (13sp / 18sp)
+ * and [ChatTextSizeMode.STANDARD] (15sp / 21sp) across Settings and the Gemini Control Sheet.
+ */
+@Composable
+fun ChatTextSizeSelectorRow(
+    selectedMode: ChatTextSizeMode,
+    onSelectMode: (ChatTextSizeMode) -> Unit,
+    testTagPrefix: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("${testTagPrefix}_chat_text_size_selector"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.FormatSize,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.chat_text_size_section_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.chat_text_size_section_subtitle),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = selectedMode == ChatTextSizeMode.COMPACT,
+                onClick = { onSelectMode(ChatTextSizeMode.COMPACT) },
+                label = {
+                    Text(
+                        text = stringResource(R.string.chat_text_size_compact_label),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                leadingIcon = if (selectedMode == ChatTextSizeMode.COMPACT) {
+                    {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                } else null,
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("${testTagPrefix}_chat_text_size_compact_chip")
+            )
+
+            FilterChip(
+                selected = selectedMode == ChatTextSizeMode.STANDARD,
+                onClick = { onSelectMode(ChatTextSizeMode.STANDARD) },
+                label = {
+                    Text(
+                        text = stringResource(R.string.chat_text_size_standard_label),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                leadingIcon = if (selectedMode == ChatTextSizeMode.STANDARD) {
+                    {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                } else null,
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("${testTagPrefix}_chat_text_size_standard_chip")
+            )
+        }
+    }
+}
+

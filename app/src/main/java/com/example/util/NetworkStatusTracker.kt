@@ -24,15 +24,22 @@ enum class NetworkConnectionState(
  * Monitors real-time device network connectivity via ConnectivityManager
  * and exposes a reactive StateFlow<NetworkConnectionState> for the bottom bar indicator.
  */
-class NetworkStatusTracker(context: Context) {
+class NetworkStatusTracker(
+    context: Context,
+    asyncStart: Boolean = false
+) {
 
     private val appContext = context.applicationContext
-    private val connectivityManager =
+    private val connectivityManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }
 
-    private val _networkState = MutableStateFlow(resolveCurrentState(appContext))
+    private val _networkState = MutableStateFlow(
+        if (asyncStart) NetworkConnectionState.ONLINE_WIFI else resolveCurrentState(appContext)
+    )
     val networkState: StateFlow<NetworkConnectionState> = _networkState.asStateFlow()
 
+    @Volatile
     private var isRegistered = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -53,16 +60,19 @@ class NetworkStatusTracker(context: Context) {
     }
 
     init {
-        startTracking()
+        if (!asyncStart) {
+            startTracking()
+        }
     }
 
     fun startTracking() {
-        if (isRegistered || connectivityManager == null) return
+        val cm = connectivityManager
+        if (isRegistered || cm == null) return
         try {
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build()
-            connectivityManager.registerNetworkCallback(request, networkCallback)
+            cm.registerNetworkCallback(request, networkCallback)
             isRegistered = true
             _networkState.value = resolveCurrentState(appContext)
         } catch (_: Exception) {
@@ -75,9 +85,13 @@ class NetworkStatusTracker(context: Context) {
     }
 
     fun stopTracking() {
-        if (!isRegistered || connectivityManager == null) return
+        if (!isRegistered) return
+        val cm = connectivityManager ?: run {
+            isRegistered = false
+            return
+        }
         try {
-            connectivityManager.unregisterNetworkCallback(networkCallback)
+            cm.unregisterNetworkCallback(networkCallback)
         } catch (_: Exception) {
         } finally {
             isRegistered = false

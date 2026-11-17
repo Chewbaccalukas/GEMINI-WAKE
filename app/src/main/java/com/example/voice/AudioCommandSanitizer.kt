@@ -92,6 +92,12 @@ enum class HapticPatternType(
         timingsMs = longArrayOf(0L, 150L),
         amplitudes = intArrayOf(0, 200),
         fallbackDurationMs = 150L
+    ),
+    DAZZLER_CREST_PULSE(
+        displayName = "Cyber-AMOLED Wave-Crest Low-Frequency Pulse",
+        timingsMs = longArrayOf(0L, 38L),
+        amplitudes = intArrayOf(0, 68),
+        fallbackDurationMs = 28L
     )
 }
 
@@ -602,5 +608,90 @@ object AudioCommandSanitizer {
             reason = "Heartbeat ping confirmation",
             bypassDebounce = true
         )
+    }
+
+    /**
+     * Triggers a subtle, low-frequency haptic vibration pulse synchronized with the Cyber-AMOLED
+     * ring's wave crest during live Gemini response streaming.
+     *
+     * Safeguards across target hardware:
+     * - Returns `false` safely without throwing on tablets without vibrator hardware (e.g. IdeaTab Gen 2 variants).
+     * - Honors reduced-motion accessibility and Quiet Mode immediately.
+     * - Prefers API 30+ `PRIMITIVE_LOW_TICK` (e.g. Samsung Galaxy Note 20 5G LRA) with soft scaling
+     *   by [com.example.util.DazzlerWaveIntensity], falling back to gentle low-amplitude waveform/one-shot.
+     */
+    fun playDazzlerCrestHaptic(
+        context: Context,
+        intensity: com.example.util.DazzlerWaveIntensity = com.example.util.DazzlerWaveIntensity.SUBTLE,
+        isReducedMotion: Boolean = false,
+        isQuietMode: Boolean = false
+    ): Boolean {
+        if (isReducedMotion || isQuietMode) return false
+        val now = System.currentTimeMillis()
+        if (lastHapticPattern == HapticPatternType.DAZZLER_CREST_PULSE &&
+            now - lastHapticTimestampMs in 0L until 1100L
+        ) {
+            return false
+        }
+        return try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator == null || !vibrator.hasVibrator()) {
+                return false
+            }
+
+            val scale = when (intensity) {
+                com.example.util.DazzlerWaveIntensity.SUBTLE -> 0.30f
+                com.example.util.DazzlerWaveIntensity.BALANCED -> 0.42f
+                com.example.util.DazzlerWaveIntensity.VIVID -> 0.56f
+            }
+            val amplitude = (scale * 165f).toInt().coerceIn(36, 110)
+
+            var invoked = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val supportsLowTick = runCatching {
+                    vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
+                }.getOrDefault(false)
+                if (supportsLowTick) {
+                    val composition = VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, scale)
+                        .compose()
+                    vibrator.vibrate(composition)
+                    invoked = true
+                }
+            }
+            if (!invoked) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val effect = if (vibrator.hasAmplitudeControl()) {
+                        VibrationEffect.createOneShot(36L, amplitude)
+                    } else {
+                        VibrationEffect.createOneShot(24L, VibrationEffect.DEFAULT_AMPLITUDE)
+                    }
+                    vibrator.vibrate(effect)
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(24L)
+                }
+            }
+
+            lastHapticPattern = HapticPatternType.DAZZLER_CREST_PULSE
+            lastHapticTimestampMs = now
+            hapticTriggerCount += 1
+            val timeFormatted = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+                .format(java.util.Date(now))
+            recentHapticEvents.addFirst("[$timeFormatted] DAZZLER_CREST_PULSE: ${intensity.name} (amp=$amplitude)")
+            while (recentHapticEvents.size > 30) {
+                recentHapticEvents.pollLast()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w("AudioCommandSanitizer", "Could not trigger dazzler crest haptic: ${e.message}")
+            false
+        }
     }
 }

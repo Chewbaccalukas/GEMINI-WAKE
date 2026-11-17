@@ -224,4 +224,73 @@ class FirebaseSyncRepositoryRuleTest : FirestoreEmulatorTestBase() {
             }
         }
     }
+
+    @Test
+    fun `AdventureMultiplayerCache syncs solo world_deltas and shared co-op party realms with strict rule isolation`() = runBlocking {
+        withTimeout(20_000L) {
+            val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+            val inMemDb = com.example.data.db.AppDatabase.buildInMemory(context, allowMainThreadQueries = true)
+            try {
+                val aliceUid = signInAndGetUid()
+                val aliceCache = com.example.game.world3d.AdventureMultiplayerCache(
+                    context = context,
+                    daoOverride = inMemDb.adventureWorld3DDao(),
+                    firestoreOverride = firestore,
+                    authOverride = auth
+                )
+
+                // 1. Solo world_deltas write succeeds for authenticated owner Alice
+                val soloDelta = aliceCache.applyInteractiveSpatialEdit(
+                    chatId = 10L,
+                    actionType = "BUILD_BRIDGE",
+                    worldX = 3f,
+                    worldY = 1.5f,
+                    worldZ = -4f
+                )
+                val soloSnap = firestore.document("users/$aliceUid/chats/chat_10/world_deltas/${soloDelta.deltaId}").get().await()
+                org.junit.Assert.assertTrue("Solo world delta should be written to Firestore", soloSnap.exists())
+                assertEquals("PLACE_OBJECT", soloSnap.getString("deltaType"))
+
+                // 2. Shared Co-Op Party Realm creation by Alice + join & delta write by Bob
+                val realmCode = "realm_test_${java.util.UUID.randomUUID().toString().replace("-", "").take(10)}"
+                org.junit.Assert.assertTrue(aliceCache.createOrJoinPartyRealm(realmCode, chatId = 10L))
+
+                val bobUid = signInAndGetUid()
+                val bobCache = com.example.game.world3d.AdventureMultiplayerCache(
+                    context = context,
+                    daoOverride = inMemDb.adventureWorld3DDao(),
+                    firestoreOverride = firestore,
+                    authOverride = auth
+                )
+                org.junit.Assert.assertTrue(bobCache.createOrJoinPartyRealm(realmCode, chatId = 10L))
+                val coopDelta = bobCache.applyInteractiveSpatialEdit(
+                    chatId = 10L,
+                    actionType = "RAISE_RAMPART",
+                    worldX = -2f,
+                    worldY = 2f,
+                    worldZ = -5f
+                )
+                val coopSnap = firestore.document("adventure_realms/$realmCode/world_deltas/${coopDelta.deltaId}").get().await()
+                org.junit.Assert.assertTrue("Co-op realm delta should be written by party member Bob", coopSnap.exists())
+                assertEquals(bobUid, coopSnap.getString("authorUid"))
+
+                // 3. Outsider Mallory cannot read Alice's solo delta or Bob's private party realm delta
+                signInAndGetUid() // Mallory
+                try {
+                    firestore.document("users/$aliceUid/chats/chat_10/world_deltas/${soloDelta.deltaId}").get().await()
+                    fail("Expected PERMISSION_DENIED when Mallory reads Alice's solo world delta")
+                } catch (t: Throwable) {
+                    assertEquals(FirebaseFirestoreException.Code.PERMISSION_DENIED, unwrapFirestoreException(t)?.code)
+                }
+                try {
+                    firestore.document("adventure_realms/$realmCode/world_deltas/${coopDelta.deltaId}").get().await()
+                    fail("Expected PERMISSION_DENIED when non-member Mallory reads party realm world delta")
+                } catch (t: Throwable) {
+                    assertEquals(FirebaseFirestoreException.Code.PERMISSION_DENIED, unwrapFirestoreException(t)?.code)
+                }
+            } finally {
+                inMemDb.close()
+            }
+        }
+    }
 }

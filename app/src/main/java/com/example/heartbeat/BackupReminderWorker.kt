@@ -127,7 +127,7 @@ class BackupReminderWorker(
             ensureNotificationChannel(context)
 
             val launchIntent = Intent(context, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                com.example.voice.WakeWordRoutingEngine.applyGlobalChatRoutingFlags(this)
                 putExtra(EXTRA_OPEN_BACKUP_EXPORT, true)
             }
             val pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

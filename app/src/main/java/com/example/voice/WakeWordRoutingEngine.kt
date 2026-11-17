@@ -1,5 +1,7 @@
 package com.example.voice
 
+import android.content.Context
+import android.content.Intent
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
 import com.example.data.model.TriggerType
@@ -45,7 +47,10 @@ data class WakeRoutingDecision(
     val matchedCategory: String? = null,
     val categoryChats: List<ChatSession> = emptyList(),
     val matchedActionType: com.example.util.WakeWordActionType = com.example.util.WakeWordActionType.OPEN_CHAT,
-    val shouldAutoOpenDirectly: Boolean = false
+    val shouldAutoOpenDirectly: Boolean = false,
+    val newChatTitle: String? = null,
+    val starterPrompt: String? = null,
+    val bypassConfirmationOverlay: Boolean = false
 )
 
 /**
@@ -95,8 +100,157 @@ data class WakeConversationSummary(
  *    unrecognized or unlinked.
  * 5. **Wake-Word Conversation Summary Generator** -> Builds an instant local recap of the most
  *    recent messages (with optional AI expansion) when a chat opens via wake word.
+ * 6. **Global System Intent Flags** -> Guarantees every system Intent that opens or switches a chat
+ *    attaches `Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP`.
  */
 object WakeWordRoutingEngine {
+
+    /**
+     * Canonical flag mask required on all system Intents that open or switch a chat session
+     * on Android 14+ / Samsung One UI (`singleTask` MainActivity routing via `onNewIntent()`).
+     */
+    const val GLOBAL_CHAT_ROUTING_INTENT_FLAGS: Int =
+        Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP
+
+    /**
+     * Attaches the mandatory global chat-routing Intent flags
+     * (`Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP`)
+     * to [intent] and strips legacy conflicting reorder flags so One UI routes cleanly into
+     * `MainActivity.onNewIntent()`.
+     */
+    fun applyGlobalChatRoutingFlags(intent: Intent): Intent {
+        intent.flags = intent.flags and Intent.FLAG_ACTIVITY_REORDER_TO_FRONT.inv()
+        intent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        )
+        return intent
+    }
+
+    /**
+     * Builds a system [Intent] targeting [com.example.MainActivity] to open or switch a chat,
+     * strictly attaching `Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP`.
+     */
+    fun buildChatRoutingIntent(
+        context: Context,
+        targetChatId: Long? = null,
+        matchedPhrase: String? = null,
+        initialQuery: String? = null,
+        action: String? = null,
+        autoStartListening: Boolean = initialQuery.isNullOrBlank()
+    ): Intent {
+        val intent = Intent(context, com.example.MainActivity::class.java)
+        applyGlobalChatRoutingFlags(intent)
+        if (!action.isNullOrBlank()) {
+            intent.action = action
+        }
+        if (targetChatId != null && targetChatId > 0L) {
+            intent.putExtra(WakeWordVoiceService.EXTRA_WAKE_TARGET_CHAT_ID, targetChatId)
+        }
+        if (!matchedPhrase.isNullOrBlank()) {
+            intent.putExtra(WakeWordVoiceService.EXTRA_WAKE_MATCHED_PHRASE, matchedPhrase)
+        }
+        if (!initialQuery.isNullOrBlank()) {
+            intent.putExtra(WakeWordVoiceService.EXTRA_WAKE_INITIAL_QUERY, initialQuery)
+        }
+        intent.putExtra(WakeWordVoiceService.EXTRA_WAKE_AUTO_START_LISTENING, autoStartListening)
+        return intent
+    }
+
+    /**
+     * Permission-gate utility in [WakeWordRoutingEngine] that verifies `RECORD_AUDIO` and
+     * `POST_NOTIFICATIONS` (API 33+) permissions before initiating service startup or intent routing.
+     */
+    fun verifyServiceAndRoutingPermissions(context: Context): PermissionCheckResult {
+        return PermissionGuard.checkPermissions(context)
+    }
+
+    /**
+     * Wraps a service startup or intent routing operation in [PermissionGuard].
+     * If `RECORD_AUDIO` or `POST_NOTIFICATIONS` is missing, prevents execution and triggers the
+     * in-app permission request dialog callback.
+     */
+    fun guardServiceStartupOrIntentRouting(
+        context: Context,
+        reason: String = "wake_word_routing",
+        onMissingPermissions: ((List<String>) -> Unit)? = null,
+        action: () -> Unit
+    ): Boolean {
+        return PermissionGuard.guardIntentRouting(
+            context = context,
+            reason = reason,
+            onMissingPermissions = onMissingPermissions,
+            action = action
+        )
+    }
+
+    /**
+     * Evaluates whether system battery savers or battery optimizations are restricting
+     * background wake-word listening via [PermissionGuard].
+     */
+    fun verifyBatteryOptimizationStatus(context: Context): BatteryOptimizationStatus {
+        return PermissionGuard.checkBatteryOptimization(context)
+    }
+
+    /**
+     * Returns `true` when [com.example.MainActivity] is already in the foreground or has window focus,
+     * requiring wake-word routing to execute 100% in-memory (`_currentScreen.value = Screen.ChatDetail(targetChatId)`)
+     * without ever firing an OS `Intent` or `PendingIntent.send()`.
+     */
+    fun shouldSuppressWakeWordIntentInForeground(): Boolean {
+        return WakeWordVoiceService.isMainActivityInForeground || WakeWordVoiceService.isWindowFocusedGlobal
+    }
+
+    /**
+     * Builds a chat-routing [Intent] only if `RECORD_AUDIO` and `POST_NOTIFICATIONS` permissions
+     * are granted and the app is not already foregrounded; otherwise prevents external Intent routing,
+     * records a `PERMISSION_BLOCKED` entry in the Voice Interaction History log if permissions are missing,
+     * and invokes [onMissingPermissions] + global dialog callback.
+     */
+    fun buildChatRoutingIntentIfPermitted(
+        context: Context,
+        targetChatId: Long? = null,
+        matchedPhrase: String? = null,
+        initialQuery: String? = null,
+        action: String? = null,
+        onMissingPermissions: ((List<String>) -> Unit)? = null
+    ): Intent? {
+        var builtIntent: Intent? = null
+        val permitted = guardServiceStartupOrIntentRouting(
+            context = context,
+            reason = "build_chat_routing_intent",
+            onMissingPermissions = onMissingPermissions
+        ) {
+            if (!shouldSuppressWakeWordIntentInForeground()) {
+                builtIntent = buildChatRoutingIntent(
+                    context = context,
+                    targetChatId = targetChatId,
+                    matchedPhrase = matchedPhrase,
+                    initialQuery = initialQuery,
+                    action = action
+                )
+            }
+        }
+        if (!permitted) {
+            val missing = PermissionGuard.getMissingPermissions(context)
+            recordVoiceInteraction(
+                context = context,
+                detectedWakePhrase = matchedPhrase?.takeIf { it.isNotBlank() } ?: "Hey Gemini",
+                rawTranscript = listOfNotNull(matchedPhrase, initialQuery).joinToString(" ").trim().ifBlank { "Hey Gemini" },
+                followUpQuery = initialQuery,
+                confidenceScore = 0.0f,
+                acousticRmsDb = 0.0f,
+                routingOutcome = VoiceRoutingOutcome.PERMISSION_BLOCKED,
+                targetChatId = targetChatId,
+                targetChatTitle = null,
+                routingDetail = "Blocked by PermissionGuard: missing ${missing.joinToString()}"
+            )
+        }
+        return if (permitted) builtIntent else null
+    }
 
     /**
      * Curated common wake word suggestions surfaced as quick-pick preset chips
@@ -149,11 +303,19 @@ object WakeWordRoutingEngine {
         }
     }
 
-    private val GENERIC_WAKE_PHRASES = setOf(
+    val GENERIC_WAKE_PHRASES: Set<String> = setOf(
         "hey gemini",
         "gemini",
         "ok gemini",
         "hi gemini",
+        "gemi",
+        "hey gemi",
+        "ok gemi",
+        "jimmy",
+        "jamie",
+        "gemma",
+        "jenny",
+        "semi",
         "wake up",
         "hey assistant"
     )
@@ -228,7 +390,21 @@ object WakeWordRoutingEngine {
             .removeSuffix(" session")
             .removeSuffix(" thread")
             .trim()
-        if (targetQuery.isBlank() || targetQuery in setOf("home", "settings", "history", "studio", "diagnostics")) {
+        if (targetQuery.isBlank() || targetQuery in setOf(
+                "home",
+                "settings",
+                "settings diagnostics",
+                "log settings",
+                "log exports",
+                "export logs",
+                "storage logs",
+                "storage log",
+                "studio storage log",
+                "history",
+                "studio",
+                "diagnostics"
+            )
+        ) {
             return null
         }
 
@@ -321,23 +497,62 @@ object WakeWordRoutingEngine {
         )
 
         val normalizedSpoken = spokenWakePhrase.trim().lowercase(Locale.ROOT)
+        val cleanSpokenLookup = normalizedSpoken
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
         val combinedSpoken = "$normalizedSpoken ${spokenContextOrTranscript.trim().lowercase(Locale.ROOT)}".trim()
-        val isGenericPhrase = normalizedSpoken.isBlank() || normalizedSpoken in GENERIC_WAKE_PHRASES
-        val resolvedActionType = wakeWordActionMap[normalizedSpoken]
-            ?: com.example.util.WakeWordActionType.OPEN_CHAT
+        val isGenericPhrase = normalizedSpoken.isBlank() || normalizedSpoken in GENERIC_WAKE_PHRASES || cleanSpokenLookup in GENERIC_WAKE_PHRASES
+
+        val matchedConfigured = if (cleanSpokenLookup.isNotBlank()) {
+            configuredWakeWords
+                .filter {
+                    it.isEnabled &&
+                        !it.isDeleted &&
+                        it.triggerType == TriggerType.CHAT
+                }
+                .sortedByDescending { it.phrase.trim().length }
+                .firstOrNull { candidate ->
+                    val rawCandidate = candidate.phrase.trim()
+                    val cleanCandidate = rawCandidate.lowercase(Locale.ROOT)
+                        .replace(Regex("[^a-z0-9\\s]"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                    rawCandidate.equals(spokenWakePhrase.trim(), ignoreCase = true) ||
+                        (cleanCandidate.isNotBlank() && cleanCandidate == cleanSpokenLookup)
+                }
+        } else {
+            null
+        }
+        val decodedMeta = com.example.util.AppSettingsManager.decodeWakeWordActionMetadata(matchedConfigured?.metadata)
+        val matchedConfiguredKey = matchedConfigured?.phrase?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val mappedAction = wakeWordActionMap[normalizedSpoken]
+            ?: wakeWordActionMap[cleanSpokenLookup]
+            ?: wakeWordActionMap[matchedConfiguredKey]
+        val resolvedActionType = when {
+            decodedMeta.actionType != com.example.util.WakeWordActionType.OPEN_CHAT -> decodedMeta.actionType
+            mappedAction != null -> mappedAction
+            else -> com.example.util.WakeWordActionType.OPEN_CHAT
+        }
+        val resolvedNewChatTitle = decodedMeta.newChatTitle
+        val resolvedStarterPrompt = decodedMeta.starterPrompt
 
         // 0. Check for explicit spoken "open my <X> chat" / "switch to <X>" command in phrase or transcript
-        val spokenSwitchTarget = parseSpokenChatSwitchOrOpenCommand(
-            rawTranscript = if (spokenContextOrTranscript.isNotBlank()) {
-                "$spokenWakePhrase $spokenContextOrTranscript"
-            } else {
-                spokenWakePhrase
-            },
-            chats = activeChats,
-            customWakeWords = configuredWakeWords.map { it.phrase } + categoryWakeWordMap.values,
-            chatCategoryMap = chatCategoryMap,
-            chatPriorityMap = chatPriorityMap
-        )
+        val spokenSwitchTarget = if (matchedConfigured != null && resolvedActionType != com.example.util.WakeWordActionType.OPEN_CHAT) {
+            null
+        } else {
+            parseSpokenChatSwitchOrOpenCommand(
+                rawTranscript = if (spokenContextOrTranscript.isNotBlank()) {
+                    "$spokenWakePhrase $spokenContextOrTranscript"
+                } else {
+                    spokenWakePhrase
+                },
+                chats = activeChats,
+                customWakeWords = configuredWakeWords.map { it.phrase } + categoryWakeWordMap.values,
+                chatCategoryMap = chatCategoryMap,
+                chatPriorityMap = chatPriorityMap
+            )
+        }
         if (spokenSwitchTarget != null) {
             return WakeRoutingDecision(
                 targetChat = spokenSwitchTarget,
@@ -349,16 +564,15 @@ object WakeWordRoutingEngine {
                 contextualSuggestions = suggestions,
                 fallbackChat = fallbackChat,
                 matchedActionType = resolvedActionType,
-                shouldAutoOpenDirectly = true
+                shouldAutoOpenDirectly = true,
+                newChatTitle = resolvedNewChatTitle,
+                starterPrompt = resolvedStarterPrompt,
+                bypassConfirmationOverlay = true
             )
         }
 
-        // 1. Check for a specific custom wake word match first (or category-assigned wake word)
+        // 1. Check for a specific custom wake word or linked action match first (longest compound phrase prioritized)
         if (normalizedSpoken.isNotBlank()) {
-            val matchedConfigured = configuredWakeWords
-                .filter { it.isEnabled && !it.isDeleted && it.triggerType == TriggerType.CHAT }
-                .firstOrNull { it.phrase.trim().equals(spokenWakePhrase.trim(), ignoreCase = true) }
-
             val linkedFromConfigured = matchedConfigured?.effectiveTargetChatId?.let { targetId ->
                 activeChats.firstOrNull { it.id == targetId }
             } ?: matchedConfigured?.chatTitle?.takeIf { it.isNotBlank() }?.let { title ->
@@ -366,21 +580,36 @@ object WakeWordRoutingEngine {
             }
 
             val linkedFromChatEntity = activeChats.firstOrNull { chat ->
-                chat.wakeWord.trim().equals(spokenWakePhrase.trim(), ignoreCase = true)
+                val cleanChatWake = chat.wakeWord.trim().lowercase(Locale.ROOT)
+                    .replace(Regex("[^a-z0-9\\s]"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                chat.wakeWord.trim().equals(spokenWakePhrase.trim(), ignoreCase = true) ||
+                    (cleanChatWake.isNotBlank() && cleanChatWake == cleanSpokenLookup)
             }
 
+            val isNonOpenAction = resolvedActionType != com.example.util.WakeWordActionType.OPEN_CHAT
             val specificChat = linkedFromConfigured ?: linkedFromChatEntity
-            if (specificChat != null && (!isGenericPhrase || !contextualRoutingEnabled)) {
+            if ((specificChat != null || isNonOpenAction) && (!isGenericPhrase || isNonOpenAction || !contextualRoutingEnabled)) {
+                val effectiveTarget = specificChat ?: fallbackChat
                 return WakeRoutingDecision(
-                    targetChat = specificChat,
+                    targetChat = effectiveTarget,
                     routingSource = WakeRoutingSource.SPECIFIC_WAKE_WORD,
-                    routingReason = "Matched wake word \"${spokenWakePhrase.trim()}\" → ${specificChat.title}",
-                    matchedWakePhrase = spokenWakePhrase.trim(),
-                    shouldPromptFavoritesSheet = promptFavoritesOnGeneralWake && isGenericPhrase && favoriteChats.size > 1,
+                    routingReason = if (isNonOpenAction) {
+                        "Action \"${resolvedActionType.displayLabel}\" via \"${matchedConfigured?.phrase ?: spokenWakePhrase.trim()}\""
+                    } else {
+                        "Matched wake word \"${matchedConfigured?.phrase ?: spokenWakePhrase.trim()}\" → ${effectiveTarget.title}"
+                    },
+                    matchedWakePhrase = matchedConfigured?.phrase?.trim() ?: spokenWakePhrase.trim(),
+                    shouldPromptFavoritesSheet = false,
                     favoriteChats = favoriteChats,
                     contextualSuggestions = suggestions,
                     fallbackChat = fallbackChat,
-                    matchedActionType = resolvedActionType
+                    matchedActionType = resolvedActionType,
+                    shouldAutoOpenDirectly = true,
+                    newChatTitle = resolvedNewChatTitle,
+                    starterPrompt = resolvedStarterPrompt,
+                    bypassConfirmationOverlay = true
                 )
             }
 
@@ -410,7 +639,11 @@ object WakeWordRoutingEngine {
                         fallbackChat = fallbackChat,
                         matchedCategory = categoryName,
                         categoryChats = chatsInCat,
-                        matchedActionType = resolvedActionType
+                        matchedActionType = resolvedActionType,
+                        shouldAutoOpenDirectly = true,
+                        newChatTitle = resolvedNewChatTitle,
+                        starterPrompt = resolvedStarterPrompt,
+                        bypassConfirmationOverlay = true
                     )
                 }
             }
@@ -531,22 +764,37 @@ object WakeWordRoutingEngine {
     }
 
     /**
-     * Resolves the designated fallback chat (`isDefaultWakeChat == true`, highest priority chat, or first available chat).
+     * Resolves the designated fallback chat (`isDefaultWakeChat == true`, highest priority chat, or first available chat),
+     * or returns `null` if no active chats exist in the database.
      */
-    fun resolveFallbackChat(
-        chats: List<ChatSession>,
+    fun resolveFallbackChatOrNull(
+        chats: List<ChatSession>?,
         chatPriorityMap: Map<Long, com.example.util.ChatPriorityLevel> = emptyMap()
-    ): ChatSession {
-        val active = chats.filter { !it.isDeleted }
+    ): ChatSession? {
+        val active = chats.orEmpty().filter { !it.isDeleted && it.id > 0L }
+        if (active.isEmpty()) return null
         val highestPriority = active
             .filter { (chatPriorityMap[it.id]?.weight ?: 0) >= com.example.util.ChatPriorityLevel.HIGH.weight }
             .maxByOrNull { chatPriorityMap[it.id]?.weight ?: 0 }
         return active.firstOrNull { it.isDefaultWakeChat }
             ?: highestPriority
             ?: active.firstOrNull()
+    }
+
+    /**
+     * Resolves the designated fallback chat (`isDefaultWakeChat == true`, highest priority chat, or first available chat).
+     * When the chat list is empty (e.g. clean install), returns a non-persisted sentinel (`id = 0L`, `title = "No Chats Found"`)
+     * so callers never attempt an invalid navigation or foreign-key Room insertion against a non-existent `id = 1L`.
+     */
+    fun resolveFallbackChat(
+        chats: List<ChatSession>?,
+        chatPriorityMap: Map<Long, com.example.util.ChatPriorityLevel> = emptyMap()
+    ): ChatSession {
+        return resolveFallbackChatOrNull(chats, chatPriorityMap)
+            ?: chats.orEmpty().firstOrNull { !it.isDeleted }
             ?: ChatSession(
-                id = 1L,
-                title = "General Gemini",
+                id = 0L,
+                title = "No Chats Found",
                 wakeWord = "Hey Gemini",
                 isDefaultWakeChat = true
             )
@@ -882,4 +1130,858 @@ object WakeWordRoutingEngine {
             .take(maxResults)
             .toList()
     }
+
+    private const val VOICE_INTERACTION_PREFS_NAME = "voice_interaction_history_prefs"
+    private const val KEY_VOICE_INTERACTION_HISTORY_JSON = "voice_interaction_history_v1"
+    private const val MAX_VOICE_INTERACTION_LOG_ENTRIES = 200
+
+    private val _voiceInteractionHistory =
+        kotlinx.coroutines.flow.MutableStateFlow<List<VoiceInteractionLogEntry>>(emptyList())
+
+    /**
+     * Reactive stream of recent wake-word detections and corresponding chat routing actions
+     * for the Voice Interaction History debugging screen.
+     */
+    val voiceInteractionHistory: kotlinx.coroutines.flow.StateFlow<List<VoiceInteractionLogEntry>> =
+        _voiceInteractionHistory
+
+    /**
+     * Loads persisted [VoiceInteractionLogEntry] records from SharedPreferences into [voiceInteractionHistory].
+     */
+    fun loadVoiceInteractionHistory(context: Context): List<VoiceInteractionLogEntry> {
+        return try {
+            val prefs = context.applicationContext.getSharedPreferences(
+                VOICE_INTERACTION_PREFS_NAME,
+                Context.MODE_PRIVATE
+            )
+            val rawJson = prefs.getString(KEY_VOICE_INTERACTION_HISTORY_JSON, null)
+            if (rawJson.isNullOrBlank()) {
+                _voiceInteractionHistory.value
+            } else {
+                val arr = org.json.JSONArray(rawJson)
+                val parsed = buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val outcomeName = obj.optString("routingOutcome", VoiceRoutingOutcome.ROUTED_TO_CHAT.name)
+                        val outcome = VoiceRoutingOutcome.entries.firstOrNull { it.name == outcomeName }
+                            ?: VoiceRoutingOutcome.ROUTED_TO_CHAT
+                        val rawChatId = obj.optLong("targetChatId", -1L)
+                        add(
+                            VoiceInteractionLogEntry(
+                                id = obj.optString("id", java.util.UUID.randomUUID().toString()),
+                                timestampEpochMs = obj.optLong("timestampEpochMs", System.currentTimeMillis()),
+                                detectedWakePhrase = obj.optString("detectedWakePhrase", "Hey Gemini"),
+                                rawTranscript = obj.optString("rawTranscript", "Hey Gemini"),
+                                followUpQuery = obj.optString("followUpQuery", "").takeIf { it.isNotBlank() },
+                                confidenceScore = obj.optDouble("confidenceScore", 0.85).toFloat(),
+                                acousticRmsDb = obj.optDouble("acousticRmsDb", 42.0).toFloat(),
+                                routingOutcome = outcome,
+                                targetChatId = rawChatId.takeIf { it > 0L },
+                                targetChatTitle = obj.optString("targetChatTitle", "").takeIf { it.isNotBlank() },
+                                routingDetail = obj.optString("routingDetail", outcome.displayLabel),
+                                batteryRestrictedAtDetection = obj.optBoolean("batteryRestrictedAtDetection", false)
+                            )
+                        )
+                    }
+                }
+                if (parsed.isNotEmpty() || _voiceInteractionHistory.value.isEmpty()) {
+                    _voiceInteractionHistory.value = parsed
+                }
+                _voiceInteractionHistory.value
+            }
+        } catch (_: Throwable) {
+            _voiceInteractionHistory.value
+        }
+    }
+
+    /**
+     * Records a wake-word detection and its corresponding chat routing action into
+     * [voiceInteractionHistory] and persists the log for debugging.
+     */
+    fun recordVoiceInteraction(
+        context: Context? = null,
+        detectedWakePhrase: String,
+        rawTranscript: String = detectedWakePhrase,
+        followUpQuery: String? = null,
+        confidenceScore: Float = 0.88f,
+        acousticRmsDb: Float = 45.0f,
+        routingOutcome: VoiceRoutingOutcome,
+        targetChatId: Long? = null,
+        targetChatTitle: String? = null,
+        routingDetail: String = routingOutcome.displayLabel,
+        timestampEpochMs: Long = System.currentTimeMillis()
+    ): VoiceInteractionLogEntry {
+        val batteryRestricted = if (context != null) {
+            try {
+                PermissionGuard.checkBatteryOptimization(context).isRestricted
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            PermissionGuard.lastBatteryOptimizationStatus.value?.isRestricted == true
+        }
+
+        val entry = VoiceInteractionLogEntry(
+            id = java.util.UUID.randomUUID().toString(),
+            timestampEpochMs = timestampEpochMs,
+            detectedWakePhrase = detectedWakePhrase.trim().ifBlank { "Hey Gemini" },
+            rawTranscript = rawTranscript.trim().ifBlank { detectedWakePhrase.trim().ifBlank { "Hey Gemini" } },
+            followUpQuery = followUpQuery?.trim()?.takeIf { it.isNotBlank() },
+            confidenceScore = confidenceScore.coerceIn(0f, 1f),
+            acousticRmsDb = acousticRmsDb,
+            routingOutcome = routingOutcome,
+            targetChatId = targetChatId?.takeIf { it > 0L },
+            targetChatTitle = targetChatTitle?.trim()?.takeIf { it.isNotBlank() },
+            routingDetail = routingDetail.trim().ifBlank { routingOutcome.displayLabel },
+            batteryRestrictedAtDetection = batteryRestricted
+        )
+
+        val updated = (listOf(entry) + _voiceInteractionHistory.value)
+            .take(MAX_VOICE_INTERACTION_LOG_ENTRIES)
+        _voiceInteractionHistory.value = updated
+
+        if (context != null) {
+            persistVoiceInteractionHistory(context, updated)
+        }
+        return entry
+    }
+
+    /**
+     * Clears all recorded [VoiceInteractionLogEntry] items from memory and SharedPreferences.
+     */
+    fun clearVoiceInteractionHistory(context: Context? = null) {
+        _voiceInteractionHistory.value = emptyList()
+        if (context != null) {
+            try {
+                context.applicationContext
+                    .getSharedPreferences(VOICE_INTERACTION_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_VOICE_INTERACTION_HISTORY_JSON)
+                    .apply()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    /**
+     * Formats the Voice Interaction History log into a human-readable, copyable debug report.
+     */
+    fun formatVoiceInteractionLogForClipboard(entries: List<VoiceInteractionLogEntry>): String {
+        if (entries.isEmpty()) {
+            return "=== VOICE INTERACTION HISTORY LOG ===\n(No wake-word detections recorded yet)"
+        }
+        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+        return buildString {
+            appendLine("=== VOICE INTERACTION HISTORY LOG (${entries.size} entries) ===")
+            entries.forEachIndexed { index, entry ->
+                val ts = sdf.format(Date(entry.timestampEpochMs))
+                val confPct = (entry.confidenceScore * 100).toInt()
+                val rmsStr = String.format(Locale.US, "%.1f dB", entry.acousticRmsDb)
+                val chatLabel = if (entry.targetChatId != null) {
+                    "${entry.targetChatTitle ?: "Chat"} (ID=${entry.targetChatId})"
+                } else {
+                    "None"
+                }
+                appendLine(
+                    "#${index + 1} [$ts] Wake=\"${entry.detectedWakePhrase}\" | Outcome=${entry.routingOutcome.name} (${entry.routingOutcome.displayLabel}) | Confidence=$confPct% ($rmsStr) | Target=$chatLabel | BatteryRestricted=${entry.batteryRestrictedAtDetection}"
+                )
+                if (!entry.followUpQuery.isNullOrBlank()) {
+                    appendLine("   FollowUp: \"${entry.followUpQuery}\"")
+                }
+                appendLine("   Detail: ${entry.routingDetail}")
+            }
+        }.trimEnd()
+    }
+
+    const val SETTINGS_VOICE_HISTORY_MAX_ITEMS = 10
+
+    /**
+     * Returns the last [SETTINGS_VOICE_HISTORY_MAX_ITEMS] (10) detected wake-word triggers
+     * and their subsequent intent/routing actions for the Settings 'Voice History' tab.
+     * Seamlessly backfills from [fallbackWakeWordLogs] (excluding `[SR-Trace]` diagnostic lines)
+     * if any legacy wake-word detections are not yet represented in [interactionEntries].
+     */
+    fun getLastTenWakeWordAuditLogs(
+        interactionEntries: List<VoiceInteractionLogEntry> = _voiceInteractionHistory.value,
+        fallbackWakeWordLogs: List<WakeWordLogEntry> = emptyList(),
+        availableChats: List<ChatSession> = emptyList()
+    ): List<VoiceInteractionLogEntry> {
+        val synthesizedFallback = fallbackWakeWordLogs
+            .filter { !it.wakeWord.startsWith("[SR-Trace]") && it.wakeWord.isNotBlank() }
+            .mapNotNull { log ->
+                val alreadyInPrimary = interactionEntries.any { primary ->
+                    primary.detectedWakePhrase.equals(log.wakeWord, ignoreCase = true) &&
+                        kotlin.math.abs(primary.timestampEpochMs - log.timestamp) <= 2_500L
+                }
+                if (alreadyInPrimary) {
+                    null
+                } else {
+                    val matchedChat = availableChats.firstOrNull {
+                        it.title.equals(log.chatTitle, ignoreCase = true) ||
+                            it.wakeWord.equals(log.wakeWord, ignoreCase = true)
+                    }
+                    VoiceInteractionLogEntry(
+                        id = "wake_log_${log.timestamp}_${log.wakeWord.hashCode()}",
+                        timestampEpochMs = log.timestamp,
+                        detectedWakePhrase = log.wakeWord,
+                        rawTranscript = log.wakeWord,
+                        followUpQuery = null,
+                        confidenceScore = 0.88f,
+                        acousticRmsDb = log.rmsDb,
+                        routingOutcome = VoiceRoutingOutcome.ROUTED_TO_CHAT,
+                        targetChatId = matchedChat?.id,
+                        targetChatTitle = log.chatTitle.ifBlank { matchedChat?.title ?: "Gemini" },
+                        routingDetail = "Wake-word trigger routed intent to chat \"${log.chatTitle.ifBlank { "Gemini" }}\"",
+                        batteryRestrictedAtDetection = false
+                    )
+                }
+            }
+
+        return (interactionEntries + synthesizedFallback)
+            .sortedByDescending { it.timestampEpochMs }
+            .take(SETTINGS_VOICE_HISTORY_MAX_ITEMS)
+    }
+
+    /**
+     * Formats a single [VoiceInteractionLogEntry] audit card for copying to the clipboard.
+     */
+    fun formatSingleVoiceInteractionForClipboard(
+        entry: VoiceInteractionLogEntry,
+        rank: Int = 1
+    ): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+        val ts = sdf.format(Date(entry.timestampEpochMs))
+        val confPct = (entry.confidenceScore * 100).toInt()
+        val rmsStr = String.format(Locale.US, "%.1f dB", entry.acousticRmsDb)
+        val chatLabel = if (entry.targetChatId != null) {
+            "${entry.targetChatTitle ?: "Chat"} (ID=${entry.targetChatId})"
+        } else {
+            entry.targetChatTitle ?: "None"
+        }
+        return buildString {
+            appendLine("[#$rank • $ts] Wake Trigger: \"${entry.detectedWakePhrase}\"")
+            appendLine("Intent Action : ${entry.routingOutcome.displayLabel} (${entry.routingOutcome.name})")
+            appendLine("Target Chat   : $chatLabel")
+            appendLine("Audio Metrics : Confidence $confPct% • Acoustic Level $rmsStr")
+            if (!entry.followUpQuery.isNullOrBlank()) {
+                appendLine("Spoken Prompt : \"${entry.followUpQuery}\"")
+            }
+            append("Audit Detail  : ${entry.routingDetail}")
+        }
+    }
+
+    /**
+     * Builds a suggested `.txt` filename for exporting the last 10 wake-word trigger audit logs.
+     */
+    fun buildSuggestedLastTenAuditFileName(nowEpochMs: Long = System.currentTimeMillis()): String {
+        val sdf = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+        return "wake_word_audit_last10_${sdf.format(Date(nowEpochMs))}.txt"
+    }
+
+    /**
+     * Formats an epoch timestamp across common human-readable date and time patterns so users can
+     * search Voice History by typing partial dates or times (e.g. "10:30", "Nov 12", "2026-11-12", "2:15 PM").
+     */
+    fun formatTimestampSearchTokens(timestampEpochMs: Long): String {
+        val date = Date(timestampEpochMs)
+        val patterns = listOf(
+            "MMM d, HH:mm:ss",
+            "MMM dd, HH:mm:ss",
+            "yyyy-MM-dd HH:mm:ss",
+            "MM/dd/yyyy HH:mm",
+            "h:mm a",
+            "h:mm:ss a",
+            "EEEE MMM d yyyy"
+        )
+        return patterns.joinToString(" | ") { pattern ->
+            SimpleDateFormat(pattern, Locale.US).format(date)
+        }
+    }
+
+    /**
+     * Filters wake-word audit log entries by keyword (wake phrase, spoken follow-up prompt,
+     * transcript, target chat title, intent outcome/detail) OR formatted timestamp string,
+     * combined with a [VoiceHistoryQuickTimeFilter] chip (`All`, `Today`, `Last 1h`, `Last 24h`).
+     */
+    fun filterWakeWordAuditLogsByKeywordOrTimestamp(
+        entries: List<VoiceInteractionLogEntry>,
+        searchQuery: String = "",
+        timeFilter: VoiceHistoryQuickTimeFilter = VoiceHistoryQuickTimeFilter.ALL,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): List<VoiceInteractionLogEntry> {
+        val cleanQuery = searchQuery.trim()
+        val minTimestampMs: Long? = when (timeFilter) {
+            VoiceHistoryQuickTimeFilter.ALL -> null
+            VoiceHistoryQuickTimeFilter.TODAY -> {
+                Calendar.getInstance().apply {
+                    timeInMillis = nowEpochMs
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+            }
+            VoiceHistoryQuickTimeFilter.LAST_1H -> nowEpochMs - 60L * 60L * 1000L
+            VoiceHistoryQuickTimeFilter.LAST_24H -> nowEpochMs - 24L * 60L * 60L * 1000L
+        }
+
+        return entries.filter { entry ->
+            val matchesTimeChip = minTimestampMs == null || entry.timestampEpochMs >= minTimestampMs
+            val matchesKeywordOrTimestamp = if (cleanQuery.isBlank()) {
+                true
+            } else {
+                val formattedTsTokens = formatTimestampSearchTokens(entry.timestampEpochMs)
+                entry.detectedWakePhrase.contains(cleanQuery, ignoreCase = true) ||
+                    entry.rawTranscript.contains(cleanQuery, ignoreCase = true) ||
+                    (entry.followUpQuery?.contains(cleanQuery, ignoreCase = true) == true) ||
+                    (entry.targetChatTitle?.contains(cleanQuery, ignoreCase = true) == true) ||
+                    entry.routingDetail.contains(cleanQuery, ignoreCase = true) ||
+                    entry.routingOutcome.displayLabel.contains(cleanQuery, ignoreCase = true) ||
+                    formattedTsTokens.contains(cleanQuery, ignoreCase = true) ||
+                    entry.timestampEpochMs.toString().contains(cleanQuery)
+            }
+            matchesTimeChip && matchesKeywordOrTimestamp
+        }
+    }
+
+    /**
+     * Generates a complete plain-text (`.txt`) external audit report containing:
+     * 1. Device & Wake Configuration Header (Device model/manufacturer, Android SDK, permissions,
+     *    battery optimization status, Hands-Free Radar state, wake sensitivity, active wake phrases)
+     * 2. The wake-word triggers and their subsequent intent actions (either all last 10 or the
+     *    currently filtered subset when [filteredEntriesOverride] / [activeSearchQuery] / [activeTimeFilter] is active).
+     */
+    fun buildLastTenWakeWordAuditTextReport(
+        context: Context? = null,
+        interactionEntries: List<VoiceInteractionLogEntry> = _voiceInteractionHistory.value,
+        fallbackWakeWordLogs: List<WakeWordLogEntry> = emptyList(),
+        availableChats: List<ChatSession> = emptyList(),
+        configuredWakeWords: List<WakeWord> = emptyList(),
+        wakeWordSensitivity: Float = 0.78f,
+        isHandsFreeActive: Boolean = false,
+        isSleepMode: Boolean = false,
+        filteredEntriesOverride: List<VoiceInteractionLogEntry>? = null,
+        activeSearchQuery: String = "",
+        activeTimeFilter: VoiceHistoryQuickTimeFilter = VoiceHistoryQuickTimeFilter.ALL,
+        exportedAtEpochMs: Long = System.currentTimeMillis()
+    ): String {
+        val baseLastTen = getLastTenWakeWordAuditLogs(
+            interactionEntries = interactionEntries,
+            fallbackWakeWordLogs = fallbackWakeWordLogs,
+            availableChats = availableChats
+        )
+        val lastTen = filteredEntriesOverride ?: if (activeSearchQuery.isNotBlank() || activeTimeFilter != VoiceHistoryQuickTimeFilter.ALL) {
+            filterWakeWordAuditLogsByKeywordOrTimestamp(
+                entries = baseLastTen,
+                searchQuery = activeSearchQuery,
+                timeFilter = activeTimeFilter,
+                nowEpochMs = exportedAtEpochMs
+            )
+        } else {
+            baseLastTen
+        }
+        val tsFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+        val deviceManufacturer = android.os.Build.MANUFACTURER?.takeIf { it.isNotBlank() } ?: "Samsung"
+        val deviceModel = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Galaxy Note 20 5G"
+        val sdkInt = android.os.Build.VERSION.SDK_INT
+        val releaseVer = android.os.Build.VERSION.RELEASE ?: "Android"
+
+        val recordAudioGranted = if (context != null) {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        val batteryStatusLabel = if (context != null) {
+            try {
+                val status = PermissionGuard.checkBatteryOptimization(context)
+                if (status.isRestricted) "RESTRICTED (Background throttling risk)" else "UNRESTRICTED (Optimal)"
+            } catch (_: Throwable) {
+                "UNKNOWN"
+            }
+        } else {
+            "UNRESTRICTED (Optimal)"
+        }
+
+        val activeWakePhraseList = (
+            configuredWakeWords.filter { it.isEnabled }.map { it.phrase.trim() } +
+                availableChats.map { it.wakeWord.trim() }
+            )
+            .filter { it.isNotBlank() }
+            .distinct()
+            .ifEmpty { listOf("Hey Gemini") }
+
+        val routedCount = lastTen.count {
+            it.routingOutcome == VoiceRoutingOutcome.ROUTED_TO_CHAT ||
+                it.routingOutcome == VoiceRoutingOutcome.FALLBACK_CHAT
+        }
+        val blockedCount = lastTen.count {
+            it.routingOutcome == VoiceRoutingOutcome.EMPTY_STATE_BLOCKED ||
+                it.routingOutcome == VoiceRoutingOutcome.PERMISSION_BLOCKED
+        }
+        val avgConfidencePct = if (lastTen.isNotEmpty()) {
+            (lastTen.map { it.confidenceScore }.average() * 100.0).toInt()
+        } else {
+            0
+        }
+
+        return buildString {
+            appendLine("======================================================================")
+            appendLine("         WAKE-WORD & INTENT AUDIT REPORT (LAST 10 TRIGGERS)           ")
+            appendLine("======================================================================")
+            appendLine("Exported At          : ${tsFormat.format(Date(exportedAtEpochMs))}")
+            appendLine("Device Hardware      : $deviceManufacturer $deviceModel (Android $releaseVer / API $sdkInt)")
+            appendLine("Microphone Perm      : ${if (recordAudioGranted) "GRANTED" else "DENIED"}")
+            appendLine("Battery Optimization : $batteryStatusLabel")
+            appendLine("----------------------------------------------------------------------")
+            appendLine("                   WAKE & AUDIO CONFIGURATION HEADER                  ")
+            appendLine("----------------------------------------------------------------------")
+            appendLine("Hands-Free Radar     : ${if (isHandsFreeActive && !isSleepMode) "ACTIVE (Listening)" else if (isSleepMode) "SLEEP MODE" else "STANDBY (Disabled)"}")
+            appendLine("Wake Sensitivity     : ${(wakeWordSensitivity.coerceIn(0.50f, 0.98f) * 100).toInt()}%")
+            appendLine("Active Chat Sessions : ${availableChats.size}")
+            appendLine("Configured Wake Words: ${activeWakePhraseList.joinToString(", ") { "\"$it\"" }}")
+            if (activeSearchQuery.isNotBlank() || activeTimeFilter != VoiceHistoryQuickTimeFilter.ALL) {
+                appendLine("Active Filter        : Query=\"${activeSearchQuery.trim().ifBlank { "(Any)" }}\" | TimeWindow=${activeTimeFilter.displayLabel}")
+            }
+            appendLine("Audit Window Summary : Showing ${lastTen.size} of ${SETTINGS_VOICE_HISTORY_MAX_ITEMS} max triggers | Routed=$routedCount | Blocked=$blockedCount | AvgConfidence=$avgConfidencePct%")
+            appendLine("======================================================================")
+            if (lastTen.isEmpty()) {
+                appendLine("(No wake-word trigger events recorded yet)")
+            } else {
+                lastTen.forEachIndexed { index, entry ->
+                    val ts = tsFormat.format(Date(entry.timestampEpochMs))
+                    val confPct = (entry.confidenceScore * 100).toInt()
+                    val rmsStr = String.format(Locale.US, "%.1f dB", entry.acousticRmsDb)
+                    val chatLabel = if (entry.targetChatId != null) {
+                        "${entry.targetChatTitle ?: "Chat"} (ID=${entry.targetChatId})"
+                    } else {
+                        entry.targetChatTitle ?: "None"
+                    }
+                    appendLine(
+                        "#${index + 1} [$ts] Wake=\"${entry.detectedWakePhrase}\" | Intent=${entry.routingOutcome.displayLabel} (${entry.routingOutcome.name})"
+                    )
+                    appendLine("   Target Chat        : $chatLabel")
+                    appendLine("   Audio Telemetry    : Confidence=$confPct% | Acoustic RMS=$rmsStr | BatteryRestricted=${entry.batteryRestrictedAtDetection}")
+                    appendLine("   Raw Transcript     : \"${entry.rawTranscript}\"")
+                    if (!entry.followUpQuery.isNullOrBlank()) {
+                        appendLine("   Spoken Follow-Up   : \"${entry.followUpQuery}\"")
+                    }
+                    appendLine("   Subsequent Action  : ${entry.routingDetail}")
+                    appendLine("----------------------------------------------------------------------")
+                }
+            }
+        }.trimEnd()
+    }
+
+    /**
+     * Writes [reportText] to a temporary `.txt` file in `cacheDir/exported_voice_logs/` and launches
+     * the Android System Share Sheet (`Intent.ACTION_SEND`) with a [androidx.core.content.FileProvider]
+     * stream attachment and plain-text body fallback.
+     */
+    fun shareLastTenWakeWordAuditAsTxtFile(
+        context: Context,
+        reportText: String,
+        fileName: String = buildSuggestedLastTenAuditFileName()
+    ): java.io.File {
+        val file = exportVoiceInteractionLogToFile(
+            context = context,
+            reportText = reportText,
+            fileName = fileName
+        )
+        try {
+            val contentUri = runCatching {
+                androidx.core.content.FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+            }.getOrNull()
+
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "Wake-Word & Intent Audit Report ($fileName)")
+                putExtra(Intent.EXTRA_TEXT, reportText)
+                if (contentUri != null) {
+                    putExtra(Intent.EXTRA_STREAM, contentUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            val chooserIntent = Intent.createChooser(sendIntent, "Export Wake-Word Audit Log (.txt)").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooserIntent)
+        } catch (_: Throwable) {
+        }
+        return file
+    }
+
+    /**
+     * Resolves inclusive `[startEpochMs, endEpochMs]` bounds for the given [datePreset].
+     */
+    fun resolveDateRangeBounds(
+        datePreset: VoiceInteractionDateRangePreset,
+        customStartEpochMs: Long? = null,
+        customEndEpochMs: Long? = null,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Pair<Long?, Long?> {
+        return when (datePreset) {
+            VoiceInteractionDateRangePreset.ALL_TIME -> null to null
+            VoiceInteractionDateRangePreset.TODAY -> {
+                val cal = Calendar.getInstance().apply {
+                    timeInMillis = nowEpochMs
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                cal.timeInMillis to nowEpochMs
+            }
+            VoiceInteractionDateRangePreset.LAST_24_HOURS ->
+                (nowEpochMs - 24L * 60L * 60L * 1000L) to nowEpochMs
+            VoiceInteractionDateRangePreset.LAST_7_DAYS ->
+                (nowEpochMs - 7L * 24L * 60L * 60L * 1000L) to nowEpochMs
+            VoiceInteractionDateRangePreset.LAST_30_DAYS ->
+                (nowEpochMs - 30L * 24L * 60L * 60L * 1000L) to nowEpochMs
+            VoiceInteractionDateRangePreset.CUSTOM -> {
+                val normalizedStart = customStartEpochMs?.let { rawStart ->
+                    Calendar.getInstance().apply {
+                        timeInMillis = rawStart
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                }
+                val normalizedEnd = customEndEpochMs?.let { rawEnd ->
+                    Calendar.getInstance().apply {
+                        timeInMillis = rawEnd
+                        set(Calendar.HOUR_OF_DAY, 23)
+                        set(Calendar.MINUTE, 59)
+                        set(Calendar.SECOND, 59)
+                        set(Calendar.MILLISECOND, 999)
+                    }.timeInMillis
+                }
+                normalizedStart to normalizedEnd
+            }
+        }
+    }
+
+    /**
+     * Filters [entries] by [statusFilter] (`All`, `Success`, `Failure`, `Simulation`),
+     * [datePreset] (or custom `[customStartEpochMs, customEndEpochMs]`), and [searchQuery]
+     * (matching keyword or formatted timestamp).
+     */
+    fun filterVoiceInteractionHistory(
+        entries: List<VoiceInteractionLogEntry>,
+        statusFilter: VoiceInteractionStatusFilter = VoiceInteractionStatusFilter.ALL,
+        datePreset: VoiceInteractionDateRangePreset = VoiceInteractionDateRangePreset.ALL_TIME,
+        customStartEpochMs: Long? = null,
+        customEndEpochMs: Long? = null,
+        searchQuery: String = "",
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): List<VoiceInteractionLogEntry> {
+        val (minEpochMs, maxEpochMs) = resolveDateRangeBounds(
+            datePreset = datePreset,
+            customStartEpochMs = customStartEpochMs,
+            customEndEpochMs = customEndEpochMs,
+            nowEpochMs = nowEpochMs
+        )
+        val cleanQuery = searchQuery.trim()
+
+        return entries.filter { entry ->
+            val matchesStatus = statusFilter.matches(entry.routingOutcome)
+            val matchesStart = minEpochMs == null || entry.timestampEpochMs >= minEpochMs
+            val matchesEnd = maxEpochMs == null || entry.timestampEpochMs <= maxEpochMs
+            val matchesQuery = if (cleanQuery.isBlank()) {
+                true
+            } else {
+                val formattedTsTokens = formatTimestampSearchTokens(entry.timestampEpochMs)
+                entry.detectedWakePhrase.contains(cleanQuery, ignoreCase = true) ||
+                    entry.rawTranscript.contains(cleanQuery, ignoreCase = true) ||
+                    (entry.followUpQuery?.contains(cleanQuery, ignoreCase = true) == true) ||
+                    (entry.targetChatTitle?.contains(cleanQuery, ignoreCase = true) == true) ||
+                    entry.routingDetail.contains(cleanQuery, ignoreCase = true) ||
+                    entry.routingOutcome.displayLabel.contains(cleanQuery, ignoreCase = true) ||
+                    formattedTsTokens.contains(cleanQuery, ignoreCase = true) ||
+                    entry.timestampEpochMs.toString().contains(cleanQuery)
+            }
+            matchesStatus && matchesStart && matchesEnd && matchesQuery
+        }
+    }
+
+    /**
+     * Builds a suggested `.txt` filename for exporting Voice Interaction History logs.
+     */
+    fun buildSuggestedVoiceLogFileName(nowEpochMs: Long = System.currentTimeMillis()): String {
+        val sdf = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+        return "voice_interaction_logs_${sdf.format(Date(nowEpochMs))}.txt"
+    }
+
+    /**
+     * Generates a complete, structured plain-text (`.txt`) report for saving to a file or sharing.
+     */
+    fun buildVoiceInteractionLogTextReport(
+        entries: List<VoiceInteractionLogEntry>,
+        statusFilter: VoiceInteractionStatusFilter = VoiceInteractionStatusFilter.ALL,
+        datePreset: VoiceInteractionDateRangePreset = VoiceInteractionDateRangePreset.ALL_TIME,
+        customStartEpochMs: Long? = null,
+        customEndEpochMs: Long? = null,
+        searchQuery: String = "",
+        exportedAtEpochMs: Long = System.currentTimeMillis()
+    ): String {
+        val filtered = filterVoiceInteractionHistory(
+            entries = entries,
+            statusFilter = statusFilter,
+            datePreset = datePreset,
+            customStartEpochMs = customStartEpochMs,
+            customEndEpochMs = customEndEpochMs,
+            searchQuery = searchQuery,
+            nowEpochMs = exportedAtEpochMs
+        )
+        val tsFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+        val dateOnlyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+        val dateRangeLabel = if (datePreset == VoiceInteractionDateRangePreset.CUSTOM) {
+            val startStr = customStartEpochMs?.let { dateOnlyFormat.format(Date(it)) } ?: "Any"
+            val endStr = customEndEpochMs?.let { dateOnlyFormat.format(Date(it)) } ?: "Any"
+            "Custom ($startStr to $endStr)"
+        } else {
+            datePreset.displayLabel
+        }
+
+        val successCount = filtered.count { VoiceInteractionStatusFilter.SUCCESS.matches(it.routingOutcome) }
+        val failureCount = filtered.count { VoiceInteractionStatusFilter.FAILURE.matches(it.routingOutcome) }
+        val simulationCount = filtered.count { VoiceInteractionStatusFilter.SIMULATION.matches(it.routingOutcome) }
+        val avgConfPct = if (filtered.isNotEmpty()) {
+            (filtered.map { it.confidenceScore }.average() * 100.0).toInt()
+        } else {
+            0
+        }
+
+        return buildString {
+            appendLine("======================================================================")
+            appendLine("                 VOICE INTERACTION HISTORY LOG (.TXT)                 ")
+            appendLine("======================================================================")
+            appendLine("Exported At    : ${tsFormat.format(Date(exportedAtEpochMs))}")
+            appendLine("Status Filter  : ${statusFilter.displayLabel}")
+            appendLine("Date Range     : $dateRangeLabel")
+            appendLine("Search Filter  : ${searchQuery.trim().ifBlank { "(None)" }}")
+            appendLine("----------------------------------------------------------------------")
+            appendLine(
+                "Summary        : Total=${filtered.size} (of ${entries.size}) | Success=$successCount | Failure=$failureCount | Simulation=$simulationCount | AvgConfidence=$avgConfPct%"
+            )
+            appendLine("======================================================================")
+            if (filtered.isEmpty()) {
+                appendLine("(No wake-word interaction entries match the selected filter criteria)")
+            } else {
+                filtered.forEachIndexed { index, entry ->
+                    val ts = tsFormat.format(Date(entry.timestampEpochMs))
+                    val statusCategory = when {
+                        VoiceInteractionStatusFilter.SUCCESS.matches(entry.routingOutcome) -> "SUCCESS"
+                        VoiceInteractionStatusFilter.FAILURE.matches(entry.routingOutcome) -> "FAILURE"
+                        else -> "SIMULATION"
+                    }
+                    val confPct = (entry.confidenceScore * 100).toInt()
+                    val rmsStr = String.format(Locale.US, "%.1f dB", entry.acousticRmsDb)
+                    val chatLabel = if (entry.targetChatId != null) {
+                        "${entry.targetChatTitle ?: "Chat"} (ID=${entry.targetChatId})"
+                    } else {
+                        "None"
+                    }
+                    appendLine(
+                        "#${index + 1} [$ts] [$statusCategory / ${entry.routingOutcome.name}] Wake=\"${entry.detectedWakePhrase}\" | Confidence=$confPct% ($rmsStr) | Target=$chatLabel | BatteryRestricted=${entry.batteryRestrictedAtDetection}"
+                    )
+                    appendLine("   Transcript : \"${entry.rawTranscript}\"")
+                    if (!entry.followUpQuery.isNullOrBlank()) {
+                        appendLine("   FollowUp   : \"${entry.followUpQuery}\"")
+                    }
+                    appendLine("   Detail     : ${entry.routingDetail}")
+                    appendLine("----------------------------------------------------------------------")
+                }
+            }
+        }.trimEnd()
+    }
+
+    /**
+     * Writes [reportText] to a user-selected document [android.net.Uri] via Android's
+     * Storage Access Framework (`CreateDocument("text/plain")`).
+     */
+    fun writeVoiceInteractionLogToUri(
+        context: Context,
+        uri: android.net.Uri,
+        reportText: String
+    ): Boolean {
+        return try {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(reportText.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } != null
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Saves [reportText] to a `.txt` file in the app's cache export directory for sharing or testing.
+     */
+    fun exportVoiceInteractionLogToFile(
+        context: Context,
+        reportText: String,
+        fileName: String = buildSuggestedVoiceLogFileName()
+    ): java.io.File {
+        val exportDir = java.io.File(context.cacheDir, "exported_voice_logs").apply { mkdirs() }
+        val outFile = java.io.File(exportDir, fileName)
+        outFile.writeText(reportText, Charsets.UTF_8)
+        return outFile
+    }
+
+    /**
+     * Creates a standard Android Share [Intent] (`Intent.ACTION_SEND`, `"text/plain"`) for sharing
+     * the formatted Voice Interaction History `.txt` log.
+     */
+    fun createShareVoiceInteractionLogIntent(
+        context: Context,
+        reportText: String
+    ): Intent {
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Voice Interaction History Log (.txt)")
+            putExtra(Intent.EXTRA_TEXT, reportText)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    /**
+     * Evaluates a spoken transcript against custom programmable tracker wake triggers,
+     * spoken tracking/scheduling commands, and active Voice + Tap confirmation prompts.
+     */
+    suspend fun evaluateSpokenTrackerOrScheduleUtterance(
+        context: Context,
+        rawTranscript: String
+    ): Boolean {
+        return com.example.tracker.ProgrammableTrackerManager
+            .evaluateSpokenUtteranceForConfirmationOrTracking(context, rawTranscript)
+    }
+
+    /**
+     * Parses a spoken transcript against [definitions] (including custom wake triggers) to produce
+     * an interactive [com.example.tracker.VoiceTrackerConfirmationState] proposal before committing.
+     */
+    fun matchCustomTrackerOrScheduleWakeCommand(
+        rawTranscript: String,
+        definitions: List<com.example.tracker.TrackerDefinitionEntity>
+    ): com.example.tracker.VoiceTrackerConfirmationState? {
+        return com.example.tracker.ProgrammableTrackerManager
+            .parseSpokenTrackerOrScheduleProposal(rawTranscript, definitions)
+    }
+
+    private fun persistVoiceInteractionHistory(
+        context: Context,
+        entries: List<VoiceInteractionLogEntry>
+    ) {
+        try {
+            val arr = org.json.JSONArray()
+            entries.take(MAX_VOICE_INTERACTION_LOG_ENTRIES).forEach { item ->
+                val obj = org.json.JSONObject().apply {
+                    put("id", item.id)
+                    put("timestampEpochMs", item.timestampEpochMs)
+                    put("detectedWakePhrase", item.detectedWakePhrase)
+                    put("rawTranscript", item.rawTranscript)
+                    put("followUpQuery", item.followUpQuery ?: "")
+                    put("confidenceScore", item.confidenceScore.toDouble())
+                    put("acousticRmsDb", item.acousticRmsDb.toDouble())
+                    put("routingOutcome", item.routingOutcome.name)
+                    put("targetChatId", item.targetChatId ?: -1L)
+                    put("targetChatTitle", item.targetChatTitle ?: "")
+                    put("routingDetail", item.routingDetail)
+                    put("batteryRestrictedAtDetection", item.batteryRestrictedAtDetection)
+                }
+                arr.put(obj)
+            }
+            context.applicationContext
+                .getSharedPreferences(VOICE_INTERACTION_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_VOICE_INTERACTION_HISTORY_JSON, arr.toString())
+                .apply()
+        } catch (_: Throwable) {}
+    }
 }
+
+/**
+ * Quick time-window filter chips for the Settings Voice History search bar.
+ */
+enum class VoiceHistoryQuickTimeFilter(val displayLabel: String) {
+    ALL("All"),
+    TODAY("Today"),
+    LAST_1H("Last 1h"),
+    LAST_24H("Last 24h")
+}
+
+/**
+ * Outcome classification for a wake-word detection and its corresponding chat routing action.
+ */
+enum class VoiceRoutingOutcome(val displayLabel: String) {
+    ROUTED_TO_CHAT("Routed to Chat"),
+    FALLBACK_CHAT("Fallback Chat"),
+    EMPTY_STATE_BLOCKED("No Chats Found (Blocked)"),
+    PERMISSION_BLOCKED("Permission Blocked"),
+    IN_MEMORY_SIMULATION("Diagnostic Simulation")
+}
+
+/**
+ * Status filter criteria for the Voice Interaction History screen (`All`, `Success`, `Failure`, `Simulation`).
+ */
+enum class VoiceInteractionStatusFilter(val displayLabel: String) {
+    ALL("All"),
+    SUCCESS("Success"),
+    FAILURE("Failure"),
+    SIMULATION("Simulation");
+
+    fun matches(outcome: VoiceRoutingOutcome): Boolean {
+        return when (this) {
+            ALL -> true
+            SUCCESS ->
+                outcome == VoiceRoutingOutcome.ROUTED_TO_CHAT ||
+                    outcome == VoiceRoutingOutcome.FALLBACK_CHAT
+            FAILURE ->
+                outcome == VoiceRoutingOutcome.EMPTY_STATE_BLOCKED ||
+                    outcome == VoiceRoutingOutcome.PERMISSION_BLOCKED
+            SIMULATION ->
+                outcome == VoiceRoutingOutcome.IN_MEMORY_SIMULATION
+        }
+    }
+}
+
+/**
+ * Date Range filter presets (plus custom start/end date range) for the Voice Interaction History screen.
+ */
+enum class VoiceInteractionDateRangePreset(val displayLabel: String) {
+    ALL_TIME("All Time"),
+    TODAY("Today"),
+    LAST_24_HOURS("Last 24h"),
+    LAST_7_DAYS("Last 7 Days"),
+    LAST_30_DAYS("Last 30 Days"),
+    CUSTOM("Custom Range")
+}
+
+/**
+ * Structured log entry representing a wake-word detection and its corresponding chat routing
+ * decision, confidence telemetry, and target chat metadata for the Voice Interaction History screen.
+ */
+data class VoiceInteractionLogEntry(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val timestampEpochMs: Long = System.currentTimeMillis(),
+    val detectedWakePhrase: String,
+    val rawTranscript: String,
+    val followUpQuery: String? = null,
+    val confidenceScore: Float = 0.88f,
+    val acousticRmsDb: Float = 45.0f,
+    val routingOutcome: VoiceRoutingOutcome = VoiceRoutingOutcome.ROUTED_TO_CHAT,
+    val targetChatId: Long? = null,
+    val targetChatTitle: String? = null,
+    val routingDetail: String = routingOutcome.displayLabel,
+    val batteryRestrictedAtDetection: Boolean = false
+)
+
+

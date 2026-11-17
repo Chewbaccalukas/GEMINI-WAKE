@@ -41,6 +41,8 @@ service cloud.firestore {
              data.systemInstruction is string && data.systemInstruction.size() <= 4000 &&
              data.themeColorHex is string && data.themeColorHex.size() >= 4 && data.themeColorHex.size() <= 16 &&
              data.iconName is string && data.iconName.size() >= 1 && data.iconName.size() <= 64 &&
+             (!('category' in data) || data.category == null || (data.category is string && data.category.size() >= 1 && data.category.size() <= 64)) &&
+             (!('summary' in data) || data.summary == null || (data.summary is string && data.summary.size() <= 500)) &&
              data.isDefaultWakeChat is bool &&
              data.isPersistent is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -97,8 +99,8 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'localChatId', 'title', 'wakeWord', 'systemInstruction',
-                         'themeColorHex', 'iconName', 'isDefaultWakeChat', 'isPersistent',
-                         'createdAt', 'updatedAt'
+                         'themeColorHex', 'iconName', 'category', 'summary',
+                         'isDefaultWakeChat', 'isPersistent', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidChatSessionDoc(incoming(), userId);
 
@@ -111,7 +113,8 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'title', 'wakeWord', 'systemInstruction', 'themeColorHex',
-                         'iconName', 'isDefaultWakeChat', 'isPersistent', 'updatedAt'
+                         'iconName', 'category', 'summary',
+                         'isDefaultWakeChat', 'isPersistent', 'updatedAt'
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(userId) && isValidId(chatId);
@@ -234,6 +237,231 @@ service cloud.firestore {
                        ]);
 
       allow delete: if isOwner(uid) && isValidId(uid);
+    }
+
+    // Validation Blueprint 5: SyncedThreadDoc (Nexus Workspace Bridge)
+    function isValidSyncedThreadDoc(data, expectedThreadId) {
+      return data.threadId is string &&
+             data.threadId == expectedThreadId &&
+             data.threadId.size() >= 1 && data.threadId.size() <= 128 &&
+             data.authorUid is string &&
+             data.authorUid == request.auth.uid &&
+             data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.lastMessageId is string &&
+             data.lastMessageId.size() >= 1 && data.lastMessageId.size() <= 160 &&
+             data.channel is string &&
+             data.channel.size() >= 1 && data.channel.size() <= 64 &&
+             data.role is string &&
+             (data.role == 'user' || data.role == 'assistant' || data.role == 'gemini' || data.role == 'system') &&
+             data.content is string &&
+             data.content.size() >= 1 && data.content.size() <= 20000 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 5a. Per-User Synced Nexus Threads (Strict Owner Isolation)
+    match /users/{userId}/threads/{threadId} {
+      allow get: if userId != 'note20_5g_user' && isOwner(userId) && isValidId(userId) && isValidId(threadId);
+      allow list: if userId != 'note20_5g_user' && isOwner(userId) && isValidId(userId);
+
+      allow create, update: if userId != 'note20_5g_user' &&
+                               isOwner(userId) &&
+                               isValidId(userId) &&
+                               isValidId(threadId) &&
+                               incoming().keys().hasAll([
+                                 'threadId', 'authorUid', 'lastMessageId', 'channel', 'role', 'content', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'threadId', 'authorUid', 'lastMessageId', 'channel', 'role', 'content', 'updatedAt'
+                               ]) &&
+                               isValidSyncedThreadDoc(incoming(), threadId);
+
+      allow delete: if userId != 'note20_5g_user' && isOwner(userId) && isValidId(userId) && isValidId(threadId);
+    }
+
+    // 5b. Authenticated Galaxy Note 20 5G Fallback Sync Thread (/users/note20_5g_user/threads/multi_gemini_sync)
+    match /users/note20_5g_user/threads/multi_gemini_sync {
+      allow get: if isSignedIn();
+
+      allow create, update: if isSignedIn() &&
+                               incoming().keys().hasAll([
+                                 'threadId', 'authorUid', 'lastMessageId', 'channel', 'role', 'content', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'threadId', 'authorUid', 'lastMessageId', 'channel', 'role', 'content', 'updatedAt'
+                               ]) &&
+                               isValidSyncedThreadDoc(incoming(), 'multi_gemini_sync');
+
+      allow delete: if false;
+    }
+
+    // Validation Blueprint 6: SoloWorldDeltaDoc (/users/{userId}/chats/{chatId}/world_deltas/{deltaId})
+    function isValidSoloWorldDeltaDoc(data, userId, deltaId) {
+      return data.deltaId is string &&
+             data.deltaId == deltaId &&
+             data.deltaId.size() >= 1 && data.deltaId.size() <= 128 &&
+             data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.authorUid is string &&
+             data.authorUid == request.auth.uid &&
+             data.chatId is int && data.chatId >= 0 &&
+             data.deltaType is string && data.deltaType.size() >= 1 && data.deltaType.size() <= 64 &&
+             (data.x is float || data.x is int) &&
+             (data.y is float || data.y is int) &&
+             (data.z is float || data.z is int) &&
+             data.biomeSeed is int &&
+             data.payloadJson is string && data.payloadJson.size() <= 16000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 6. Solo Per-Chat 3D World Deltas Subcollection
+    match /users/{userId}/chats/{chatId}/world_deltas/{deltaId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(chatId) && isValidId(deltaId);
+      allow list: if isOwner(userId) && isValidId(userId) && isValidId(chatId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(chatId) &&
+                       isValidId(deltaId) &&
+                       incoming().keys().hasAll([
+                         'deltaId', 'userId', 'chatId', 'authorUid', 'deltaType',
+                         'x', 'y', 'z', 'biomeSeed', 'payloadJson', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'deltaId', 'userId', 'chatId', 'authorUid', 'deltaType',
+                         'x', 'y', 'z', 'biomeSeed', 'payloadJson', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSoloWorldDeltaDoc(incoming(), userId, deltaId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(chatId) &&
+                       isValidId(deltaId) &&
+                       isValidSoloWorldDeltaDoc(incoming(), userId, deltaId) &&
+                       incoming().deltaId == existing().deltaId &&
+                       incoming().userId == existing().userId &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'deltaType', 'x', 'y', 'z', 'biomeSeed', 'payloadJson', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(chatId) && isValidId(deltaId);
+    }
+
+    // Validation Blueprint 7: AdventureRealmDoc (/adventure_realms/{realmId})
+    function isValidAdventureRealmDoc(data, realmId) {
+      return data.realmId is string &&
+             data.realmId == realmId &&
+             data.realmId.size() >= 1 && data.realmId.size() <= 128 &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.biomeSeed is int &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 && data.memberUids.size() <= 16 &&
+             request.auth.uid in data.memberUids &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Validation Blueprint 8: RealmWorldDeltaDoc (/adventure_realms/{realmId}/world_deltas/{deltaId})
+    function isValidRealmWorldDeltaDoc(data, realmId, deltaId) {
+      return data.deltaId is string &&
+             data.deltaId == deltaId &&
+             data.deltaId.size() >= 1 && data.deltaId.size() <= 128 &&
+             data.realmId is string &&
+             data.realmId == realmId &&
+             data.chatId is int && data.chatId >= 0 &&
+             data.authorUid is string &&
+             data.authorUid == request.auth.uid &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 && data.memberUids.size() <= 16 &&
+             request.auth.uid in data.memberUids &&
+             data.deltaType is string && data.deltaType.size() >= 1 && data.deltaType.size() <= 64 &&
+             (data.x is float || data.x is int) &&
+             (data.y is float || data.y is int) &&
+             (data.z is float || data.z is int) &&
+             data.biomeSeed is int &&
+             data.payloadJson is string && data.payloadJson.size() <= 16000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 7. Shared Co-Op Party Realms & Real-Time World Deltas
+    match /adventure_realms/{realmId} {
+      allow get: if isSignedIn() && isValidId(realmId);
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(realmId) &&
+                       incoming().keys().hasAll([
+                         'realmId', 'hostUid', 'title', 'biomeSeed', 'memberUids', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'realmId', 'hostUid', 'title', 'biomeSeed', 'memberUids', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().hostUid == request.auth.uid &&
+                       isValidAdventureRealmDoc(incoming(), realmId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(realmId) &&
+                       isValidAdventureRealmDoc(incoming(), realmId) &&
+                       incoming().realmId == existing().realmId &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'biomeSeed', 'memberUids', 'updatedAt'
+                       ]) &&
+                       (
+                         existing().hostUid == request.auth.uid ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           request.auth.uid in incoming().memberUids
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(realmId) && existing().hostUid == request.auth.uid;
+
+      match /world_deltas/{deltaId} {
+        allow get, list: if isSignedIn() &&
+                            isValidId(realmId) &&
+                            request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(realmId) &&
+                         isValidId(deltaId) &&
+                         incoming().keys().hasAll([
+                           'deltaId', 'realmId', 'chatId', 'authorUid', 'memberUids',
+                           'deltaType', 'x', 'y', 'z', 'biomeSeed', 'payloadJson', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'deltaId', 'realmId', 'chatId', 'authorUid', 'memberUids',
+                           'deltaType', 'x', 'y', 'z', 'biomeSeed', 'payloadJson', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidRealmWorldDeltaDoc(incoming(), realmId, deltaId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(realmId) &&
+                         isValidId(deltaId) &&
+                         request.auth.uid in existing().memberUids &&
+                         existing().authorUid == request.auth.uid &&
+                         isValidRealmWorldDeltaDoc(incoming(), realmId, deltaId) &&
+                         incoming().deltaId == existing().deltaId &&
+                         incoming().realmId == existing().realmId &&
+                         incoming().authorUid == existing().authorUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'memberUids', 'deltaType', 'x', 'y', 'z', 'biomeSeed', 'payloadJson', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(realmId) &&
+                         isValidId(deltaId) &&
+                         existing().authorUid == request.auth.uid;
+      }
     }
   }
 }

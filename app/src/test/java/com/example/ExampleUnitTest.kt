@@ -1,5 +1,10 @@
 package com.example
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Workspaces
+import androidx.compose.material.icons.outlined.MicNone
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -43,5 +48,46 @@ class ExampleUnitTest {
     assertTrue(com.example.ui.components.matchesCategoryFilter(personaChat, "Custom Personas", "Personal"))
     assertTrue(com.example.ui.components.matchesCategoryFilter(codeChat, "Projects", "Projects"))
     assertFalse(com.example.ui.components.matchesCategoryFilter(codeChat, "Research", "Projects"))
+  }
+
+  @Test
+  fun releaseVersionAndProguardRules_areConfiguredCorrectly() {
+    assertEquals(46, BuildConfig.VERSION_CODE)
+    assertEquals("46.0", BuildConfig.VERSION_NAME)
+
+    val proguardFile = java.io.File("proguard-rules.pro").let {
+      if (it.exists()) it else java.io.File("app/proguard-rules.pro")
+    }
+    assertTrue("proguard-rules.pro must exist", proguardFile.exists())
+    val rulesContent = proguardFile.readText()
+    assertTrue(rulesContent.contains("-dontoptimize"))
+    assertTrue(rulesContent.contains("-dontobfuscate"))
+    assertTrue(rulesContent.contains("-keepattributes SourceFile,LineNumberTable"))
+    assertTrue(rulesContent.contains("Exceptions"))
+    assertTrue(rulesContent.contains("-keep class com.example.data.model.** { *; }"))
+    assertTrue(rulesContent.contains("-keep class com.example.data.firebase.** { *; }"))
+    assertTrue(rulesContent.contains("-keep class com.example.nexus.** { *; }"))
+    assertTrue(rulesContent.contains("-keep class com.example.security.** { *; }"))
+    assertTrue(rulesContent.contains("@com.google.api.client.util.Key <fields>;"))
+    assertTrue(rulesContent.contains("-keep @androidx.room.Entity class * { *; }"))
+  }
+
+  @Test
+  fun extendedIconsSubset_rendersValidVectorsAndCachesInstances() {
+    val autoMirrored = Icons.AutoMirrored.Filled.OpenInNew
+    val outlined = Icons.Outlined.MicNone
+    val filledPart1 = Icons.Filled.AccessTime
+    val filledPart2 = Icons.Filled.Workspaces
+
+    assertTrue(autoMirrored.autoMirror)
+    assertEquals(24f, autoMirrored.viewportWidth, 0.01f)
+    assertTrue(autoMirrored.root.iterator().hasNext())
+    assertTrue(outlined.root.iterator().hasNext())
+    assertTrue(filledPart1.root.iterator().hasNext())
+    assertTrue(filledPart2.root.iterator().hasNext())
+
+    // Verify thread-safe ConcurrentHashMap singleton identity caching
+    assertSame(filledPart1, Icons.Filled.AccessTime)
+    assertSame(filledPart2, Icons.Filled.Workspaces)
   }
 }

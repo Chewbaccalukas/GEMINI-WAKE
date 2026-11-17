@@ -36,6 +36,7 @@ import androidx.core.content.ContextCompat
 import com.example.data.db.AppDatabase
 import com.example.data.model.WakeWord
 import com.example.data.repository.WakeWordRepository
+import com.example.util.VoiceCrashlyticsMonitor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -89,7 +90,11 @@ class WakeWordVoiceService : Service() {
     }
 
     private val binder = LocalBinder()
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() +
+            Dispatchers.IO +
+            VoiceCrashlyticsMonitor.createVoiceCoroutineExceptionHandler("WakeWordVoiceService", "serviceScope")
+    )
     private var repositoryObserverJob: Job? = null
     private var keywordLoopJob: Job? = null
     private val serviceAudioRecordMutex = Any()
@@ -166,10 +171,26 @@ class WakeWordVoiceService : Service() {
                 "SERVICE_SR_ERROR",
                 "errorCode=$error errorName=$errorName paused=$isIntentionallyPaused"
             )
+            if (error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT &&
+                error != SpeechRecognizer.ERROR_NO_MATCH &&
+                error != SpeechRecognizer.ERROR_CLIENT
+            ) {
+                VoiceCrashlyticsMonitor.recordVoiceAnomaly(
+                    component = "WakeWordVoiceService",
+                    operation = "serviceSpeechRecognizer.onError",
+                    reason = "Service SpeechRecognizer error $errorName",
+                    metadata = mapOf(
+                        "sr_error" to errorName,
+                        "paused" to isIntentionallyPaused.toString()
+                    )
+                )
+            }
             if (!isIntentionallyPaused &&
                 !_isSleepModeGlobal.value &&
                 !_isBatterySaverPausedGlobal.value &&
                 !_isInputFocusPaused.value &&
+                !_isExternalSpeechRecognizerActive.value &&
+                !isForegroundCoordinatorOwningMic &&
                 !isAppRecordingActive
             ) {
                 scheduleSpeechRecognizerRestart(SPEECH_RECOGNIZER_RESTART_DELAY_MS)
@@ -195,6 +216,8 @@ class WakeWordVoiceService : Service() {
                 !_isSleepModeGlobal.value &&
                 !_isBatterySaverPausedGlobal.value &&
                 !_isInputFocusPaused.value &&
+                !_isExternalSpeechRecognizerActive.value &&
+                !isForegroundCoordinatorOwningMic &&
                 !isAppRecordingActive
             ) {
                 scheduleSpeechRecognizerRestart(SPEECH_RECOGNIZER_RESTART_DELAY_MS)
@@ -224,10 +247,16 @@ class WakeWordVoiceService : Service() {
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         val focusLabel = formatAudioFocusChange(focusChange)
-        if (isTransitioningAudioState) {
-            val details = "response=$focusLabel ignored=true (isTransitioningAudioState=true)"
+        if (isTransitioningAudioState || isSameProcessAudioFocusBounce()) {
+            val details =
+                "response=$focusLabel ignored=true (isTransitioningAudioState=$isTransitioningAudioState extSrActive=${_isExternalSpeechRecognizerActive.value} coordinatorOwnsMic=$isForegroundCoordinatorOwningMic)"
             Log.d(TAG, "[SR-Trace] stage=SERVICE_AUDIOFOCUS_CALLBACK | $details")
             dispatchDiagnosticTrace("SERVICE_AUDIOFOCUS_CALLBACK", details)
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+                focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+            ) {
+                _hasExclusiveAudioFocus.value = false
+            }
             return@OnAudioFocusChangeListener
         }
         when (focusChange) {
@@ -299,25 +328,76 @@ class WakeWordVoiceService : Service() {
     }
 
     private var isScreenStateReceiverRegistered = false
+    private var isAudioRouteReceiverRegistered = false
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     setDeviceScreenInteractiveState(false)
-                    promoteToMicrophoneForeground(!isIntentionallyPaused)
+                    updateNotificationOrPromoteSafely(!isIntentionallyPaused)
                 }
                 Intent.ACTION_SCREEN_ON,
                 Intent.ACTION_USER_PRESENT -> {
                     setDeviceScreenInteractiveState(true)
-                    promoteToMicrophoneForeground(!isIntentionallyPaused)
+                    updateNotificationOrPromoteSafely(!isIntentionallyPaused)
                 }
             }
+        }
+    }
+
+    @Volatile
+    private var audioRouteNeedsReinit: Boolean = false
+
+    private val audioRouteReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            when (action) {
+                AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
+                    handleBluetoothOrAudioRouteChanged("ACTION_AUDIO_BECOMING_NOISY")
+                }
+                AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED -> {
+                    val scoState = intent.getIntExtra(
+                        AudioManager.EXTRA_SCO_AUDIO_STATE,
+                        AudioManager.SCO_AUDIO_STATE_DISCONNECTED
+                    )
+                    if (scoState == AudioManager.SCO_AUDIO_STATE_CONNECTED ||
+                        scoState == AudioManager.SCO_AUDIO_STATE_DISCONNECTED
+                    ) {
+                        handleBluetoothOrAudioRouteChanged("ACTION_SCO_AUDIO_STATE_UPDATED(state=$scoState)")
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Handles Bluetooth SCO / headset connection or disconnection (`ACTION_AUDIO_BECOMING_NOISY`
+     * or `ACTION_SCO_AUDIO_STATE_UPDATED`). Safely flags `serviceAudioRecord` for re-initialization
+     * on the new audio input route and restarts `serviceSpeechRecognizer` if active.
+     */
+    fun handleBluetoothOrAudioRouteChanged(reason: String) {
+        audioRouteNeedsReinit = true
+        dispatchDiagnosticTrace(
+            "SERVICE_AUDIO_ROUTE_HANDOFF",
+            "reason=$reason extSrActive=${_isExternalSpeechRecognizerActive.value} keywordLoop=${_isKeywordLoopRunning.value}"
+        )
+        releaseServiceMicrophoneRecord(repromotePassiveNotification = false)
+        if (_isServiceSpeechRecognizerListening.value && !_isExternalSpeechRecognizerActive.value && !isIntentionallyPaused) {
+            stopSpeechRecognizerListening(destroyInstance = true)
+            scheduleSpeechRecognizerRestart(delayMs = 250L)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
+        resetIdempotentReleaseFlagsForTraceReset()
+        hasActiveAudioFocusOwnership.set(false)
+        runCatching {
+            VoiceCrashlyticsMonitor.initialize(applicationContext)
+            VoiceCrashlyticsMonitor.setVoiceCustomKey("wake_service_running", "true")
+            VoiceCrashlyticsMonitor.logVoiceBreadcrumb("WAKE_SERVICE_ON_CREATE", "WakeWordVoiceService created")
+        }
         loadPersistedCustomWakeWord(applicationContext)
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -331,10 +411,30 @@ class WakeWordVoiceService : Service() {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
             }
-            registerReceiver(screenStateReceiver, screenFilter)
+            ContextCompat.registerReceiver(
+                this,
+                screenStateReceiver,
+                screenFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             isScreenStateReceiverRegistered = true
         } catch (e: Throwable) {
             Log.w(TAG, "Unable to register screenStateReceiver: ${e.message}")
+        }
+        try {
+            val audioRouteFilter = IntentFilter().apply {
+                addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                addAction(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
+            }
+            ContextCompat.registerReceiver(
+                this,
+                audioRouteReceiver,
+                audioRouteFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            isAudioRouteReceiverRegistered = true
+        } catch (e: Throwable) {
+            Log.w(TAG, "Unable to register audioRouteReceiver: ${e.message}")
         }
         // Immediately promote to foreground with persistent notification so Samsung One UI
         // recognizes active microphone usage and does not put the service into a deep sleep bucket.
@@ -505,6 +605,10 @@ class WakeWordVoiceService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching {
+            VoiceCrashlyticsMonitor.setVoiceCustomKey("wake_service_running", "false")
+            VoiceCrashlyticsMonitor.logVoiceBreadcrumb("WAKE_SERVICE_ON_DESTROY", "WakeWordVoiceService destroyed")
+        }
         setIntentionallyPaused(true)
         stopSpeechRecognizerListening(destroyInstance = true)
         stopKeywordDetectionLoop()
@@ -515,6 +619,12 @@ class WakeWordVoiceService : Service() {
                 unregisterReceiver(screenStateReceiver)
             } catch (_: Throwable) {}
             isScreenStateReceiverRegistered = false
+        }
+        if (isAudioRouteReceiverRegistered) {
+            try {
+                unregisterReceiver(audioRouteReceiver)
+            } catch (_: Throwable) {}
+            isAudioRouteReceiverRegistered = false
         }
         try {
             audioManager?.unregisterAudioRecordingCallback(recordingCallback)
@@ -581,7 +691,13 @@ class WakeWordVoiceService : Service() {
                         _activeDatabaseWakeWords.value = enabled
                     }
                 } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     Log.w(TAG, "Error observing WakeWordRepository in service: ${e.message}")
+                    VoiceCrashlyticsMonitor.recordVoiceException(
+                        component = "WakeWordVoiceService",
+                        operation = "observeWakeWordRepository",
+                        throwable = e
+                    )
                 }
             }
             launch {
@@ -591,7 +707,13 @@ class WakeWordVoiceService : Service() {
                         _activeWakeWordSamples.value = samples
                     }
                 } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     Log.w(TAG, "Error observing WakeWordSamples in service: ${e.message}")
+                    VoiceCrashlyticsMonitor.recordVoiceException(
+                        component = "WakeWordVoiceService",
+                        operation = "observeWakeWordSamples",
+                        throwable = e
+                    )
                 }
             }
         }
@@ -606,6 +728,7 @@ class WakeWordVoiceService : Service() {
      */
     fun startKeywordDetectionLoop() {
         if (keywordLoopJob?.isActive == true) return
+        resetIdempotentReleaseFlagsForTraceReset()
         _isKeywordLoopRunning.value = true
         _isKeywordLoopActiveGlobal.value = true
 
@@ -624,9 +747,14 @@ class WakeWordVoiceService : Service() {
                 ) == PackageManager.PERMISSION_GRANTED
 
                 var pcmByteBuffer: ByteArray? = null
-                if (hasRecordAudioPerm && !isAppRecordingActive && !isIntentionallyPaused && !_isSleepModeGlobal.value) {
+                if (hasRecordAudioPerm &&
+                    !isAppRecordingActive &&
+                    !_isExternalSpeechRecognizerActive.value &&
+                    !isIntentionallyPaused &&
+                    !_isSleepModeGlobal.value
+                ) {
                     synchronized(serviceAudioRecordMutex) {
-                        if (!isIntentionallyPaused && !isAppRecordingActive) {
+                        if (!isIntentionallyPaused && !isAppRecordingActive && !_isExternalSpeechRecognizerActive.value) {
                             val record = initializeMicrophoneRecord()
                             if (record != null) {
                                 serviceAudioRecord = record
@@ -644,10 +772,12 @@ class WakeWordVoiceService : Service() {
                         candidate = transcriptQueue.poll()
                     }
 
-                    // Strictly release microphone hardware when isIntentionallyPaused is true
+                    // Strictly release microphone hardware when isIntentionallyPaused or external SpeechRecognizer is active
                     if (isIntentionallyPaused ||
                         _isInputFocusPaused.value ||
                         _isExternalRecordingActive.value ||
+                        _isExternalSpeechRecognizerActive.value ||
+                        isForegroundCoordinatorOwningMic ||
                         _isSleepModeGlobal.value ||
                         _isBatterySaverPausedGlobal.value
                     ) {
@@ -658,9 +788,51 @@ class WakeWordVoiceService : Service() {
                         continue
                     }
 
+                    if (audioRouteNeedsReinit) {
+                        audioRouteNeedsReinit = false
+                        releaseServiceMicrophoneRecord(repromotePassiveNotification = false)
+                        delay(250L)
+                    }
+
+                    val foregroundViewModelOwningMic = isForegroundCoordinatorOwningMic || (
+                        isMainActivityInForeground &&
+                            isWindowFocusedGlobal &&
+                            !hasActiveOverlayOrShade &&
+                            isForegroundHandsFreeClientActive
+                        )
+
+                    if (serviceAudioRecord == null &&
+                        hasRecordAudioPerm &&
+                        !isAppRecordingActive &&
+                        !foregroundViewModelOwningMic &&
+                        !_isExternalSpeechRecognizerActive.value &&
+                        !isForegroundCoordinatorOwningMic &&
+                        !isIntentionallyPaused &&
+                        !_isSleepModeGlobal.value &&
+                        !_isBatterySaverPausedGlobal.value
+                    ) {
+                        synchronized(serviceAudioRecordMutex) {
+                            if (serviceAudioRecord == null &&
+                                !isIntentionallyPaused &&
+                                !isAppRecordingActive &&
+                                !foregroundViewModelOwningMic &&
+                                !_isExternalSpeechRecognizerActive.value &&
+                                !isForegroundCoordinatorOwningMic
+                            ) {
+                                val record = initializeMicrophoneRecord()
+                                if (record != null) {
+                                    serviceAudioRecord = record
+                                    if (pcmByteBuffer == null) {
+                                        pcmByteBuffer = ByteArray(2048)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Read raw PCM bytes and push non-blockingly into audioPipelineBuffer via trySend()
                     val activeRecord = serviceAudioRecord
-                    if (activeRecord != null && pcmByteBuffer != null && !isAppRecordingActive && !isIntentionallyPaused) {
+                    if (activeRecord != null && pcmByteBuffer != null && !isAppRecordingActive && !_isExternalSpeechRecognizerActive.value && !isIntentionallyPaused) {
                         try {
                             if (activeRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                                 val bytesRead = activeRecord.read(pcmByteBuffer, 0, pcmByteBuffer.size)
@@ -696,10 +868,35 @@ class WakeWordVoiceService : Service() {
                                         sensitivityThreshold = customWakeWordSensitivity,
                                         targetChatId = customWakeWordTargetChatId
                                     )
+                                } else if (bytesRead < 0) {
+                                    // Bluetooth SCO / headset handoff or dead AudioRecord object: release and re-init on next cycle
+                                    dispatchDiagnosticTrace(
+                                        "SERVICE_AUDIORECORD_READ_ERROR_REINIT",
+                                        "bytesRead=$bytesRead releasing stale AudioRecord for route handoff"
+                                    )
+                                    VoiceCrashlyticsMonitor.recordVoiceAnomaly(
+                                        component = "WakeWordVoiceService",
+                                        operation = "audioRecord.read",
+                                        reason = "Negative AudioRecord read result ($bytesRead) during keyword loop",
+                                        metadata = mapOf("bytes_read" to bytesRead.toString())
+                                    )
+                                    releaseServiceMicrophoneRecord(repromotePassiveNotification = false)
+                                    delay(250L)
                                 }
+                            } else {
+                                releaseServiceMicrophoneRecord(repromotePassiveNotification = false)
                             }
-                        } catch (_: Throwable) {}
-                    } else if ((isAppRecordingActive || isIntentionallyPaused) && serviceAudioRecord != null) {
+                        } catch (t: Throwable) {
+                            if (t !is kotlinx.coroutines.CancellationException) {
+                                VoiceCrashlyticsMonitor.recordVoiceException(
+                                    component = "WakeWordVoiceService",
+                                    operation = "keywordDetectionPcmLoop",
+                                    throwable = t
+                                )
+                            }
+                            releaseServiceMicrophoneRecord(repromotePassiveNotification = false)
+                        }
+                    } else if ((isAppRecordingActive || foregroundViewModelOwningMic || isIntentionallyPaused) && serviceAudioRecord != null) {
                         // Yield standalone service AudioRecord immediately when SpeechRecognizer/WakeWordManager owns mic or paused
                         releaseServiceMicrophoneRecord()
                     }
@@ -709,7 +906,14 @@ class WakeWordVoiceService : Service() {
                     delay(pollIntervalMs)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Keyword detection loop terminated: ${e.message}")
+                if (e !is kotlinx.coroutines.CancellationException) {
+                    Log.w(TAG, "Keyword detection loop terminated: ${e.message}")
+                    VoiceCrashlyticsMonitor.recordVoiceException(
+                        component = "WakeWordVoiceService",
+                        operation = "startKeywordDetectionLoop",
+                        throwable = e
+                    )
+                }
             } finally {
                 // Strictly release hardware when loop exits or isIntentionallyPaused is true
                 releaseServiceMicrophoneRecord()
@@ -762,6 +966,8 @@ class WakeWordVoiceService : Service() {
             _isSleepModeGlobal.value ||
             _isBatterySaverPausedGlobal.value ||
             _isInputFocusPaused.value ||
+            _isExternalSpeechRecognizerActive.value ||
+            isForegroundCoordinatorOwningMic ||
             isAppRecordingActive
         ) {
             return false
@@ -788,6 +994,11 @@ class WakeWordVoiceService : Service() {
             } catch (e: Throwable) {
                 _isServiceSpeechRecognizerListening.value = false
                 Log.w(TAG, "Unable to start SpeechRecognizer in WakeWordVoiceService: ${e.message}")
+                VoiceCrashlyticsMonitor.recordVoiceException(
+                    component = "WakeWordVoiceService",
+                    operation = "startSpeechRecognizerListening",
+                    throwable = e
+                )
             }
         }
 
@@ -838,6 +1049,8 @@ class WakeWordVoiceService : Service() {
                 !_isSleepModeGlobal.value &&
                 !_isBatterySaverPausedGlobal.value &&
                 !_isInputFocusPaused.value &&
+                !_isExternalSpeechRecognizerActive.value &&
+                !isForegroundCoordinatorOwningMic &&
                 !isAppRecordingActive
             ) {
                 startSpeechRecognizerListening()
@@ -929,6 +1142,7 @@ class WakeWordVoiceService : Service() {
             return null
         }
 
+        val evalStartMs = System.currentTimeMillis()
         val match = matchWakeWordFromList(cleanTranscript, effectiveWords)
         LocalKeywordSpotterEngine.evaluateCandidateTranscript(
             transcript = cleanTranscript,
@@ -938,6 +1152,18 @@ class WakeWordVoiceService : Service() {
             targetChatTitle = match?.wakeWord?.chatTitle?.takeIf { it.isNotBlank() } ?: "Gemini Assistant"
         )
         if (match != null) {
+            if (isPartial && hasLongerCompoundPrefixMatch(cleanTranscript, match.matchedPhrase, effectiveWords)) {
+                dispatchDiagnosticTrace(
+                    "WAKE_PARTIAL_DEFERRED_FOR_COMPOUND",
+                    "transcript=\"${cleanTranscript.take(60)}\" matchedBase=\"${match.matchedPhrase}\""
+                )
+                return null
+            }
+            val elapsedMs = (System.currentTimeMillis() - evalStartMs).coerceAtLeast(1L)
+            com.example.util.LatencyTelemetryTracker.recordWakeWordDetected(
+                context = applicationContext,
+                detectionLatencyMs = elapsedMs
+            )
             triggerGeminiAssistant(match)
         }
         return match
@@ -952,20 +1178,56 @@ class WakeWordVoiceService : Service() {
     fun triggerGeminiAssistant(match: WakeWordDetectionResult) {
         stopSpeechRecognizerListening(destroyInstance = false)
         stopAndReleaseServiceAudioRecordSynchronously("wake_word_detected")
-        AudioCommandSanitizer.playWakeWordHaptic(applicationContext, match.matchedPhrase)
-        _lastDetectedWakeWord.value = match
-        _detectedWakeWordsFlow.tryEmit(match)
-        _geminiAssistantTriggerFlow.tryEmit(match)
-        postWakeWordReadyCueNotification(applicationContext, match)
-        if (!isMainActivityInForeground) {
-            launchChatActivityFromBackgroundService(applicationContext, match)
+        val resolvedMatch = resolveWakeMatchTargetChat(match)
+        AudioCommandSanitizer.playWakeWordHaptic(applicationContext, resolvedMatch.matchedPhrase)
+        _lastDetectedWakeWord.value = resolvedMatch
+        _detectedWakeWordsFlow.tryEmit(resolvedMatch)
+        _geminiAssistantTriggerFlow.tryEmit(resolvedMatch)
+        if (!isMainActivityInForeground && !isWindowFocusedGlobal && !isExternalSpeechRecognizerActive.value) {
+            postWakeWordReadyCueNotification(applicationContext, resolvedMatch)
+            launchChatActivityFromBackgroundService(applicationContext, resolvedMatch)
         }
-        onWakeWordDetectedCallback?.invoke(match)
-        onGeminiAssistantTriggeredCallback?.invoke(match)
+        onWakeWordDetectedCallback?.invoke(resolvedMatch)
+        onGeminiAssistantTriggeredCallback?.invoke(resolvedMatch)
         dispatchDiagnosticTrace(
             "GEMINI_ASSISTANT_TRIGGERED",
-            "matchedPhrase=\"${match.matchedPhrase}\" chatId=${match.wakeWord.chatId} followUp=${!match.followUpQuery.isNullOrBlank()}"
+            "matchedPhrase=\"${resolvedMatch.matchedPhrase}\" chatId=${resolvedMatch.wakeWord.effectiveTargetChatId} followUp=${!resolvedMatch.followUpQuery.isNullOrBlank()}"
         )
+    }
+
+    private fun resolveWakeMatchTargetChat(match: WakeWordDetectionResult): WakeWordDetectionResult {
+        return try {
+            val ctx = applicationContext ?: return match
+            val explicitChatId = match.wakeWord.effectiveTargetChatId
+            if (explicitChatId != null && explicitChatId > 0L && match.wakeWord.id != CUSTOM_WAKE_WORD_ID) {
+                return if (match.wakeWord.chatId != explicitChatId) {
+                    match.copy(wakeWord = match.wakeWord.copy(chatId = explicitChatId, targetChatId = explicitChatId))
+                } else {
+                    match
+                }
+            }
+            val mode = com.example.util.AppSettingsManager.getDefaultWakeRoutingMode(ctx)
+            val resolvedId: Long? = when (mode) {
+                com.example.util.DefaultWakeChatRoutingMode.CREATE_NEW_CHAT -> -1L
+                com.example.util.DefaultWakeChatRoutingMode.LAST_ACTIVE_CHAT -> {
+                    com.example.util.AppSettingsManager.getLastActiveChatId(ctx).takeIf { it > 0L }
+                        ?: customWakeWordTargetChatId
+                }
+                com.example.util.DefaultWakeChatRoutingMode.PINNED_FAVORITE_CHAT -> {
+                    com.example.util.AppSettingsManager.getDesignatedWakeFavoriteChatId(ctx).takeIf { it > 0L }
+                        ?: com.example.util.AppSettingsManager.favoriteChatIds.value.firstOrNull()
+                        ?: com.example.util.AppSettingsManager.pinnedChatIds.value.firstOrNull()
+                        ?: customWakeWordTargetChatId
+                }
+            }
+            if (resolvedId != null && resolvedId != explicitChatId) {
+                match.copy(wakeWord = match.wakeWord.copy(chatId = resolvedId, targetChatId = resolvedId))
+            } else {
+                match
+            }
+        } catch (_: Throwable) {
+            match
+        }
     }
 
     /**
@@ -1044,7 +1306,7 @@ class WakeWordVoiceService : Service() {
     }
 
     private fun initializeMicrophoneRecord(): AudioRecord? {
-        if (isIntentionallyPaused) return null
+        if (isIntentionallyPaused || _isExternalSpeechRecognizerActive.value) return null
         return try {
             val sampleRate = 16000
             val minBuf = AudioRecord.getMinBufferSize(
@@ -1061,6 +1323,7 @@ class WakeWordVoiceService : Service() {
                 bufferSize
             )
             if (record.state == AudioRecord.STATE_INITIALIZED) {
+                resetIdempotentReleaseFlagsForTraceReset()
                 registerOwnAudioSessionId(record.audioSessionId)
                 record.startRecording()
                 _isMicrophoneInitialized.value = true
@@ -1072,9 +1335,19 @@ class WakeWordVoiceService : Service() {
             }
         } catch (e: SecurityException) {
             Log.w(TAG, "SecurityException initializing AudioRecord in service: ${e.message}")
+            VoiceCrashlyticsMonitor.recordVoiceException(
+                component = "WakeWordVoiceService",
+                operation = "initializeMicrophoneRecord.SecurityException",
+                throwable = e
+            )
             null
         } catch (e: Throwable) {
             Log.w(TAG, "Unable to initialize AudioRecord in service: ${e.message}")
+            VoiceCrashlyticsMonitor.recordVoiceException(
+                component = "WakeWordVoiceService",
+                operation = "initializeMicrophoneRecord",
+                throwable = e
+            )
             null
         }
     }
@@ -1083,10 +1356,21 @@ class WakeWordVoiceService : Service() {
         val record = synchronized(serviceAudioRecordMutex) {
             val current = serviceAudioRecord
             serviceAudioRecord = null
-            val nullifiedAtEpochMs = System.currentTimeMillis()
-            lastAudioRecordNullifiedAtEpochMs = nullifiedAtEpochMs
             _isMicrophoneInitialized.value = false
             _serviceMicRms.value = 0f
+            val alreadyNullified = synchronized(idempotentReleaseLock) {
+                if (current == null && hasNullifiedSinceLastActive) {
+                    true
+                } else {
+                    hasNullifiedSinceLastActive = true
+                    false
+                }
+            }
+            if (alreadyNullified) {
+                return
+            }
+            val nullifiedAtEpochMs = System.currentTimeMillis()
+            lastAudioRecordNullifiedAtEpochMs = nullifiedAtEpochMs
             if (current != null) {
                 try {
                     if (current.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
@@ -1110,9 +1394,17 @@ class WakeWordVoiceService : Service() {
     }
 
     fun requestExclusiveAudioFocus(): Boolean {
+        if (isExternalSpeechRecognizerActive.value || isForegroundCoordinatorOwningMic) {
+            val skipDetails =
+                "skipped=true extSrActive=${isExternalSpeechRecognizerActive.value} coordinatorOwnsMic=$isForegroundCoordinatorOwningMic"
+            Log.d(TAG, "[SR-Trace] stage=SERVICE_AUDIOFOCUS_REQUEST_SKIPPED | $skipDetails")
+            dispatchDiagnosticTrace("SERVICE_AUDIOFOCUS_REQUEST_SKIPPED", skipDetails)
+            return false
+        }
         val manager = audioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
             ?: return false
         audioManager = manager
+        lastSameProcessServiceAudioFocusRequestEpochMs = System.currentTimeMillis()
         return try {
             val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val attrs = AudioAttributes.Builder()
@@ -1134,6 +1426,7 @@ class WakeWordVoiceService : Service() {
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
                 )
             }
+            hasActiveAudioFocusOwnership.set(true)
             val granted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             val responseLabel = formatAudioFocusRequestResult(result)
             val traceDetails = "response=$responseLabel granted=$granted epochMs=${System.currentTimeMillis()}"
@@ -1150,7 +1443,15 @@ class WakeWordVoiceService : Service() {
     }
 
     fun abandonExclusiveAudioFocus() {
-        val manager = audioManager ?: return
+        val hadOwnership = hasActiveAudioFocusOwnership.getAndSet(false)
+        val hadExclusiveFlag = _hasExclusiveAudioFocus.value
+        if (!hadOwnership && !hadExclusiveFlag) {
+            return
+        }
+        val manager = audioManager ?: run {
+            _hasExclusiveAudioFocus.value = false
+            return
+        }
         try {
             val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 audioFocusRequest?.let { manager.abandonAudioFocusRequest(it) }
@@ -1160,7 +1461,7 @@ class WakeWordVoiceService : Service() {
                 manager.abandonAudioFocus(focusChangeListener)
             }
             val responseLabel = formatAudioFocusRequestResult(result)
-            val traceDetails = "response=$responseLabel epochMs=${System.currentTimeMillis()}"
+            val traceDetails = "response=$responseLabel extSrActive=${isExternalSpeechRecognizerActive.value} epochMs=${System.currentTimeMillis()}"
             Log.d(TAG, "[SR-Trace] stage=SERVICE_AUDIOFOCUS_ABANDON | $traceDetails")
             dispatchDiagnosticTrace("SERVICE_AUDIOFOCUS_ABANDON", traceDetails)
         } catch (e: Exception) {
@@ -1172,30 +1473,54 @@ class WakeWordVoiceService : Service() {
         }
     }
 
+    private fun updateNotificationOrPromoteSafely(isActivelyListening: Boolean) {
+        if (!isMainActivityInForeground && !isActivelyListening) {
+            try {
+                ensureNotificationChannel()
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.notify(NOTIFICATION_ID, buildNotification(false))
+                return
+            } catch (_: Throwable) {}
+        }
+        promoteToMicrophoneForeground(isActivelyListening)
+    }
+
     /**
-     * Immediately calls `startForeground()` with `FOREGROUND_SERVICE_TYPE_MICROPHONE` and a
-     * persistent notification so Samsung One UI knows the microphone is actively in use
-     * and does not place the app in a deep-sleep bucket.
+     * Immediately calls `ServiceCompat.startForeground()` with `ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE`
+     * and a persistent notification so Android 14+ and Samsung One UI know the microphone is actively in use
+     * and do not place the app in a deep-sleep bucket or throw `ForegroundServiceDidNotStartInTimeException`.
+     * If required permissions are missing or promotion throws a [SecurityException], immediately calls
+     * `stopSelf()` so the OS never kills the app process ~2 seconds later.
      */
     private fun promoteToMicrophoneForeground(isActivelyListening: Boolean = false) {
+        if (permissionCheckOverrideForTesting == false) {
+            val missing = getMissingForegroundServicePermissions(applicationContext)
+            val details = "reason=permissionCheckOverrideForTesting_false missing=${missing.joinToString(",")}"
+            Log.w(TAG, "[SR-Trace] stage=SERVICE_FOREGROUND_ABORTED_MISSING_PERMISSIONS | $details")
+            dispatchDiagnosticTrace("SERVICE_FOREGROUND_ABORTED_MISSING_PERMISSIONS", details)
+            onMissingPermissionsCallback?.invoke(missing)
+            stopSelf()
+            return
+        }
         try {
             ensureNotificationChannel()
             val notification = buildNotification(isActivelyListening)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                )
+            val foregroundType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else {
-                startForeground(NOTIFICATION_ID, notification)
+                0
             }
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                foregroundType
+            )
         } catch (e: Throwable) {
             try {
                 val notification = buildNotification(isActivelyListening)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    ServiceCompat.startForeground(
-                        this,
+                    startForeground(
                         NOTIFICATION_ID,
                         notification,
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -1204,7 +1529,20 @@ class WakeWordVoiceService : Service() {
                     startForeground(NOTIFICATION_ID, notification)
                 }
             } catch (inner: Throwable) {
-                Log.w(TAG, "Unable to promote WakeWordVoiceService to foreground: ${inner.message}")
+                val missing = getMissingForegroundServicePermissions(applicationContext)
+                val errDetails = "error=${inner.javaClass.simpleName}:${inner.message} missing=${missing.joinToString(",")}"
+                Log.w(TAG, "Unable to promote WakeWordVoiceService to foreground ($errDetails); stopping self to prevent OS crash")
+                dispatchDiagnosticTrace("SERVICE_FOREGROUND_PROMOTION_FAILED", errDetails)
+                VoiceCrashlyticsMonitor.recordVoiceException(
+                    component = "WakeWordVoiceService",
+                    operation = "promoteToMicrophoneForeground",
+                    throwable = inner,
+                    metadata = mapOf("missing_permissions" to missing.joinToString(","))
+                )
+                if (missing.isNotEmpty()) {
+                    onMissingPermissionsCallback?.invoke(missing)
+                }
+                runCatching { stopSelf() }
             }
         }
     }
@@ -1224,15 +1562,16 @@ class WakeWordVoiceService : Service() {
                 }
                 manager.createNotificationChannel(channel)
             }
-            val cueExisting = manager.getNotificationChannel(CHANNEL_WAKE_CUE_ID)
+            val cueExisting = manager.getNotificationChannel(CHANNEL_WAKE_HEADS_UP_ID)
             if (cueExisting == null) {
                 val cueChannel = NotificationChannel(
-                    CHANNEL_WAKE_CUE_ID,
-                    "Wake Word Ready Cue",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    CHANNEL_WAKE_HEADS_UP_ID,
+                    "Wake Word Instant Chat Launch",
+                    NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Non-intrusive notification when a wake word is detected in the background"
+                    description = "Heads-up fallback alert when a wake word activates a Gemini chat in the background"
                     setShowBadge(true)
+                    enableVibration(true)
                 }
                 manager.createNotificationChannel(cueChannel)
             }
@@ -1324,6 +1663,7 @@ class WakeWordVoiceService : Service() {
 
         const val CHANNEL_ID = "gemini_wake_mic_channel"
         const val CHANNEL_WAKE_CUE_ID = "gemini_wake_ready_cue_channel"
+        const val CHANNEL_WAKE_HEADS_UP_ID = "gemini_wake_heads_up_cue_channel"
         const val NOTIFICATION_ID = 4102
         const val NOTIFICATION_ID_WAKE_READY = 4103
         const val ACTION_START_VOICE_SERVICE = "com.example.voice.action.START_VOICE_SERVICE"
@@ -1347,6 +1687,7 @@ class WakeWordVoiceService : Service() {
         const val EXTRA_WAKE_TARGET_CHAT_ID = "com.example.voice.extra.WAKE_TARGET_CHAT_ID"
         const val EXTRA_WAKE_MATCHED_PHRASE = "com.example.voice.extra.WAKE_MATCHED_PHRASE"
         const val EXTRA_WAKE_INITIAL_QUERY = "com.example.voice.extra.WAKE_INITIAL_QUERY"
+        const val EXTRA_WAKE_AUTO_START_LISTENING = "com.example.voice.extra.WAKE_AUTO_START_LISTENING"
 
         private val _customWakeWord = MutableStateFlow(DEFAULT_CUSTOM_WAKE_WORD)
         val customWakeWord: StateFlow<String> = _customWakeWord.asStateFlow()
@@ -1497,10 +1838,21 @@ class WakeWordVoiceService : Service() {
             return requestedDelayMs.coerceAtLeast(minFloor)
         }
 
+        private val customWakeConfigDedupLock = Any()
+        @Volatile
+        private var lastConfiguredWakeSignature: String? = null
+
+        fun resetCustomWakeWordDedupCache() {
+            synchronized(customWakeConfigDedupLock) {
+                lastConfiguredWakeSignature = null
+            }
+        }
+
         /**
          * Updates the customizable wake word phrase used by [WakeWordVoiceService] and optionally
          * persists it to SharedPreferences so background [SpeechRecognizer] sessions immediately
          * recognize the new trigger phrase.
+         * Deduplicates identical `(phrase, chatId, sensitivity)` emissions across worker threads.
          */
         fun setCustomWakeWord(
             phrase: String,
@@ -1509,10 +1861,30 @@ class WakeWordVoiceService : Service() {
             context: Context? = null
         ) {
             val sanitized = phrase.trim().ifBlank { DEFAULT_CUSTOM_WAKE_WORD }
+            val coercedSensitivity = sensitivity.coerceIn(0.50f, 0.98f)
+            val normalizedChatId = chatId ?: -1L
+            val signature = "${sanitized.lowercase(java.util.Locale.US)}|$normalizedChatId|${"%.2f".format(java.util.Locale.US, coercedSensitivity)}"
+            val isDuplicateEmission = synchronized(customWakeConfigDedupLock) {
+                if (lastConfiguredWakeSignature == signature &&
+                    _customWakeWord.value == sanitized &&
+                    customWakeWordTargetChatId == chatId &&
+                    kotlin.math.abs(customWakeWordSensitivity - coercedSensitivity) < 0.0001f
+                ) {
+                    true
+                } else {
+                    lastConfiguredWakeSignature = signature
+                    false
+                }
+            }
+
             _customWakeWord.value = sanitized
             customWakeWordTargetChatId = chatId
-            customWakeWordSensitivity = sensitivity.coerceIn(0.50f, 0.98f)
+            customWakeWordSensitivity = coercedSensitivity
             customWakeWordOverrideActive = true
+
+            if (isDuplicateEmission) {
+                return
+            }
 
             if (context != null) {
                 try {
@@ -1520,8 +1892,8 @@ class WakeWordVoiceService : Service() {
                     val prefs = appCtx.getSharedPreferences(PREFS_CUSTOM_WAKE_NAME, Context.MODE_PRIVATE)
                     prefs.edit()
                         .putString(PREF_KEY_CUSTOM_WAKE_WORD, sanitized)
-                        .putLong(PREF_KEY_CUSTOM_WAKE_CHAT_ID, chatId ?: -1L)
-                        .putFloat(PREF_KEY_CUSTOM_WAKE_SENSITIVITY, customWakeWordSensitivity)
+                        .putLong(PREF_KEY_CUSTOM_WAKE_CHAT_ID, normalizedChatId)
+                        .putFloat(PREF_KEY_CUSTOM_WAKE_SENSITIVITY, coercedSensitivity)
                         .apply()
                     val appSettingsPrefs = appCtx.getSharedPreferences(
                         com.example.util.AppSettingsManager.PREFS_NAME,
@@ -1534,7 +1906,7 @@ class WakeWordVoiceService : Service() {
             }
             dispatchDiagnosticTrace(
                 "CUSTOM_WAKE_WORD_CONFIGURED",
-                "phrase=\"$sanitized\" chatId=${chatId ?: -1L} sensitivity=$customWakeWordSensitivity"
+                "phrase=\"$sanitized\" chatId=$normalizedChatId sensitivity=$coercedSensitivity"
             )
         }
 
@@ -1597,6 +1969,7 @@ class WakeWordVoiceService : Service() {
         var onDiagnosticTraceCallback: ((stage: String, details: String) -> Unit)? = null
 
         fun dispatchDiagnosticTrace(stage: String, details: String) {
+            VoiceCrashlyticsMonitor.logVoiceBreadcrumb(stage, details)
             onDiagnosticTraceCallback?.invoke(stage, details)
         }
 
@@ -1632,7 +2005,20 @@ class WakeWordVoiceService : Service() {
         }
 
         @Volatile
-        var isMainActivityInForeground: Boolean = true
+        private var _isMainActivityInForegroundInternal: Boolean = true
+
+        var isMainActivityInForeground: Boolean
+            get() = _isMainActivityInForegroundInternal
+            set(value) {
+                _isMainActivityInForegroundInternal = value
+                if (!value) {
+                    isWindowFocusedGlobal = false
+                    setExternalSpeechRecognizerActive(false)
+                }
+            }
+
+        @Volatile
+        var isWindowFocusedGlobal: Boolean = true
 
         @Volatile
         var isIntentionallyPaused: Boolean = false
@@ -1649,6 +2035,19 @@ class WakeWordVoiceService : Service() {
             }
         }
 
+        private val idempotentReleaseLock = Any()
+
+        @Volatile
+        private var hasNullifiedSinceLastActive: Boolean = false
+
+        private val hasActiveAudioFocusOwnership = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun resetIdempotentReleaseFlagsForTraceReset() {
+            synchronized(idempotentReleaseLock) {
+                hasNullifiedSinceLastActive = false
+            }
+        }
+
         /**
          * Synchronously stops and releases the active [WakeWordVoiceService]'s [AudioRecord] instance
          * under an exclusive mutex lock and abandons its audio focus before UI dictation, wake-word
@@ -1657,9 +2056,24 @@ class WakeWordVoiceService : Service() {
         fun stopAndReleaseServiceAudioRecordSynchronously(reason: String = "ui_dictation_mutex_handoff") {
             synchronousDictationHandoffReleaseCount++
             lastSynchronousReleaseReason = reason
-            isProcessingCommand = true
-            isIntentionallyPaused = true
-            _isInputFocusPaused.value = true
+            val isUiMicOrRecognizerHandoff = reason == "ui_dictation_button_handoff" ||
+                reason == "ui_dictation_mutex_handoff" ||
+                reason == "prepare_hardware_for_speech_recognizer"
+            val isForegroundPassiveOwnerHandoff = reason == "foreground_viewmodel_owns_mic"
+            if (isUiMicOrRecognizerHandoff) {
+                setExternalSpeechRecognizerActive(true)
+                isProcessingCommand = false
+                isIntentionallyPaused = false
+                _isInputFocusPaused.value = false
+            } else if (isForegroundPassiveOwnerHandoff) {
+                isProcessingCommand = false
+                isIntentionallyPaused = false
+                _isInputFocusPaused.value = false
+            } else {
+                isProcessingCommand = true
+                isIntentionallyPaused = true
+                _isInputFocusPaused.value = true
+            }
             _isMicrophoneInitialized.value = false
             _isServiceSpeechRecognizerListening.value = false
             _serviceMicRms.value = 0f
@@ -1669,38 +2083,61 @@ class WakeWordVoiceService : Service() {
                 instance.releaseServiceMicrophoneRecord(repromotePassiveNotification = false)
                 instance.abandonExclusiveAudioFocus()
             } else {
-                val nullifiedAtEpochMs = System.currentTimeMillis()
-                lastAudioRecordNullifiedAtEpochMs = nullifiedAtEpochMs
-                val traceDetails =
-                    "serviceAudioRecord=null atEpochMs=$nullifiedAtEpochMs releaseCompletedEpochMs=$nullifiedAtEpochMs hadActiveRecord=false activeInstance=null reason=$reason"
-                Log.d(TAG, "[SR-Trace] stage=SERVICE_AUDIORECORD_NULLIFIED | $traceDetails")
-                dispatchDiagnosticTrace("SERVICE_AUDIORECORD_NULLIFIED", traceDetails)
+                val shouldLogNullified = synchronized(idempotentReleaseLock) {
+                    if (hasNullifiedSinceLastActive) {
+                        false
+                    } else {
+                        hasNullifiedSinceLastActive = true
+                        true
+                    }
+                }
+                if (shouldLogNullified) {
+                    val nullifiedAtEpochMs = System.currentTimeMillis()
+                    lastAudioRecordNullifiedAtEpochMs = nullifiedAtEpochMs
+                    val traceDetails =
+                        "serviceAudioRecord=null atEpochMs=$nullifiedAtEpochMs releaseCompletedEpochMs=$nullifiedAtEpochMs hadActiveRecord=false activeInstance=null reason=$reason"
+                    Log.d(TAG, "[SR-Trace] stage=SERVICE_AUDIORECORD_NULLIFIED | $traceDetails")
+                    dispatchDiagnosticTrace("SERVICE_AUDIORECORD_NULLIFIED", traceDetails)
+                }
             }
         }
 
         /**
-         * Explicitly pauses the background [WakeWordVoiceService] and synchronously releases its
-         * [AudioRecord] hardware lock and exclusive audio focus before the 150ms OS hardware buffer
-         * clear window for foreground UI Mic dictation.
+         * Explicitly pauses the background [WakeWordVoiceService]'s [AudioRecord] hardware lock
+         * and sets `extSrActive = true` while keeping `isIntentionallyPaused = false` and
+         * `isInputFocusPaused = false` so foreground UI Mic dictation never self-pauses.
          */
         fun pauseForUiDictation(context: Context? = null) {
+            setExternalSpeechRecognizerActive(true)
             stopAndReleaseServiceAudioRecordSynchronously("ui_dictation_button_handoff")
+            isProcessingCommand = false
+            isIntentionallyPaused = false
+            _isInputFocusPaused.value = false
             val details =
-                "isIntentionallyPaused=$isIntentionallyPaused isInputFocusPaused=${_isInputFocusPaused.value} nullifiedAtEpochMs=$lastAudioRecordNullifiedAtEpochMs"
+                "extSrActive=${_isExternalSpeechRecognizerActive.value} isIntentionallyPaused=$isIntentionallyPaused isInputFocusPaused=${_isInputFocusPaused.value} nullifiedAtEpochMs=$lastAudioRecordNullifiedAtEpochMs"
             Log.d(TAG, "[SR-Trace] stage=SERVICE_PAUSED_FOR_UI_MIC | $details")
             dispatchDiagnosticTrace("SERVICE_PAUSED_FOR_UI_MIC", details)
         }
 
         /**
          * Restarts/resumes the background [WakeWordVoiceService] after the user finishes speaking
-         * or the foreground UI Mic closes.
+         * or the foreground UI Mic closes. Never spawns a new ForegroundService if no instance is running.
          */
         fun resumeAfterUiDictation(context: Context? = null, restartLoop: Boolean = true) {
+            if (currentState == State.PROCESSING || isWakeLatchActive || isInChatDictationMode) {
+                Log.d(TAG, "Ignoring SERVICE_RESUMED_AFTER_UI_MIC: pipeline is busy or latched")
+                return
+            }
+            resetIdempotentReleaseFlagsForTraceReset()
             isProcessingCommand = false
             _isInputFocusPaused.value = false
+            val allowServiceRestart = restartLoop &&
+                !_isExternalSpeechRecognizerActive.value &&
+                !isForegroundCoordinatorOwningMic &&
+                !(isMainActivityInForeground && isWindowFocusedGlobal && isForegroundHandsFreeClientActive)
             if (!_isSleepModeGlobal.value && !_isBatterySaverPausedGlobal.value) {
                 isIntentionallyPaused = false
-                if (restartLoop) {
+                if (allowServiceRestart) {
                     val instance = activeInstance
                     if (instance != null) {
                         if (!_hasExclusiveAudioFocus.value && !isAppRecordingActive) {
@@ -1709,13 +2146,11 @@ class WakeWordVoiceService : Service() {
                         if (!instance._isKeywordLoopRunning.value) {
                             instance.startKeywordDetectionLoop()
                         }
-                    } else if (context != null) {
-                        startServiceSafely(context, ACTION_RESUME_AFTER_UI_DICTATION)
                     }
                 }
             }
             val details =
-                "isIntentionallyPaused=$isIntentionallyPaused restartLoop=$restartLoop activeInstance=${activeInstance != null}"
+                "isIntentionallyPaused=$isIntentionallyPaused restartLoop=$restartLoop allowServiceRestart=$allowServiceRestart activeInstance=${activeInstance != null}"
             Log.d(TAG, "[SR-Trace] stage=SERVICE_RESUMED_AFTER_UI_MIC | $details")
             dispatchDiagnosticTrace("SERVICE_RESUMED_AFTER_UI_MIC", details)
         }
@@ -1727,6 +2162,7 @@ class WakeWordVoiceService : Service() {
          */
         fun pauseForInternalDictationInMemory() {
             pauseForUiDictation(null)
+            _isInputFocusPaused.value = true
         }
 
         /**
@@ -1747,7 +2183,12 @@ class WakeWordVoiceService : Service() {
                 isIntentionallyPaused = false
             }
             _isInputFocusPaused.value = true
-            startServiceSafely(context, ACTION_PAUSE_FOR_COMMAND_DISPATCH)
+            val instance = activeInstance
+            if (instance != null) {
+                instance.stopSpeechRecognizerListening(destroyInstance = false)
+                instance.releaseServiceMicrophoneRecord()
+                instance.abandonExclusiveAudioFocus()
+            }
         }
 
         /**
@@ -1759,7 +2200,9 @@ class WakeWordVoiceService : Service() {
             _isInputFocusPaused.value = false
             if (!_isSleepModeGlobal.value && !_isBatterySaverPausedGlobal.value) {
                 isIntentionallyPaused = false
-                startServiceSafely(context, ACTION_RESUME_AFTER_COMMAND_DISPATCH)
+                if (activeInstance != null && hasRequiredForegroundServicePermissions(context)) {
+                    startServiceSafely(context, ACTION_RESUME_AFTER_COMMAND_DISPATCH)
+                }
             }
         }
 
@@ -1811,47 +2254,91 @@ class WakeWordVoiceService : Service() {
         var onBatterySaverResumeRequestedCallback: (() -> Unit)? = null
         var onVoiceHistoryNavigationRequestedCallback: ((String) -> Unit)? = null
 
+        @Volatile
+        var backgroundPendingIntentSendCount: Int = 0
+            private set
+
+        @Volatile
+        var lastBackgroundPendingIntentSendEpochMs: Long = 0L
+            private set
+
         /**
-         * Builds the task-safe [Intent] to launch or bring [com.example.MainActivity] to the front
-         * from the background service using `Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT`.
+         * Builds the task-safe [Intent] to launch or route [com.example.MainActivity] (`singleTask`)
+         * from the background service using [WakeWordRoutingEngine.buildChatRoutingIntent] with
+         * `Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP`.
          */
         fun createChatLaunchIntent(
             context: Context,
             result: WakeWordDetectionResult
         ): Intent {
-            val chatId = result.wakeWord.chatId ?: -1L
-            val intent = Intent(context, com.example.MainActivity::class.java)
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-            if (chatId > 0L) {
-                intent.putExtra(EXTRA_WAKE_TARGET_CHAT_ID, chatId)
-            }
-            intent.putExtra(EXTRA_WAKE_MATCHED_PHRASE, result.matchedPhrase)
-            if (!result.followUpQuery.isNullOrBlank()) {
-                intent.putExtra(EXTRA_WAKE_INITIAL_QUERY, result.followUpQuery)
-            }
-            return intent
+            val chatId = result.wakeWord.effectiveTargetChatId ?: -1L
+            return WakeWordRoutingEngine.buildChatRoutingIntent(
+                context = context,
+                targetChatId = chatId.takeIf { it > 0L },
+                matchedPhrase = result.matchedPhrase,
+                initialQuery = result.followUpQuery,
+                autoStartListening = result.followUpQuery.isNullOrBlank()
+            )
         }
 
         /**
-         * Safely launches or reorders the `singleTop` Chat Activity ([com.example.MainActivity])
-         * from the background service after wake-word detection.
+         * Safely routes a background wake-word detection to [com.example.MainActivity] (`singleTask`)
+         * by wrapping the global-flagged [Intent] in a [android.app.PendingIntent] with
+         * `PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE` and firing
+         * `pendingIntent.send(...)` with background activity start allowance where supported.
          */
         fun launchChatActivityFromBackgroundService(
             context: Context,
             result: WakeWordDetectionResult
         ): Intent {
             val intent = createChatLaunchIntent(context, result)
+            val resolvedChatId = result.wakeWord.effectiveTargetChatId ?: -1L
+            if (isMainActivityInForeground || isWindowFocusedGlobal) {
+                dispatchDiagnosticTrace(
+                    "BACKGROUND_BAL_PENDING_INTENT_SUPPRESSED_FOREGROUND",
+                    "chatId=$resolvedChatId phrase=\"${result.matchedPhrase}\" suppressed because isMainActivityInForeground=$isMainActivityInForeground isWindowFocusedGlobal=$isWindowFocusedGlobal"
+                )
+                return intent
+            }
             try {
-                context.startActivity(intent)
+                val pendingIntent = android.app.PendingIntent.getActivity(
+                    context,
+                    0,
+                    intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val optionsBundle = runCatching {
+                        android.app.ActivityOptions.makeBasic()
+                            .setPendingIntentBackgroundActivityStartMode(
+                                android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                            )
+                            .toBundle()
+                    }.getOrNull()
+                    if (optionsBundle != null) {
+                        pendingIntent.send(context, 0, null, null, null, null, optionsBundle)
+                    } else {
+                        pendingIntent.send()
+                    }
+                } else {
+                    pendingIntent.send()
+                }
+                backgroundPendingIntentSendCount++
+                lastBackgroundPendingIntentSendEpochMs = System.currentTimeMillis()
+                dispatchDiagnosticTrace(
+                    "BACKGROUND_BAL_PENDING_INTENT_SENT",
+                    "chatId=$resolvedChatId phrase=\"${result.matchedPhrase}\" flags=0x${Integer.toHexString(intent.flags)} sendCount=$backgroundPendingIntentSendCount"
+                )
             } catch (e: Throwable) {
-                Log.w(TAG, "Unable to launch Chat Activity from background service: ${e.message}")
+                Log.w(TAG, "Unable to send PendingIntent for Chat Activity from background service: ${e.message}")
             }
             return intent
         }
 
         /**
-         * Posts a non-intrusive notification cue confirming the wake word was detected and the app
-         * is ready to receive commands. Tapping the notification opens directly to the associated chat conversation.
+         * Posts a high-importance heads-up notification fallback confirming the wake word was detected
+         * while minimized on One UI / Android 13+. Automatically cancelled once [com.example.MainActivity]
+         * opens the target chat in the foreground.
          */
         fun postWakeWordReadyCueNotification(
             context: Context,
@@ -1860,14 +2347,15 @@ class WakeWordVoiceService : Service() {
             try {
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    if (manager.getNotificationChannel(CHANNEL_WAKE_CUE_ID) == null) {
+                    if (manager.getNotificationChannel(CHANNEL_WAKE_HEADS_UP_ID) == null) {
                         val cueChannel = NotificationChannel(
-                            CHANNEL_WAKE_CUE_ID,
-                            "Wake Word Ready Cue",
-                            NotificationManager.IMPORTANCE_DEFAULT
+                            CHANNEL_WAKE_HEADS_UP_ID,
+                            "Wake Word Instant Chat Launch",
+                            NotificationManager.IMPORTANCE_HIGH
                         ).apply {
-                            description = "Non-intrusive notification when a wake word is detected in the background"
+                            description = "Heads-up fallback alert when a wake word activates a Gemini chat in the background"
                             setShowBadge(true)
+                            enableVibration(true)
                         }
                         manager.createNotificationChannel(cueChannel)
                     }
@@ -1880,19 +2368,76 @@ class WakeWordVoiceService : Service() {
                     openIntent,
                     android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
                 )
-                val notification = NotificationCompat.Builder(context, CHANNEL_WAKE_CUE_ID)
+                val notification = NotificationCompat.Builder(context, CHANNEL_WAKE_HEADS_UP_ID)
                     .setSmallIcon(com.example.R.drawable.ic_notification_wake_glowing)
                     .setColor(0xFF10B981.toInt())
-                    .setContentTitle("Ready for Commands • \"${result.matchedPhrase}\"")
-                    .setContentText("Matched $chatTitle — speak your command or tap to open chat")
-                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setContentTitle("Opening $chatTitle • \"${result.matchedPhrase}\"")
+                    .setContentText("Tap to open $chatTitle with live voice listening")
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setAutoCancel(true)
-                    .setSilent(true)
                     .setContentIntent(pendingIntent)
                     .build()
                 manager.notify(NOTIFICATION_ID_WAKE_READY, notification)
             } catch (e: Throwable) {
                 Log.w(TAG, "Unable to post wake word ready cue notification: ${e.message}")
+            }
+        }
+
+        /**
+         * Dismisses any active background heads-up wake notification once the target chat opens.
+         */
+        fun cancelWakeWordReadyCueNotification(context: Context) {
+            runCatching {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                manager?.cancel(NOTIFICATION_ID_WAKE_READY)
+            }
+        }
+
+        fun normalizeWakePhraseText(raw: String): String {
+            return raw.lowercase(java.util.Locale.ROOT)
+                .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+        }
+
+        /**
+         * Returns `true` during streaming STT partial results when [transcript] matched a shorter
+         * base wake phrase (e.g. `"Hey Gemini"`), yet one or more enabled longer compound wake
+         * phrases (e.g. `"Hey Gemini, open coding chat"`, `"Hey Gemini, start a new story"`) share
+         * that prefix and the speaker may still be finishing the compound phrase.
+         */
+        fun hasLongerCompoundPrefixMatch(
+            transcript: String,
+            matchedPhrase: String,
+            activeWakeWords: List<WakeWord>
+        ): Boolean {
+            val normTranscript = normalizeWakePhraseText(transcript)
+            val normMatched = normalizeWakePhraseText(matchedPhrase)
+            if (normTranscript.isBlank() || normMatched.isBlank()) return false
+
+            val enabledNormPhrases = activeWakeWords
+                .asSequence()
+                .filter { it.isEnabled && !it.isDeleted && it.phrase.isNotBlank() }
+                .map { normalizeWakePhraseText(it.phrase) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .toList()
+
+            // If a longer compound phrase already fully matched inside normTranscript, do NOT defer.
+            val alreadyMatchedLonger = enabledNormPhrases.any { candidate ->
+                candidate.length > normMatched.length && normTranscript.contains(candidate)
+            }
+            if (alreadyMatchedLonger) return false
+
+            // Defer if any longer compound phrase starts with the matched base phrase AND
+            // either starts with the current partial transcript OR the partial transcript is still
+            // only the base phrase / trailing tokens that remain a valid prefix of that compound phrase.
+            return enabledNormPhrases.any { compound ->
+                compound.length > normMatched.length &&
+                    compound.startsWith("$normMatched ") &&
+                    (compound.startsWith(normTranscript) || normTranscript == normMatched)
             }
         }
 
@@ -1913,7 +2458,9 @@ class WakeWordVoiceService : Service() {
                 .filter { it.isEnabled && it.phrase.isNotBlank() }
                 .sortedByDescending { it.phrase.trim().length }
 
-            // 1. Exact case-insensitive substring match
+            val normTranscript = normalizeWakePhraseText(cleanTranscript)
+
+            // 1. Exact case-insensitive substring match (and punctuation-normalized compound match)
             for (wakeWord in sorted) {
                 val phrase = wakeWord.phrase.trim()
                 val idx = cleanTranscript.indexOf(phrase, ignoreCase = true)
@@ -1934,23 +2481,92 @@ class WakeWordVoiceService : Service() {
                         rawTranscript = cleanTranscript
                     )
                 }
+                val normPhrase = normalizeWakePhraseText(phrase)
+                if (normPhrase.isNotBlank()) {
+                    val normIdx = normTranscript.indexOf(normPhrase)
+                    val isWordBoundary = normIdx >= 0 &&
+                        (normIdx == 0 || normTranscript[normIdx - 1] == ' ') &&
+                        (normIdx + normPhrase.length == normTranscript.length || normTranscript[normIdx + normPhrase.length] == ' ')
+                    if (isWordBoundary) {
+                        val afterNorm = normIdx + normPhrase.length
+                        val followUp = if (afterNorm < normTranscript.length) {
+                            normTranscript.substring(afterNorm).trim().takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                        return WakeWordDetectionResult(
+                            wakeWord = wakeWord,
+                            matchedPhrase = phrase,
+                            followUpQuery = followUp,
+                            rawTranscript = cleanTranscript
+                        )
+                    }
+                }
             }
 
-            // 2. Sensitivity-scaled fuzzy prefix match on leading words
-            val transcriptWords = cleanTranscript.split(Regex("\\s+")).filter { it.isNotBlank() }
-            if (transcriptWords.isNotEmpty()) {
-                for (wakeWord in sorted) {
+            // 2. Sensitivity-scaled fuzzy prefix match on leading words + phonetic variants + custom aliases
+            val globalThreshold = com.example.util.AppSettingsManager.wakeWordSensitivityThresholdState.value
+                .coerceIn(0.40f, 0.95f)
+            val aliasCandidates = (WakeWordManager.BUILTIN_PHONETIC_WAKE_VARIANTS +
+                com.example.util.AppSettingsManager.customWakeAliasesState.value)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase(java.util.Locale.US) }
+
+            val defaultWakeTemplate = sorted.firstOrNull() ?: activeWakeWords.first()
+            val augmentedWakeWords = buildList {
+                addAll(sorted)
+                for (alias in aliasCandidates) {
+                    if (none { it.phrase.equals(alias, ignoreCase = true) }) {
+                        add(
+                            defaultWakeTemplate.copy(
+                                phrase = alias,
+                                sensitivity = globalThreshold,
+                                isEnabled = true
+                            )
+                        )
+                    }
+                }
+            }.sortedByDescending { it.phrase.trim().length }
+
+            val strippedSalutation = cleanTranscript
+                .replace(Regex("""^(?:hey|ok|okay|hi)\s+""", RegexOption.IGNORE_CASE), "")
+                .trim()
+            val transcriptVariants = listOf(cleanTranscript, strippedSalutation).distinct()
+
+            var bestCandidatePhrase = defaultWakeTemplate.phrase
+            var bestSimilarity = 0f
+
+            for (variantText in transcriptVariants) {
+                val transcriptWords = variantText.split(Regex("\\s+")).filter { it.isNotBlank() }
+                if (transcriptWords.isEmpty()) continue
+                for (wakeWord in augmentedWakeWords) {
                     val phrase = wakeWord.phrase.trim()
                     val phraseWords = phrase.split(Regex("\\s+")).filter { it.isNotBlank() }
                     if (transcriptWords.size >= phraseWords.size) {
                         val candidatePrefix = transcriptWords.take(phraseWords.size).joinToString(" ")
-                        val effectiveSensitivity = (sensitivityOverride ?: wakeWord.sensitivity).coerceIn(0.50f, 0.98f)
+                        val effectiveSensitivity = (sensitivityOverride ?: minOf(wakeWord.sensitivity, globalThreshold))
+                            .coerceIn(0.40f, 0.98f)
                         val similarity = AudioCommandSanitizer.computePhraseSimilarity(candidatePrefix, phrase)
+                        if (similarity > bestSimilarity) {
+                            bestSimilarity = similarity
+                            bestCandidatePhrase = phrase
+                        }
                         if (similarity >= effectiveSensitivity) {
                             val followUp = transcriptWords.drop(phraseWords.size).joinToString(" ")
                                 .trimStart(' ', ',', '.', ':', ';', '-', '!', '?')
                                 .trim()
                                 .takeIf { it.isNotBlank() }
+                            WakeNearMissDiagnosticsRegistry.recordEvaluation(
+                                heardText = cleanTranscript,
+                                matchedOrClosestPhrase = phrase,
+                                confidenceScore = similarity,
+                                threshold = effectiveSensitivity,
+                                peakRmsDb = _serviceMicRms.value.coerceAtLeast(18f),
+                                environmentPreset = com.example.util.AppSettingsManager.wakeWordEnvironmentPresetState.value,
+                                outcome = WakeEvaluationOutcome.MATCHED,
+                                uiPosture = resolveCurrentUiPostureLabel()
+                            )
                             return WakeWordDetectionResult(
                                 wakeWord = wakeWord,
                                 matchedPhrase = phrase,
@@ -1961,7 +2577,44 @@ class WakeWordVoiceService : Service() {
                     }
                 }
             }
+            WakeNearMissDiagnosticsRegistry.recordEvaluation(
+                heardText = cleanTranscript,
+                matchedOrClosestPhrase = bestCandidatePhrase,
+                confidenceScore = bestSimilarity,
+                threshold = (sensitivityOverride ?: globalThreshold).coerceIn(0.40f, 0.98f),
+                peakRmsDb = _serviceMicRms.value,
+                environmentPreset = com.example.util.AppSettingsManager.wakeWordEnvironmentPresetState.value,
+                outcome = if (bestSimilarity >= 0.28f) WakeEvaluationOutcome.NEAR_MISS else WakeEvaluationOutcome.REJECTED,
+                uiPosture = resolveCurrentUiPostureLabel()
+            )
             return null
+        }
+
+        @Volatile
+        var permissionCheckOverrideForTesting: Boolean? = null
+
+        @Volatile
+        var abortedStartDueToMissingPermissionsCount: Int = 0
+            private set
+
+        var onMissingPermissionsCallback: ((List<String>) -> Unit)? = null
+
+        /**
+         * Returns the list of missing runtime permissions required before [WakeWordVoiceService]
+         * can legally start and promote to `FOREGROUND_SERVICE_TYPE_MICROPHONE` on Android 13/14+:
+         * - `Manifest.permission.RECORD_AUDIO`
+         * - `Manifest.permission.POST_NOTIFICATIONS` (on Android 13 / API 33+)
+         */
+        fun getMissingForegroundServicePermissions(context: Context): List<String> {
+            return PermissionGuard.getMissingPermissions(context)
+        }
+
+        /**
+         * Explicitly verifies that both `RECORD_AUDIO` and (on API 33+) `POST_NOTIFICATIONS`
+         * are granted before starting [WakeWordVoiceService] or calling `startForeground()`.
+         */
+        fun hasRequiredForegroundServicePermissions(context: Context): Boolean {
+            return PermissionGuard.hasAllRequiredPermissions(context)
         }
 
         fun startServiceSafely(
@@ -1972,29 +2625,45 @@ class WakeWordVoiceService : Service() {
             useSpeechRecognizerEngine: Boolean = false
         ) {
             val appCtx = context.applicationContext ?: context
-            val intent = Intent(appCtx, WakeWordVoiceService::class.java).apply {
-                this.action = action
-                if (!candidateTranscript.isNullOrBlank()) {
-                    putExtra(EXTRA_CANDIDATE_TRANSCRIPT, candidateTranscript)
-                }
-                if (!customWakeWord.isNullOrBlank()) {
-                    putExtra(EXTRA_CUSTOM_WAKE_WORD, customWakeWord)
-                }
-                if (useSpeechRecognizerEngine) {
-                    putExtra(EXTRA_USE_SPEECH_RECOGNIZER_ENGINE, true)
-                }
+            // Do not start a brand-new service instance for passive pause/resume/state actions if no service is currently running
+            if (activeInstance == null &&
+                action != ACTION_START_VOICE_SERVICE &&
+                action != ACTION_WAKE_FROM_SLEEP
+            ) {
+                return
             }
-            try {
-                if (action == ACTION_START_VOICE_SERVICE) {
-                    ContextCompat.startForegroundService(appCtx, intent)
-                } else {
-                    appCtx.startService(intent)
+            PermissionGuard.guardServiceActivation(
+                context = appCtx,
+                reason = action,
+                onMissingPermissions = { missingPerms ->
+                    abortedStartDueToMissingPermissionsCount++
+                    val traceDetails =
+                        "action=$action missing=${missingPerms.joinToString(",")} abortedCount=$abortedStartDueToMissingPermissionsCount"
+                    Log.w(TAG, "[SR-Trace] stage=SERVICE_START_ABORTED_MISSING_PERMISSIONS | $traceDetails")
+                    dispatchDiagnosticTrace("SERVICE_START_ABORTED_MISSING_PERMISSIONS", traceDetails)
+                    onMissingPermissionsCallback?.invoke(missingPerms)
                 }
-            } catch (e: Throwable) {
+            ) {
+                val intent = Intent(appCtx, WakeWordVoiceService::class.java).apply {
+                    this.action = action
+                    if (!candidateTranscript.isNullOrBlank()) {
+                        putExtra(EXTRA_CANDIDATE_TRANSCRIPT, candidateTranscript)
+                    }
+                    if (!customWakeWord.isNullOrBlank()) {
+                        putExtra(EXTRA_CUSTOM_WAKE_WORD, customWakeWord)
+                    }
+                    if (useSpeechRecognizerEngine) {
+                        putExtra(EXTRA_USE_SPEECH_RECOGNIZER_ENGINE, true)
+                    }
+                }
                 try {
-                    appCtx.startService(intent)
-                } catch (inner: Throwable) {
-                    Log.w(TAG, "Unable to start WakeWordVoiceService ($action): ${inner.message}")
+                    if (action == ACTION_START_VOICE_SERVICE || activeInstance == null) {
+                        ContextCompat.startForegroundService(appCtx, intent)
+                    } else {
+                        appCtx.startService(intent)
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Unable to start WakeWordVoiceService ($action): ${e.message}")
                 }
             }
         }
@@ -2026,6 +2695,56 @@ class WakeWordVoiceService : Service() {
         var isAppRecordingActive: Boolean = false
 
         @Volatile
+        var currentState: State = State.PAUSED_OR_IDLE
+
+        @Volatile
+        var isWakeLatchActive: Boolean = false
+
+        @Volatile
+        var isViewModelWakeHandoffInProgress: Boolean = false
+
+        @Volatile
+        var isInChatDictationMode: Boolean = false
+
+        @Volatile
+        var isForegroundHandsFreeClientActive: Boolean = false
+
+        @Volatile
+        var isForegroundCoordinatorOwningMic: Boolean = false
+
+        @Volatile
+        var lastSameProcessServiceAudioFocusRequestEpochMs: Long = 0L
+
+        @Volatile
+        var lastSameProcessSpeechRecognizerStartEpochMs: Long = 0L
+
+        fun isSameProcessAudioFocusBounce(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
+            if (_isExternalSpeechRecognizerActive.value || isForegroundCoordinatorOwningMic) {
+                return true
+            }
+            val sinceServiceReq = nowEpochMs - lastSameProcessServiceAudioFocusRequestEpochMs
+            if (lastSameProcessServiceAudioFocusRequestEpochMs > 0L && sinceServiceReq in 0L..750L) {
+                return true
+            }
+            val sinceSrStart = nowEpochMs - lastSameProcessSpeechRecognizerStartEpochMs
+            if (lastSameProcessSpeechRecognizerStartEpochMs > 0L && sinceSrStart in 0L..750L) {
+                return true
+            }
+            return false
+        }
+
+        @Volatile
+        var hasActiveOverlayOrShade: Boolean = false
+
+        fun resolveCurrentUiPostureLabel(): String {
+            return if (isMainActivityInForeground && isWindowFocusedGlobal && !hasActiveOverlayOrShade) {
+                "Bare Home/Chat"
+            } else {
+                "Overlay/Shade/Background"
+            }
+        }
+
+        @Volatile
         var isTransitioningAudioState: Boolean = false
 
         private val _hasExclusiveAudioFocus = MutableStateFlow(false)
@@ -2034,8 +2753,25 @@ class WakeWordVoiceService : Service() {
         private val _isExternalRecordingActive = MutableStateFlow(false)
         val isExternalRecordingActive: StateFlow<Boolean> = _isExternalRecordingActive.asStateFlow()
 
+        private val _isExternalSpeechRecognizerActive = MutableStateFlow(false)
+        val isExternalSpeechRecognizerActive: StateFlow<Boolean> = _isExternalSpeechRecognizerActive.asStateFlow()
+
+        fun setExternalSpeechRecognizerActive(active: Boolean) {
+            _isExternalSpeechRecognizerActive.value = active
+            _isExternalRecordingActive.value = active
+            if (active) {
+                lastSameProcessSpeechRecognizerStartEpochMs = System.currentTimeMillis()
+            } else {
+                isForegroundCoordinatorOwningMic = false
+            }
+        }
+
         private val _isInputFocusPaused = MutableStateFlow(false)
         val isInputFocusPaused: StateFlow<Boolean> = _isInputFocusPaused.asStateFlow()
+
+        fun clearInputFocusPaused() {
+            _isInputFocusPaused.value = false
+        }
 
         var onAudioFocusLostCallback: ((Int) -> Unit)? = null
         var onAudioFocusGainedCallback: (() -> Unit)? = null
@@ -2265,7 +3001,9 @@ class WakeWordVoiceService : Service() {
                 _lastDetectedWakeWord.value = matchResult
                 _detectedWakeWordsFlow.tryEmit(matchResult)
                 _geminiAssistantTriggerFlow.tryEmit(matchResult)
-                postWakeWordReadyCueNotification(appCtx, matchResult)
+                if (!isMainActivityInForeground) {
+                    postWakeWordReadyCueNotification(appCtx, matchResult)
+                }
                 if (dispatchToDetectionCallbacks) {
                     onWakeWordDetectedCallback?.invoke(matchResult)
                     onGeminiAssistantTriggeredCallback?.invoke(matchResult)
@@ -2276,6 +3014,10 @@ class WakeWordVoiceService : Service() {
                 !_isMicrophoneInitialized.value &&
                 !_isServiceSpeechRecognizerListening.value &&
                 lastAudioRecordNullifiedAtEpochMs > 0L
+            if (!dispatchToDetectionCallbacks) {
+                // Restore passive service flags after pure in-app diagnostic simulation so Hands-Free listening is not left locked
+                resumeAfterInternalDictationInMemory()
+            }
 
             val resolvedChatTitle = matchResult.wakeWord.chatTitle.ifBlank { "Gemini Assistant" }
             val elapsedMs = (System.currentTimeMillis() - startEpochMs).coerceAtLeast(1L)
@@ -2340,6 +3082,13 @@ class WakeWordVoiceService : Service() {
             sensitivityOverride = customWakeWordSensitivity,
             dispatchToDetectionCallbacks = dispatchToDetectionCallbacks
         )
+    }
+
+    enum class State {
+        PASSIVE_LISTENING,
+        DICTATING,
+        PROCESSING,
+        PAUSED_OR_IDLE
     }
 }
 

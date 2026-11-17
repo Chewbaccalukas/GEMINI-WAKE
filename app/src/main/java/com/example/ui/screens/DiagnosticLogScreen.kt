@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -60,6 +61,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -249,11 +251,14 @@ fun DiagnosticLogScreen(
     onSimulateWakeEvent: (String) -> Unit,
     onResetMutexLocks: () -> Unit,
     onClearLogs: () -> Unit,
-    onBuildDiagnosticReport: () -> String
+    onBuildDiagnosticReport: () -> String,
+    onCopyDiagnosticReport: ((Context) -> Unit)? = null,
+    onOpenDiagnosticsSettings: (() -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
     val context = LocalContext.current
+    val reportScope = androidx.compose.runtime.rememberCoroutineScope()
     var selectedCategory by rememberSaveable { mutableStateOf(DiagnosticFilterCategory.ALL) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var expandedTraceId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -332,11 +337,31 @@ fun DiagnosticLogScreen(
                     }
                 },
                 actions = {
+                    if (onOpenDiagnosticsSettings != null) {
+                        TextButton(
+                            onClick = onOpenDiagnosticsSettings,
+                            modifier = Modifier.testTag("diagnostic_trace_open_settings_diagnostics_button")
+                        ) {
+                            Text(
+                                text = "Log Exports",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = {
-                            val report = onBuildDiagnosticReport()
-                            copyTextToClipboard(context, "SpeechRecognizer Diagnostic Log", report)
-                            Toast.makeText(context, "Diagnostic trace report copied to clipboard!", Toast.LENGTH_SHORT).show()
+                            if (onCopyDiagnosticReport != null) {
+                                onCopyDiagnosticReport(context)
+                            } else {
+                                reportScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                                    val report = onBuildDiagnosticReport()
+                                        .take(com.example.voice.SpeechRecognitionCoordinator.MAX_CLIPBOARD_CHARS)
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        copyTextToClipboard(context, "GeminiWake Diagnostics", report)
+                                        Toast.makeText(context, "Diagnostic report copied to clipboard!", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
                         },
                         modifier = Modifier.testTag("diagnostic_copy_all_button")
                     ) {
@@ -347,8 +372,13 @@ fun DiagnosticLogScreen(
                     }
                     IconButton(
                         onClick = {
-                            val report = onBuildDiagnosticReport()
-                            shareDiagnosticReport(context, report)
+                            reportScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                                val report = onBuildDiagnosticReport()
+                                    .take(com.example.voice.SpeechRecognitionCoordinator.MAX_CLIPBOARD_CHARS)
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    shareDiagnosticReport(context, report)
+                                }
+                            }
                         },
                         modifier = Modifier.testTag("diagnostic_share_button")
                     ) {
@@ -956,16 +986,22 @@ private fun MutexStatePill(
 }
 
 private fun copyTextToClipboard(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+    try {
+        val safeText = text.take(com.example.voice.SpeechRecognitionCoordinator.MAX_CLIPBOARD_CHARS)
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, safeText))
+    } catch (e: Exception) {
+        android.util.Log.e("DebugHUD", "Clipboard copy failed", e)
+    }
 }
 
 private fun shareDiagnosticReport(context: Context, reportText: String) {
     runCatching {
+        val safeReport = reportText.take(com.example.voice.SpeechRecognitionCoordinator.MAX_CLIPBOARD_CHARS)
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "Gemini Wake SpeechRecognizer & Mutex Diagnostic Report")
-            putExtra(Intent.EXTRA_TEXT, reportText)
+            putExtra(Intent.EXTRA_TEXT, safeReport)
         }
         val chooser = Intent.createChooser(sendIntent, "Share Diagnostic Trace Report").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

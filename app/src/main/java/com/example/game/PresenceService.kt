@@ -316,7 +316,8 @@ class PresenceService(
             val authUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
             if (authUser != null && authUser.uid == offlineLocal.odinUid) {
                 runCatching {
-                    FirebaseFirestore.getInstance()
+                    val databaseId = context.applicationContext.getString(com.example.R.string.firestore_database_id)
+                    FirebaseFirestore.getInstance(databaseId)
                         .collection(PlayerPresence.COLLECTION_PRESENCE)
                         .document(authUser.uid)
                         .set(offlineLocal.toFirestoreMap(), SetOptions.merge())

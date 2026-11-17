@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +24,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.concurrent.thread
 import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.sqrt
 
 private const val TAG = "AudioRecorder"
 
@@ -39,6 +43,30 @@ class AudioRecorder(private val context: Context) {
     companion object {
         /** Ring buffer capacity (32 PCM chunks) with DROP_OLDEST overflow policy. */
         const val AUDIO_PIPELINE_BUFFER_CAPACITY = 32
+
+        /**
+         * Computes the RMS level in dB (`0f..90f`) for a 16-bit Little-Endian PCM chunk.
+         */
+        fun computePcmChunkRmsDb(pcmChunk: ByteArray, bytesRead: Int = pcmChunk.size): Float {
+            val limit = bytesRead.coerceIn(0, pcmChunk.size)
+            val sampleCount = limit / 2
+            if (sampleCount <= 0) return 0f
+            var sumSq = 0.0
+            var i = 0
+            while (i + 1 < limit) {
+                val low = pcmChunk[i].toInt() and 0xFF
+                val high = pcmChunk[i + 1].toInt()
+                val sample = ((high shl 8) or low).toShort().toDouble()
+                sumSq += sample * sample
+                i += 2
+            }
+            val rms = sqrt(sumSq / sampleCount)
+            return if (rms > 1.0) {
+                (20.0 * log10(rms / 32768.0) + 90.0).toFloat().coerceIn(0f, 90f)
+            } else {
+                0f
+            }
+        }
     }
 
     sealed class State {
@@ -48,6 +76,8 @@ class AudioRecorder(private val context: Context) {
     }
 
     private var audioRecord: AudioRecord? = null
+    private var acousticEchoCanceler: AcousticEchoCanceler? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
     private var captureThread: Thread? = null
     private var mediaRecorder: MediaRecorder? = null
     private var currentOutputFile: File? = null
@@ -95,6 +125,44 @@ class AudioRecorder(private val context: Context) {
 
     @Volatile
     private var lastMaxAmplitude = 0
+
+    @Volatile
+    var lastChunkRmsDb: Float = 0f
+        private set
+
+    val activeEnvironmentPreset: com.example.util.WakeWordEnvironmentPreset
+        get() = com.example.util.AppSettingsManager.getWakeWordEnvironmentPreset(context)
+
+    val activeMinVadRmsDb: Float
+        get() = activeEnvironmentPreset.minVadRmsDb
+
+    val activeMinPcmSampleAbs: Int
+        get() = activeEnvironmentPreset.minPcmSampleAbs
+
+    /**
+     * Evaluates whether a 16-bit PCM frame meets the active [com.example.util.WakeWordEnvironmentPreset]
+     * Voice Activity Detection (VAD) / RMS floor (`RELAXED_FAR_FIELD` = 10 dB / 85 abs PCM sample).
+     */
+    fun meetsEnvironmentVadGate(
+        pcmChunk: ByteArray,
+        bytesRead: Int = pcmChunk.size,
+        presetOverride: com.example.util.WakeWordEnvironmentPreset? = null
+    ): Boolean {
+        val limit = bytesRead.coerceIn(0, pcmChunk.size)
+        if (limit < 2) return false
+        val preset = presetOverride ?: activeEnvironmentPreset
+        var maxSample = 0
+        var i = 0
+        while (i + 1 < limit) {
+            val low = pcmChunk[i].toInt() and 0xFF
+            val high = pcmChunk[i + 1].toInt()
+            val sample = abs(((high shl 8) or low).toShort().toInt())
+            if (sample > maxSample) maxSample = sample
+            i += 2
+        }
+        val rmsDb = computePcmChunkRmsDb(pcmChunk, limit)
+        return maxSample >= preset.minPcmSampleAbs && rmsDb >= preset.minVadRmsDb
+    }
 
     @Volatile
     var lastRecordedPcmBytes: ByteArray = ByteArray(0)
@@ -173,6 +241,7 @@ class AudioRecorder(private val context: Context) {
         if (maxSample > lastMaxAmplitude) {
             lastMaxAmplitude = maxSample
         }
+        lastChunkRmsDb = computePcmChunkRmsDb(exactChunk, exactChunk.size)
 
         // 1. Immediately push into the primary AudioPipelineBuffer (Channel<ByteArray>, capacity=32, DROP_OLDEST)
         val sendResult = audioPipelineBuffer.trySend(exactChunk)
@@ -253,9 +322,11 @@ class AudioRecorder(private val context: Context) {
                     initializedRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING
                 } catch (e: IllegalStateException) {
                     Log.e(TAG, "IllegalStateException starting AudioRecord in AudioRecorder", e)
+                    com.example.util.VoiceCrashlyticsMonitor.recordVoiceException("AudioRecorder", "startRecording", e)
                     false
                 } catch (t: Throwable) {
                     Log.e(TAG, "Native failure starting AudioRecord in AudioRecorder", t)
+                    com.example.util.VoiceCrashlyticsMonitor.recordVoiceException("AudioRecorder", "startRecording", t)
                     false
                 }
 
@@ -263,6 +334,27 @@ class AudioRecorder(private val context: Context) {
                     audioRecord = initializedRecord
                     WakeWordVoiceService.registerOwnAudioSessionId(initializedRecord.audioSessionId)
                     WakeWordVoiceService.isAppRecordingActive = true
+
+                    // Attach hardware acoustic echo cancellation and noise suppression when available on hardware
+                    try {
+                        if (AcousticEchoCanceler.isAvailable()) {
+                            acousticEchoCanceler = AcousticEchoCanceler.create(initializedRecord.audioSessionId)?.apply {
+                                enabled = true
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "AcousticEchoCanceler attach error: ${e.message}")
+                    }
+                    try {
+                        if (NoiseSuppressor.isAvailable()) {
+                            noiseSuppressor = NoiseSuppressor.create(initializedRecord.audioSessionId)?.apply {
+                                enabled = true
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "NoiseSuppressor attach error: ${e.message}")
+                    }
+
                     isCapturingPcm = true
                     _state.value = State.Recording(outputFile, System.currentTimeMillis())
 
@@ -351,6 +443,7 @@ class AudioRecorder(private val context: Context) {
             Result.success(Unit)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start AudioRecorder", e)
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceException("AudioRecorder", "start", e)
             releaseRecorder()
             _state.value = State.Error("Failed to start recording: ${e.message}", e)
             Result.failure(e)
@@ -470,6 +563,7 @@ class AudioRecorder(private val context: Context) {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error stopping AudioRecorder", e)
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceException("AudioRecorder", "stop", e)
             releaseRecorder()
             _state.value = State.Error("Error stopping recording: ${e.message}", e)
             Result.failure(e)
@@ -522,6 +616,16 @@ class AudioRecorder(private val context: Context) {
      */
     @Synchronized
     fun stopAndReleaseHardware() {
+        if (!isCapturingPcm &&
+            captureThread == null &&
+            audioRecord == null &&
+            mediaRecorder == null &&
+            acousticEchoCanceler == null &&
+            noiseSuppressor == null &&
+            _state.value !is State.Recording
+        ) {
+            return
+        }
         isCapturingPcm = false
         val threadToJoin = captureThread
         captureThread = null
@@ -550,6 +654,14 @@ class AudioRecorder(private val context: Context) {
         val rec = audioRecord
         audioRecord = null
         WakeWordVoiceService.isAppRecordingActive = false
+        try {
+            acousticEchoCanceler?.release()
+        } catch (_: Throwable) {}
+        acousticEchoCanceler = null
+        try {
+            noiseSuppressor?.release()
+        } catch (_: Throwable) {}
+        noiseSuppressor = null
         if (rec != null) {
             try {
                 if (rec.state == AudioRecord.STATE_INITIALIZED) {

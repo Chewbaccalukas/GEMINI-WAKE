@@ -83,6 +83,7 @@ enum class DifficultyLevel(
 enum class AdventureDrawerTab(val title: String) {
     INVENTORY("Inventory"),
     QUESTS("Quests"),
+    WORLD_3D("3D World"),
     CHARACTER("Character"),
     LORE("Lore & Controls")
 }
@@ -840,6 +841,16 @@ sealed class AdventureInlineEvent {
     data class QuestStepUpdated(val questIdOrTitle: String, val stepDelta: Int = 1) : AdventureInlineEvent()
     data class QuestCompleted(val questIdOrTitle: String) : AdventureInlineEvent()
     data class LootDropped(val item: InventoryItem, val seed: Long) : AdventureInlineEvent()
+    data class CameraSplineTransition(
+        val keyframes: List<com.example.game.world3d.CameraSplineKeyframe>,
+        val environmentPrompt: String = ""
+    ) : AdventureInlineEvent()
+    data class WorldDeltaApplied(
+        val deltaType: String,
+        val biomeSeed: Long,
+        val summary: String,
+        val rawJson: String
+    ) : AdventureInlineEvent()
 }
 
 data class ParsedAdventureMessage(
@@ -1151,38 +1162,89 @@ object AdventureEngine {
                [QUEST_COMPLETE: {"id":"quest_unique_id","title":"Quest Title"}]
             4. Award a procedural loot drop (provide any integer seed):
                [LOOT_DROP: {"seed":749201}]
+            5. Animate the 3D viewport camera along a spline & stream an environment skybox transition:
+               [CAMERA_SPLINE: {"prompt":"Bioluminescent obsidian cavern","keyframes":[{"t":0.0,"posX":0.0,"posY":7.0,"posZ":14.0,"lookX":0.0,"lookY":1.5,"lookZ":0.0},{"t":1.0,"posX":2.5,"posY":3.2,"posZ":4.0,"lookX":0.0,"lookY":1.8,"lookZ":-4.0}]}]
+            6. Mutate 3D terrain biome or place procedural structures/hazards:
+               [WORLD_DELTA: {"deltaType":"BIOME_SHIFT","seed":902104,"summary":"Crystalline rift bridge","archetype":"BRIDGE"}]
 
-            Keep story progression non-linear, vivid, and responsive to player choices, inventory items used, and voice commands. Always conclude each turn with 2–3 distinct tactical or roleplay choices while allowing freeform actions.
+            Keep story progression non-linear, vivid, and responsive to player choices, spatial 3D terrain edits, inventory items used, and voice commands. Always conclude each turn with 2–3 distinct tactical or roleplay choices while allowing freeform actions.
         """.trimIndent()
     }
 
-    private val MARKER_REGEX = Regex(
-        pattern = "\\[(QUEST_ADD|QUEST_STEP|QUEST_PROGRESS|QUEST_COMPLETE|LOOT_DROP)\\s*:\\s*([^\\]]+)\\]",
-        option = RegexOption.IGNORE_CASE
+    private val MARKER_OPEN_REGEX = Regex(
+        pattern = "\\[(QUEST_ADD|QUEST_STEP|QUEST_PROGRESS|QUEST_COMPLETE|LOOT_DROP|CAMERA_SPLINE|WORLD_DELTA)\\s*:",
+        options = setOf(RegexOption.IGNORE_CASE)
     )
 
     /**
-     * Parses inline RPG markers (`[QUEST_ADD: ...]`, `[QUEST_STEP: ...]`, `[QUEST_COMPLETE: ...]`, `[LOOT_DROP: ...]`)
-     * from a Gemini message, returning both the cleaned prose text and the structured list of
-     * [AdventureInlineEvent] items to render as styled RPG event badges in chat and apply to [AdventureGameState].
+     * Parses inline RPG markers (`[QUEST_ADD: ...]`, `[QUEST_STEP: ...]`, `[QUEST_COMPLETE: ...]`, `[LOOT_DROP: ...]`,
+     * `[CAMERA_SPLINE: ...]`, `[WORLD_DELTA: ...]`)
+     * from a Gemini message using a quote-and-bracket-balanced scanner, returning both the cleaned prose text
+     * and the structured list of [AdventureInlineEvent] items even when JSON payloads contain nested `[...]` arrays.
      */
     fun parseInlineMarkers(rawContent: String): ParsedAdventureMessage {
         if (!rawContent.contains("[QUEST_ADD", ignoreCase = true) &&
             !rawContent.contains("[QUEST_STEP", ignoreCase = true) &&
             !rawContent.contains("[QUEST_PROGRESS", ignoreCase = true) &&
             !rawContent.contains("[QUEST_COMPLETE", ignoreCase = true) &&
-            !rawContent.contains("[LOOT_DROP", ignoreCase = true)
+            !rawContent.contains("[LOOT_DROP", ignoreCase = true) &&
+            !rawContent.contains("[CAMERA_SPLINE", ignoreCase = true) &&
+            !rawContent.contains("[WORLD_DELTA", ignoreCase = true)
         ) {
             return ParsedAdventureMessage(cleanedText = rawContent, events = emptyList())
         }
 
         val events = mutableListOf<AdventureInlineEvent>()
-        val cleaned = MARKER_REGEX.replace(rawContent) { matchResult ->
-            val tag = matchResult.groupValues[1].uppercase(Locale.US).trim()
-            val payload = matchResult.groupValues[2].trim()
-            parseSingleMarkerPayload(tag, payload)?.let { events.add(it) }
-            ""
+        val cleanedBuilder = StringBuilder(rawContent.length)
+        var cursor = 0
+
+        while (cursor < rawContent.length) {
+            val openMatch = MARKER_OPEN_REGEX.find(rawContent, cursor)
+            if (openMatch == null) {
+                cleanedBuilder.append(rawContent, cursor, rawContent.length)
+                break
+            }
+
+            cleanedBuilder.append(rawContent, cursor, openMatch.range.first)
+            val tag = openMatch.groupValues[1].uppercase(Locale.US).trim()
+            val payloadStart = openMatch.range.last + 1
+
+            var scanIdx = payloadStart
+            var bracketDepth = 1
+            var inQuotes = false
+            var escaped = false
+            while (scanIdx < rawContent.length && bracketDepth > 0) {
+                val ch = rawContent[scanIdx]
+                if (inQuotes) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (ch == '\\') {
+                        escaped = true
+                    } else if (ch == '"') {
+                        inQuotes = false
+                    }
+                } else {
+                    when (ch) {
+                        '"' -> inQuotes = true
+                        '[' -> bracketDepth++
+                        ']' -> bracketDepth--
+                    }
+                }
+                scanIdx++
+            }
+
+            if (bracketDepth == 0) {
+                val payload = rawContent.substring(payloadStart, scanIdx - 1).trim()
+                parseSingleMarkerPayload(tag, payload)?.let { events.add(it) }
+                cursor = scanIdx
+            } else {
+                // Unbalanced bracket fallback: preserve literal text
+                cleanedBuilder.append(rawContent, openMatch.range.first, payloadStart)
+                cursor = payloadStart
+            }
         }
+
+        val cleaned = cleanedBuilder.toString()
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
 
@@ -1275,6 +1337,29 @@ object AdventureEngine {
                         generateProceduralLoot(seed)
                     }
                     AdventureInlineEvent.LootDropped(item = item, seed = seed)
+                }
+                "CAMERA_SPLINE" -> {
+                    if (payload.startsWith("{")) {
+                        val json = JSONObject(payload)
+                        val kfs = com.example.game.world3d.CameraSplineKeyframe.parseListFromJsonArray(
+                            json.optJSONArray("keyframes")
+                        )
+                        val envPrompt = json.optString("prompt", "")
+                        if (kfs.isNotEmpty()) {
+                            AdventureInlineEvent.CameraSplineTransition(kfs, envPrompt)
+                        } else null
+                    } else null
+                }
+                "WORLD_DELTA" -> {
+                    if (payload.startsWith("{")) {
+                        val json = JSONObject(payload)
+                        AdventureInlineEvent.WorldDeltaApplied(
+                            deltaType = json.optString("deltaType", "BIOME_SHIFT"),
+                            biomeSeed = json.optLong("seed", 20260520L),
+                            summary = json.optString("summary", "3D Terrain Updated"),
+                            rawJson = json.toString()
+                        )
+                    } else null
                 }
                 else -> null
             }
@@ -1472,6 +1557,16 @@ object AdventureEngine {
                         inventory.add(0, event.item)
                     }
                     lastBanner = "Loot Acquired: ${event.item.name} (${event.item.rarityLabel})"
+                }
+                is AdventureInlineEvent.CameraSplineTransition -> {
+                    lastBanner = if (event.environmentPrompt.isNotBlank()) {
+                        "3D Camera Auto-Navigation: ${event.environmentPrompt}"
+                    } else {
+                        "3D Camera Spline Active (${event.keyframes.size} waypoints)"
+                    }
+                }
+                is AdventureInlineEvent.WorldDeltaApplied -> {
+                    lastBanner = "3D World Updated: ${event.summary}"
                 }
             }
         }
@@ -1780,7 +1875,7 @@ object AdventureEngine {
             }
 
             val launchIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                com.example.voice.WakeWordRoutingEngine.applyGlobalChatRoutingFlags(this)
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,

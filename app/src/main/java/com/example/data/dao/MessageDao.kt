@@ -135,8 +135,14 @@ interface MessageDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMessage(message: ChatMessage): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrReplaceMessage(message: ChatMessage): Long
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMessages(messages: List<ChatMessage>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrReplaceMessages(messages: List<ChatMessage>): List<Long>
 
     @Update
     suspend fun updateMessage(message: ChatMessage)
@@ -161,7 +167,11 @@ interface MessageDao {
         val sanitized = message.sanitizeForPersistence()
         if (!sanitized.hasPersistableContent) return -1L
         val parent = getParentChatByIdSync(sanitized.chatId) ?: return -1L
-        val id = insertMessage(sanitized)
+        val id = try {
+            insertMessage(sanitized)
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            -1L
+        }
         if (id <= 0L) return -1L
         if (sanitized.triggeredByWakeWord) {
             incrementParentChatVoiceCommands(parent.id, sanitized.timestamp)
@@ -177,10 +187,25 @@ interface MessageDao {
         val chatId = messages.first().chatId
         val parent = getParentChatByIdSync(chatId) ?: return emptyList()
         val validMessages = messages
-            .map { it.sanitizeForPersistence() }
+            .mapIndexed { idx, msg ->
+                val clean = msg.sanitizeForPersistence()
+                clean.copy(
+                    id = 0L,
+                    timestamp = if (clean.timestamp > 0L) clean.timestamp + idx else System.currentTimeMillis() + idx
+                )
+            }
             .filter { it.chatId == chatId && it.hasPersistableContent }
         if (validMessages.isEmpty()) return emptyList()
-        val ids = insertMessages(validMessages)
+        val ids = try {
+            val ignoredIds = insertMessages(validMessages)
+            if (ignoredIds.any { it <= 0L }) {
+                insertOrReplaceMessages(validMessages)
+            } else {
+                ignoredIds
+            }
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            runCatching { insertOrReplaceMessages(validMessages) }.getOrDefault(emptyList())
+        }
         val insertedMessages = validMessages.zip(ids).filter { (_, id) -> id > 0L }.map { it.first }
         if (insertedMessages.isNotEmpty()) {
             val maxTimestamp = insertedMessages.maxOfOrNull { it.timestamp } ?: System.currentTimeMillis()
@@ -211,7 +236,12 @@ interface MessageDao {
                 lastSyncedAt = if (sanitizedRemote.lastSyncedAt > 0L) sanitizedRemote.lastSyncedAt else now,
                 isDeleted = false
             )
-            val id = insertMessage(toInsert)
+            val id = try {
+                val insertedId = insertMessage(toInsert)
+                if (insertedId > 0L) insertedId else insertOrReplaceMessage(toInsert.copy(id = 0L))
+            } catch (_: android.database.sqlite.SQLiteConstraintException) {
+                runCatching { insertOrReplaceMessage(toInsert.copy(id = 0L)) }.getOrDefault(-1L)
+            }
             if (id > 0L && sanitizedRemote.timestamp > parent.lastUpdatedAt) {
                 updateParentChatTimestamp(sanitizedRemote.chatId, sanitizedRemote.timestamp)
             }

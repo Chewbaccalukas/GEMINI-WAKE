@@ -100,7 +100,7 @@ fun AudioPermissionRationaleDialog(
         },
         title = {
             Text(
-                text = "Microphone & File Access",
+                text = "Microphone, Location & File Access",
                 style = MaterialTheme.typography.titleLarge,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
@@ -119,7 +119,7 @@ fun AudioPermissionRationaleDialog(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "Voice audio is processed on-device for wake word matching. File imports and backups use Android's zero-permission Storage Access Framework (SAF) document picker.",
+                    text = "Location is required for background stability and audio routing. Voice audio is processed on-device for wake word matching, and file imports use Android's zero-permission Storage Access Framework (SAF) document picker.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline,
                     textAlign = TextAlign.Center

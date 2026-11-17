@@ -3,9 +3,11 @@ package com.example.voice
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.util.Base64
 import android.util.Log
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,7 +45,8 @@ enum class VoiceEngineMode(val displayName: String, val description: String) {
  */
 class StreamingVoicePlayer(
     val sampleRate: Int = SAMPLE_RATE_HZ,
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default)
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default),
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
 ) {
 
     companion object {
@@ -104,6 +107,7 @@ class StreamingVoicePlayer(
                 .build()
 
             if (track.state == AudioTrack.STATE_INITIALIZED) {
+                runCatching { track.setVolume(currentVolume.coerceIn(0f, 1f)) }
                 audioTrack = track
             } else {
                 Log.w(TAG, "AudioTrack failed to initialize in MODE_STREAM")
@@ -112,6 +116,14 @@ class StreamingVoicePlayer(
             }
         } catch (e: Exception) {
             Log.w(TAG, "AudioTrack initialization error: ${e.message}")
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceException("StreamingVoicePlayer", "initAudioTrack", e)
+        }
+    }
+
+    private fun notifyPlaybackCompletedOnMain() {
+        val cb = onPlaybackCompleted ?: return
+        scope.launch(mainDispatcher) {
+            cb.invoke()
         }
     }
 
@@ -122,7 +134,11 @@ class StreamingVoicePlayer(
                 val chunk = audioQueue.receiveCatching().getOrNull() ?: break
                 if (chunk.isEmpty() || WakeWordManager.isPcmByteBufferSilent(chunk, chunk.size)) {
                     if (audioQueue.isEmpty) {
+                        val wasPlaying = _isPlaying.value
                         _isPlaying.value = false
+                        if (wasPlaying) {
+                            notifyPlaybackCompletedOnMain()
+                        }
                     }
                     continue
                 }
@@ -141,12 +157,13 @@ class StreamingVoicePlayer(
                         track.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
                     } catch (e: Exception) {
                         Log.w(TAG, "AudioTrack write error: ${e.message}")
+                        com.example.util.VoiceCrashlyticsMonitor.recordVoiceException("StreamingVoicePlayer", "audioTrack.write", e)
                     }
                 }
 
                 if (audioQueue.isEmpty) {
                     _isPlaying.value = false
-                    onPlaybackCompleted?.invoke()
+                    notifyPlaybackCompletedOnMain()
                 }
             }
         }
@@ -178,6 +195,7 @@ class StreamingVoicePlayer(
             feedPcmChunk(decoded, System.currentTimeMillis())
         } catch (e: Exception) {
             Log.e(TAG, "Failed to decode base64 audio chunk: ${e.message}")
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceException("StreamingVoicePlayer", "feedBase64Chunk", e)
         }
     }
 
@@ -227,6 +245,15 @@ class StreamingVoicePlayer(
      */
     fun playOrionTestSample(context: Context? = null) {
         stop()
+        if (context != null) {
+            runCatching {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                @Suppress("DEPRECATION")
+                if (am != null && !am.isBluetoothScoOn && am.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                    am.mode = AudioManager.MODE_NORMAL
+                }
+            }
+        }
         _lastVoiceSamplePlayedTime.value = System.currentTimeMillis()
         _isPlaying.value = true
 

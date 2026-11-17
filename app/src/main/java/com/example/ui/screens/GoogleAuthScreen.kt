@@ -53,18 +53,41 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.auth.AuthResult
+import com.example.ui.auth.AuthViewModel
 import com.example.ui.auth.GoogleAuthManager
-import kotlinx.coroutines.launch
+import com.google.android.gms.auth.api.signin.GoogleSignIn
 
+@Suppress("DEPRECATION")
 @Composable
 fun GoogleAuthScreen(
-    onSignedIn: () -> Unit = {}
+    onSignedIn: () -> Unit = {},
+    authViewModel: AuthViewModel = viewModel()
 ) {
     val context = LocalContext.current
     var isAutoSigningIn by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    val driveGoogleSignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { activityResult ->
+        val task = GoogleSignIn.getSignedInAccountFromIntent(activityResult.data)
+        authViewModel.handleGoogleSignInResult(
+            context = context,
+            completedTask = task,
+            onSuccess = {
+                errorMessage = null
+                onSignedIn()
+            },
+            onError = { e ->
+                errorMessage = e.localizedMessage ?: "Google Sign-In with Drive scope failed."
+            }
+        )
+    }
 
     // Phase 1 confirmed behavior: Try silent auto sign-in first via GetGoogleIdOption,
     // then fall back to the interactive "Sign in with Google" button.
@@ -73,6 +96,7 @@ fun GoogleAuthScreen(
         val autoResult = GoogleAuthManager.attemptAutoSignIn(context)
         isAutoSigningIn = false
         if (autoResult is AuthResult.Success) {
+            authViewModel.syncDriveFileAccessToken(context.applicationContext)
             onSignedIn()
         }
     }
@@ -192,6 +216,7 @@ fun GoogleAuthScreen(
                     }
 
                     GoogleSignInButton(
+                        authViewModel = authViewModel,
                         isAutoSigningIn = isAutoSigningIn,
                         onAuthSuccess = {
                             errorMessage = null
@@ -204,6 +229,28 @@ fun GoogleAuthScreen(
                             errorMessage = null
                         }
                     )
+
+                    if (errorMessage != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                errorMessage = null
+                                runCatching {
+                                    driveGoogleSignInLauncher.launch(
+                                        authViewModel.getGoogleSignInClient(context).signInIntent
+                                    )
+                                }.onFailure { err ->
+                                    errorMessage = err.localizedMessage ?: "Unable to launch Google Sign-In."
+                                }
+                            },
+                            modifier = Modifier.testTag("google_drive_fallback_sign_in_button")
+                        ) {
+                            Text(
+                                text = "Use Google Play Services Sign-In (Drive Scope)",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -216,10 +263,10 @@ fun GoogleSignInButton(
     onAuthError: (String) -> Unit,
     modifier: Modifier = Modifier,
     isAutoSigningIn: Boolean = false,
-    onAuthStarted: () -> Unit = {}
+    onAuthStarted: () -> Unit = {},
+    authViewModel: AuthViewModel = viewModel()
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isInteractiveLoading by remember { mutableStateOf(false) }
     val isBusy = isAutoSigningIn || isInteractiveLoading
@@ -229,19 +276,19 @@ fun GoogleSignInButton(
             if (!isBusy) {
                 onAuthStarted()
                 isInteractiveLoading = true
-                GoogleAuthManager.onGoogleSignInClicked(
+                authViewModel.signInWithCredentialManager(
                     context = context,
                     credentialManager = credentialManager,
-                    onAuthSuccess = {
+                    syncDriveToken = true,
+                    onSuccess = {
                         isInteractiveLoading = false
                         onAuthSuccess()
                     },
-                    onAuthError = { errorMsg ->
+                    onError = { errorMsg ->
                         isInteractiveLoading = false
                         onAuthError(errorMsg)
                     },
-                    scope = coroutineScope,
-                    onAuthCancelled = {
+                    onCancelled = {
                         isInteractiveLoading = false
                     }
                 )

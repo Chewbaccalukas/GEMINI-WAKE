@@ -55,6 +55,16 @@ data class LocalKeywordSpotterTelemetry(
  */
 object LocalKeywordSpotterEngine {
 
+    val PREDEFINED_WAKE_WORDS: List<String> = listOf(
+        "Hey Gemini",
+        "Okay Gemini",
+        "Gemini Assistant"
+    )
+
+    private const val TEMPLATE_BIN_COUNT = 16
+
+    private val customWakeTemplates = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
+
     private val _telemetryState = MutableStateFlow(LocalKeywordSpotterTelemetry())
     val telemetryState: StateFlow<LocalKeywordSpotterTelemetry> = _telemetryState.asStateFlow()
 
@@ -75,6 +85,79 @@ object LocalKeywordSpotterEngine {
 
     @Volatile
     private var lastEstimatedSyllables: Int = 0
+
+    /**
+     * Extracts a normalized 16-bin acoustic RMS envelope template from 16kHz 16-bit PCM bytes
+     * for custom wake-word audio template matching.
+     */
+    fun extractNormalizedEnvelopeTemplate(pcmBytes: ByteArray): FloatArray {
+        val sampleCount = pcmBytes.size / 2
+        if (sampleCount < TEMPLATE_BIN_COUNT) {
+            return FloatArray(TEMPLATE_BIN_COUNT) { 0.5f }
+        }
+        val samplesPerBin = (sampleCount / TEMPLATE_BIN_COUNT).coerceAtLeast(1)
+        val bins = FloatArray(TEMPLATE_BIN_COUNT)
+        var maxRms = 1e-4f
+        for (bin in 0 until TEMPLATE_BIN_COUNT) {
+            val startSample = bin * samplesPerBin
+            val endSample = if (bin == TEMPLATE_BIN_COUNT - 1) sampleCount else ((bin + 1) * samplesPerBin).coerceAtMost(sampleCount)
+            var sumSq = 0.0
+            var count = 0
+            for (s in startSample until endSample) {
+                val byteIdx = s * 2
+                if (byteIdx + 1 < pcmBytes.size) {
+                    val low = pcmBytes[byteIdx].toInt() and 0xFF
+                    val high = pcmBytes[byteIdx + 1].toInt()
+                    val sample = ((high shl 8) or low).toShort().toDouble()
+                    sumSq += sample * sample
+                    count++
+                }
+            }
+            val rms = if (count > 0) sqrt(sumSq / count).toFloat() else 0f
+            bins[bin] = rms
+            if (rms > maxRms) maxRms = rms
+        }
+        for (i in bins.indices) {
+            bins[i] = (bins[i] / maxRms).coerceIn(0f, 1f)
+        }
+        return bins
+    }
+
+    /**
+     * Registers or updates a custom recorded 16kHz PCM audio template for [wakePhrase]
+     * in the on-device spotter.
+     */
+    fun registerCustomWakeWordTemplate(wakePhrase: String, pcmBytes: ByteArray): FloatArray {
+        val key = wakePhrase.trim().lowercase(Locale.US)
+        val template = extractNormalizedEnvelopeTemplate(pcmBytes)
+        if (key.isNotBlank()) {
+            customWakeTemplates[key] = template
+        }
+        return template
+    }
+
+    fun hasCustomWakeWordTemplate(wakePhrase: String): Boolean {
+        val key = wakePhrase.trim().lowercase(Locale.US)
+        return customWakeTemplates.containsKey(key)
+    }
+
+    fun computeTemplateSimilarity(wakePhrase: String, candidatePcmBytes: ByteArray): Float {
+        val key = wakePhrase.trim().lowercase(Locale.US)
+        val storedTemplate = customWakeTemplates[key] ?: return 0f
+        val candidateTemplate = extractNormalizedEnvelopeTemplate(candidatePcmBytes)
+        var dot = 0.0
+        var normA = 0.0
+        var normB = 0.0
+        for (i in 0 until minOf(storedTemplate.size, candidateTemplate.size)) {
+            val a = storedTemplate[i].toDouble()
+            val b = candidateTemplate[i].toDouble()
+            dot += a * b
+            normA += a * a
+            normB += b * b
+        }
+        val denom = sqrt(normA) * sqrt(normB)
+        return if (denom > 1e-6) (dot / denom).toFloat().coerceIn(0f, 1f) else 0f
+    }
 
     /**
      * Estimates the number of spoken syllable nuclei in a wake word string.
@@ -162,10 +245,11 @@ object LocalKeywordSpotterEngine {
             }
         }
 
-        // 1. Acoustic energy score (speech band 35 dB .. 78 dB maps to 0.35 .. 1.0)
+        // 1. Acoustic energy score respecting active far-field VAD floor (RELAXED_FAR_FIELD = 10 dB)
+        val envMinVadDb = com.example.util.AppSettingsManager.wakeWordEnvironmentPresetState.value.minVadRmsDb
         val energyScore = when {
-            rmsDb < 18f -> (rmsDb / 60f).coerceIn(0f, 0.25f)
-            rmsDb in 18f..75f -> (0.30f + ((rmsDb - 18f) / 57f) * 0.70f).coerceIn(0.30f, 1.0f)
+            rmsDb < envMinVadDb -> (rmsDb / (envMinVadDb * 4f).coerceAtLeast(24f)).coerceIn(0f, 0.25f)
+            rmsDb in envMinVadDb..75f -> (0.35f + ((rmsDb - envMinVadDb) / (75f - envMinVadDb).coerceAtLeast(20f)) * 0.65f).coerceIn(0.35f, 1.0f)
             else -> 0.92f
         }
 
@@ -178,7 +262,17 @@ object LocalKeywordSpotterEngine {
         val expectedSyllables = estimateExpectedSyllables(customWakePhrase)
         val syllableDelta = abs(syllablePeaks.coerceAtLeast(1) - expectedSyllables)
         val cadenceMatch = (1.0f - (syllableDelta * 0.14f)).coerceIn(0.45f, 1.0f)
-        val spectralScore = ((zcrQuality * 0.55f) + (cadenceMatch * 0.45f)).coerceIn(0f, 1f)
+        val templateSimilarity = if (hasCustomWakeWordTemplate(customWakePhrase)) {
+            computeTemplateSimilarity(customWakePhrase, pcmBytes.copyOfRange(0, validBytes))
+        } else {
+            0f
+        }
+        val baseSpectralScore = ((zcrQuality * 0.55f) + (cadenceMatch * 0.45f)).coerceIn(0f, 1f)
+        val spectralScore = if (templateSimilarity > 0f) {
+            ((baseSpectralScore * 0.60f) + (templateSimilarity * 0.40f)).coerceIn(0f, 1f)
+        } else {
+            baseSpectralScore
+        }
 
         lastAcousticEnergyScore = energyScore
         lastSpectralCadenceScore = spectralScore
@@ -187,10 +281,14 @@ object LocalKeywordSpotterEngine {
         lastEstimatedSyllables = syllablePeaks.coerceAtLeast(if (rmsDb > 25f) 1 else 0)
 
         val current = _telemetryState.value
-        val coercedThreshold = sensitivityThreshold.coerceIn(0.50f, 0.98f)
+        val coercedThreshold = sensitivityThreshold.coerceIn(0.40f, 0.98f)
         // Acoustic-only frame updates live meter baseline while preserving recent phonetic match
-        val acousticPreviewConfidence = ((energyScore * 0.55f) + (spectralScore * 0.45f) * 0.65f)
-            .coerceIn(0f, 0.72f)
+        val acousticPreviewConfidence = if (templateSimilarity > 0f) {
+            ((energyScore * 0.35f) + (spectralScore * 0.30f) + (templateSimilarity * 0.35f)).coerceIn(0f, 0.95f)
+        } else {
+            ((energyScore * 0.55f) + (spectralScore * 0.45f) * 0.65f)
+                .coerceIn(0f, 0.72f)
+        }
         val effectiveCombined = maxOf(acousticPreviewConfidence, current.phoneticPhraseScore)
         if (effectiveCombined > rollingPeakConfidence) {
             rollingPeakConfidence = effectiveCombined
@@ -229,7 +327,7 @@ object LocalKeywordSpotterEngine {
         targetChatTitle: String = "Gemini Assistant"
     ): LocalKeywordSpotterTelemetry {
         val cleanWake = customWakePhrase.trim().ifBlank { "Hey Gemini" }
-        val coercedThreshold = sensitivityThreshold.coerceIn(0.50f, 0.98f)
+        val coercedThreshold = sensitivityThreshold.coerceIn(0.40f, 0.98f)
 
         if (recentPcmFrame != null && recentPcmFrame.isNotEmpty()) {
             evaluatePcmAudioFrame(
@@ -335,7 +433,7 @@ object LocalKeywordSpotterEngine {
         targetChatId: Long? = WakeWordVoiceService.customWakeWordTargetChatId,
         targetChatTitle: String? = null
     ) {
-        val coerced = sensitivityThreshold.coerceIn(0.50f, 0.98f)
+        val coerced = sensitivityThreshold.coerceIn(0.40f, 0.98f)
         val current = _telemetryState.value
         val updatedPhrase = customWakePhrase.trim().ifBlank { current.customWakeWord }
         _telemetryState.value = current.copy(

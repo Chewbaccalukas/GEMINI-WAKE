@@ -190,3 +190,157 @@ test("Red Team Audit: rejects shadow fields, identity spoofing, and immutable fi
     })
   );
 });
+
+function buildValidSyncedThreadPayload(authorUid = ALICE_UID, threadId = "multi_gemini_sync", now = new Date()) {
+  return {
+    threadId,
+    authorUid,
+    lastMessageId: "msg_1_42",
+    channel: "#multi-gemini-sync",
+    role: "user",
+    content: "Sync Note 20 5G workspace metrics.",
+    updatedAt: now,
+  };
+}
+
+test("Nexus SyncedThreadDoc: enforces owner isolation on /users/{uid}/threads and authenticated schema on note20_5g_user fallback", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // 1. Unauthenticated access denied on both owner path and fallback path
+  await assertFails(
+    unauthDb.collection("users").doc("note20_5g_user").collection("threads").doc("multi_gemini_sync")
+      .set(buildValidSyncedThreadPayload(ALICE_UID, "multi_gemini_sync", now))
+  );
+  await assertFails(
+    unauthDb.collection("users").doc("note20_5g_user").collection("threads").doc("multi_gemini_sync").get()
+  );
+
+  // 2. Owner thread lifecycle + cross-user isolation
+  const aliceThreadRef = aliceDb.collection("users").doc(ALICE_UID).collection("threads").doc("multi_gemini_sync");
+  await assertSucceeds(aliceThreadRef.set(buildValidSyncedThreadPayload(ALICE_UID, "multi_gemini_sync", now)));
+  await assertSucceeds(aliceThreadRef.get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("threads").doc("multi_gemini_sync").get());
+
+  // 3. Authenticated Note 20 fallback path succeeds with matching authorUid, rejects spoofed authorUid or delete
+  const fallbackAliceRef = aliceDb.collection("users").doc("note20_5g_user").collection("threads").doc("multi_gemini_sync");
+  await assertSucceeds(fallbackAliceRef.set(buildValidSyncedThreadPayload(ALICE_UID, "multi_gemini_sync", now)));
+  await assertSucceeds(fallbackAliceRef.get());
+  await assertFails(
+    fallbackAliceRef.set(buildValidSyncedThreadPayload(BOB_UID, "multi_gemini_sync", now))
+  );
+  await assertFails(fallbackAliceRef.delete());
+});
+
+test("3D Adventure World Deltas & Co-Op Party Realms: enforces solo owner isolation and memberUids access control", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext("mallory_999").firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const soloDeltaPayload = {
+    deltaId: "delta_solo_1",
+    userId: ALICE_UID,
+    chatId: 1,
+    authorUid: ALICE_UID,
+    deltaType: "TERRAIN_SCULPT",
+    x: 4.5,
+    y: 1.8,
+    z: -3.2,
+    biomeSeed: 20260520,
+    payloadJson: "{\"cellX\":2,\"cellZ\":-2,\"heightDelta\":1.5}",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // 1. Solo world_deltas: Alice succeeds, Bob & unauthenticated rejected
+  const aliceSoloRef = aliceDb
+    .collection("users").doc(ALICE_UID)
+    .collection("chats").doc("chat_1")
+    .collection("world_deltas").doc("delta_solo_1");
+  await assertSucceeds(aliceSoloRef.set(soloDeltaPayload));
+  await assertSucceeds(aliceSoloRef.get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("chats").doc("chat_1").collection("world_deltas").doc("delta_solo_1").get()
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("chats").doc("chat_1").collection("world_deltas").doc("delta_solo_1").get()
+  );
+
+  // 2. Shared Co-Op Party Realm: Alice creates realm, Bob joins with realm code, both sync deltas; Mallory blocked
+  const realmId = "realm_astral_01";
+  await assertSucceeds(
+    aliceDb.collection("adventure_realms").doc(realmId).set({
+      realmId,
+      hostUid: ALICE_UID,
+      title: "Co-Op Realm Astral 01",
+      biomeSeed: 20260520,
+      memberUids: [ALICE_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob joins by appending only his own UID
+  await assertSucceeds(
+    bobDb.collection("adventure_realms").doc(realmId).update({
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Bob publishes a co-op bridge placement delta
+  const bobRealmDeltaRef = bobDb
+    .collection("adventure_realms").doc(realmId)
+    .collection("world_deltas").doc("delta_coop_bridge_1");
+  await assertSucceeds(
+    bobRealmDeltaRef.set({
+      deltaId: "delta_coop_bridge_1",
+      realmId,
+      chatId: 1,
+      authorUid: BOB_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      deltaType: "PLACE_OBJECT",
+      x: 2.0,
+      y: 1.5,
+      z: -4.0,
+      biomeSeed: 20260520,
+      payloadJson: "{\"archetype\":\"BRIDGE\"}",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice (party member) can read & query co-op deltas
+  await assertSucceeds(
+    aliceDb.collection("adventure_realms").doc(realmId).collection("world_deltas")
+      .where("memberUids", "array-contains", ALICE_UID).get()
+  );
+
+  // Mallory (non-member) cannot read Bob's realm delta or spoof authorUid
+  await assertFails(
+    outsiderDb.collection("adventure_realms").doc(realmId).collection("world_deltas").doc("delta_coop_bridge_1").get()
+  );
+  await assertFails(
+    outsiderDb.collection("adventure_realms").doc(realmId).collection("world_deltas").doc("delta_spoof").set({
+      deltaId: "delta_spoof",
+      realmId,
+      chatId: 1,
+      authorUid: ALICE_UID,
+      memberUids: [ALICE_UID, "mallory_999"],
+      deltaType: "CLAIM_LOOT",
+      x: 0,
+      y: 0,
+      z: 0,
+      biomeSeed: 1,
+      payloadJson: "{}",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+

@@ -12,6 +12,7 @@ enum class VoiceScreenDestination(
     CHAT("chat", "Chat"),
     HISTORY("history", "History"),
     SETTINGS("settings", "Settings"),
+    SETTINGS_DIAGNOSTICS("settings/diagnostics", "Settings Diagnostics"),
     STUDIO("studio", "Wake Word Studio"),
     DIAGNOSTICS("diagnostics", "Diagnostic Log")
 }
@@ -131,8 +132,15 @@ class VoiceCommandDispatcher(
     ): Boolean {
         if (action is VoiceCommandAction.None) return false
 
+        val actionName = action::class.simpleName ?: "VoiceCommand"
+        com.example.util.VoiceCrashlyticsMonitor.setVoiceCustomKey("last_voice_command_action", actionName)
+        com.example.util.VoiceCrashlyticsMonitor.logVoiceBreadcrumb(
+            stage = "VOICE_COMMAND_DISPATCH",
+            details = "action=$actionName targetChatId=${targetChatId ?: -1L}"
+        )
+
         // Enter transient processing state without setting isIntentionallyPaused = true
-        coordinator.pauseForCommandDispatch("voice_command_dispatch:${action::class.simpleName}")
+        coordinator.pauseForCommandDispatch("voice_command_dispatch:$actionName")
 
         var handled = false
         var deferredNavigationCommit = false
@@ -185,6 +193,17 @@ class VoiceCommandDispatcher(
                 is VoiceCommandAction.None -> false
             }
             return handled
+        } catch (t: Throwable) {
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceException(
+                component = "VoiceCommandDispatcher",
+                operation = "executeAction:$actionName",
+                throwable = t,
+                metadata = mapOf(
+                    "action" to actionName,
+                    "target_chat_id" to (targetChatId ?: -1L).toString()
+                )
+            )
+            throw t
         } finally {
             if (!handled) {
                 coordinator.completeCommandProcessingAndRearm(
@@ -194,7 +213,7 @@ class VoiceCommandDispatcher(
             } else if (!deferredNavigationCommit) {
                 callbacks.onCommandCompletedAndRearm(
                     action = action,
-                    reason = "voice_command_completed:${action::class.simpleName}"
+                    reason = "voice_command_completed:$actionName"
                 )
             }
         }
@@ -349,6 +368,29 @@ class VoiceCommandDispatcher(
                 )
             ) {
                 return VoiceScreenDestination.STUDIO
+            }
+
+            if (normalized in setOf(
+                    "open settings diagnostics",
+                    "go to settings diagnostics",
+                    "show settings diagnostics",
+                    "view settings diagnostics",
+                    "settings diagnostics",
+                    "log settings",
+                    "open log settings",
+                    "export logs",
+                    "open export logs",
+                    "log exports",
+                    "open log exports",
+                    "storage logs",
+                    "open storage logs",
+                    "show storage logs",
+                    "view storage log",
+                    "open storage log",
+                    "studio storage log"
+                )
+            ) {
+                return VoiceScreenDestination.SETTINGS_DIAGNOSTICS
             }
 
             if (normalized in setOf(

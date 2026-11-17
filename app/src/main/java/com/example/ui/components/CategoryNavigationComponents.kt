@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,8 +36,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -60,6 +64,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,16 +88,17 @@ import kotlin.math.sin
 /**
  * Standard quick-toggle categories displayed in the right-edge labeled filter chip bar.
  */
-val SIDE_BAR_CATEGORIES = listOf("All", "Work", "Personal", "Projects")
+val SIDE_BAR_CATEGORIES = listOf("All", "General", "Work", "Personal", "Projects")
 
 /**
  * Sticky horizontal bar preset categories displayed below the TopAppBar on HomeScreen.
  */
-val STICKY_PRESET_CATEGORIES = listOf("All", "Assistant", "Code", "Custom Personas")
+val STICKY_PRESET_CATEGORIES = listOf("All", "General", "Work", "Personal", "Projects", "Assistant", "Code", "Custom Personas")
 
 @Composable
 fun categoryAccentColor(category: String?): Color {
     return when (category?.trim()?.lowercase()) {
+        "general" -> Color(0xFF6366F1)
         "assistant" -> Color(0xFF38BDF8)
         "code" -> Color(0xFF10B981)
         "custom personas" -> Color(0xFFA855F7)
@@ -107,7 +113,8 @@ fun categoryAccentColor(category: String?): Color {
 /**
  * Determines whether a [ChatSession] matches the active category filter chip in the sticky horizontal bar
  * or side category filter bar. Supports both preset smart categories ("Assistant", "Code", "Custom Personas")
- * and explicit user-assigned categories ("Work", "Personal", "Projects", etc.).
+ * and explicit user-assigned categories ("General", "Work", "Personal", "Projects", etc.) persisted on
+ * the Room [ChatSession.category] column or in [AppSettingsManager.chatCategoryMap].
  */
 fun matchesCategoryFilter(
     chat: ChatSession,
@@ -119,20 +126,28 @@ fun matchesCategoryFilter(
     if (cleanFilter.isEmpty() || cleanFilter.equals("All", ignoreCase = true)) {
         return true
     }
-    if (assignedCategory?.equals(cleanFilter, ignoreCase = true) == true) {
+    val effectiveCategory = assignedCategory?.trim()?.takeIf { it.isNotBlank() }
+        ?: chat.category.trim().ifBlank { "General" }
+    if (effectiveCategory.equals(cleanFilter, ignoreCase = true) ||
+        chat.category.trim().equals(cleanFilter, ignoreCase = true)
+    ) {
         return true
     }
     if (tags.any { it.equals(cleanFilter, ignoreCase = true) }) {
         return true
     }
     return when (cleanFilter.lowercase()) {
+        "general" -> {
+            effectiveCategory.equals("General", ignoreCase = true) ||
+                (assignedCategory.isNullOrBlank() && chat.category.isBlank())
+        }
         "assistant" -> {
             chat.isDefaultWakeChat ||
                 chat.iconName.equals("SmartToy", ignoreCase = true) ||
                 chat.iconName.equals("AutoAwesome", ignoreCase = true) ||
                 chat.title.contains("assistant", ignoreCase = true) ||
                 chat.title.contains("gemini", ignoreCase = true) ||
-                assignedCategory.isNullOrBlank()
+                effectiveCategory.equals("General", ignoreCase = true)
         }
         "code" -> {
             chat.iconName.equals("Code", ignoreCase = true) ||
@@ -140,8 +155,8 @@ fun matchesCategoryFilter(
                 chat.title.contains("code", ignoreCase = true) ||
                 chat.title.contains("dev", ignoreCase = true) ||
                 chat.title.contains("debug", ignoreCase = true) ||
-                assignedCategory?.equals("Projects", ignoreCase = true) == true ||
-                assignedCategory?.equals("Work", ignoreCase = true) == true ||
+                effectiveCategory.equals("Projects", ignoreCase = true) ||
+                effectiveCategory.equals("Work", ignoreCase = true) ||
                 tags.any { it.contains("code", ignoreCase = true) || it.contains("dev", ignoreCase = true) }
         }
         "custom personas" -> {
@@ -150,7 +165,7 @@ fun matchesCategoryFilter(
                     !chat.systemInstruction.startsWith("You are Gemini, a helpful", ignoreCase = true)) ||
                 chat.iconName.equals("Person", ignoreCase = true) ||
                 chat.iconName.equals("Psychology", ignoreCase = true) ||
-                assignedCategory?.equals("Personal", ignoreCase = true) == true ||
+                effectiveCategory.equals("Personal", ignoreCase = true) ||
                 tags.any { it.contains("persona", ignoreCase = true) || it.contains("role", ignoreCase = true) }
         }
         else -> false
@@ -159,7 +174,8 @@ fun matchesCategoryFilter(
 
 /**
  * Sticky horizontal Category Filter Bar positioned directly below the TopAppBar on HomeScreen.
- * Includes preset filters ("All", "Assistant", "Code", "Custom Personas") alongside existing custom categories.
+ * Includes preset filters ("All", "General", "Work", "Personal", "Projects", "Assistant", "Code", "Custom Personas")
+ * alongside existing custom categories.
  */
 @Composable
 fun StickyHorizontalCategoryFilterBar(
@@ -171,11 +187,12 @@ fun StickyHorizontalCategoryFilterBar(
     availableCategories: List<String> = AppSettingsManager.DEFAULT_CHAT_CATEGORIES,
     modifier: Modifier = Modifier
 ) {
-    val combinedCategories = remember(availableCategories, chatCategoryMap) {
+    val combinedCategories = remember(availableCategories, chatCategoryMap, chats) {
         (STICKY_PRESET_CATEGORIES +
             AppSettingsManager.PRIMARY_SIDE_FILTER_CATEGORIES +
             availableCategories +
-            chatCategoryMap.values)
+            chatCategoryMap.values +
+            chats.map { it.category })
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }
@@ -388,14 +405,44 @@ fun TopBarHandsFreeRadarPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Compact live green status dot whose scale and halo react directly to audioRmsDb
+            // Compact live green status dot with fluid concentric ripple rings reacting to audioRmsDb
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(9.dp)
+                    .size(13.dp)
                     .testTag("${testTagPrefix}_topbar_hands_free_dot")
             ) {
                 if (isActive && !isSleepMode) {
+                    val rippleProgress1 = (wavePhase / (2f * Math.PI).toFloat()).coerceIn(0f, 1f)
+                    val rippleProgress2 = (rippleProgress1 + 0.5f) % 1f
+                    val (ring1Scale, ring1Alpha) = calculateRadarRippleRingScaleAndAlpha(
+                        waveProgress = rippleProgress1,
+                        rmsBoost = smoothedEnergy
+                    )
+                    val (ring2Scale, ring2Alpha) = calculateRadarRippleRingScaleAndAlpha(
+                        waveProgress = rippleProgress2,
+                        rmsBoost = smoothedEnergy
+                    )
+                    androidx.compose.foundation.Canvas(
+                        modifier = Modifier
+                            .size(13.dp)
+                            .testTag("${testTagPrefix}_topbar_hands_free_ripple")
+                    ) {
+                        val baseR = size.minDimension * 0.24f
+                        val strokePx = (1.1f + 0.5f * smoothedEnergy).dp.toPx()
+                        drawCircle(
+                            color = liveGreen.copy(alpha = ring1Alpha),
+                            radius = baseR * ring1Scale,
+                            center = center,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokePx)
+                        )
+                        drawCircle(
+                            color = liveGreen.copy(alpha = ring2Alpha * 0.85f),
+                            radius = baseR * ring2Scale,
+                            center = center,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokePx * 0.85f)
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .size(9.dp)
@@ -606,11 +653,14 @@ fun CollapsibleSideCategoryFilterBar(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                     ),
                     modifier = Modifier
-                        .widthIn(min = 112.dp, max = if (isInChatInterface) 216.dp else 134.dp)
+                        .navigationBarsPadding()
+                        .widthIn(min = 112.dp, max = if (isInChatInterface) 216.dp else 148.dp)
                         .testTag("${testTagPrefix}_side_category_filter_bar")
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -639,7 +689,8 @@ fun CollapsibleSideCategoryFilterBar(
                             IconButton(
                                 onClick = onToggleCollapsed,
                                 modifier = Modifier
-                                    .size(24.dp)
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("${testTagPrefix}_side_category_collapse_button")
                             ) {
                                 Icon(

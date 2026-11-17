@@ -1,6 +1,8 @@
 package com.example.voice
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -54,6 +56,12 @@ class TextToSpeechManager(
         const val ACOUSTIC_SETTLING_DELAY_MS = 500L
 
         /**
+         * Fallback timeout (1500ms) when `speak()` is invoked before Android 16's `TextToSpeech.onInit`
+         * finishes binding, ensuring `_isSpeaking` and `PROCESSING` never hang indefinitely.
+         */
+        const val UNINITIALIZED_FALLBACK_TIMEOUT_MS = 1500L
+
+        /**
          * Maximum character length per single `TextToSpeech.speak()` utterance chunk.
          */
         private const val MAX_UTTERANCE_CHARS = 3500
@@ -78,6 +86,7 @@ class TextToSpeechManager(
     private val appContext = context.applicationContext
     private var tts: TextToSpeech? = null
     private var settlingJob: Job? = null
+    private var pendingInitFallbackJob: Job? = null
     private var pendingTextBeforeInit: String? = null
     private var currentVolume: Float = 1.0f
     private val activeUtterances: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -106,11 +115,14 @@ class TextToSpeechManager(
             tts = TextToSpeech(appContext, this)
         } catch (e: Exception) {
             Log.w(TAG, "TextToSpeech initialization failed in environment: ${e.message}")
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceException("TextToSpeechManager", "initializeEngine", e)
             _isInitialized.value = false
         }
     }
 
     override fun onInit(status: Int) {
+        pendingInitFallbackJob?.cancel()
+        pendingInitFallbackJob = null
         if (status == TextToSpeech.SUCCESS) {
             val engine = tts ?: return
             val localeResult = engine.setLanguage(Locale.US)
@@ -132,6 +144,14 @@ class TextToSpeechManager(
                 }
             } catch (_: Exception) {
             }
+            try {
+                val mediaSpeechAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                engine.setAudioAttributes(mediaSpeechAttrs)
+            } catch (_: Exception) {
+            }
             engine.setSpeechRate(1.02f)
             engine.setPitch(1.0f)
             engine.setOnUtteranceProgressListener(utteranceProgressListener)
@@ -145,6 +165,11 @@ class TextToSpeechManager(
         } else {
             Log.w(TAG, "TextToSpeech onInit returned status=$status")
             _isInitialized.value = false
+            val hadQueuedOrActiveSpeech = !pendingTextBeforeInit.isNullOrBlank() || _isSpeaking.value
+            pendingTextBeforeInit = null
+            if (hadQueuedOrActiveSpeech) {
+                scheduleAcousticSettlingBeforeListening(ACOUSTIC_SETTLING_DELAY_MS)
+            }
         }
     }
 
@@ -183,6 +208,12 @@ class TextToSpeechManager(
         }
 
         override fun onError(utteranceId: String?, errorCode: Int) {
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceAnomaly(
+                component = "TextToSpeechManager",
+                operation = "utteranceProgressListener.onError",
+                reason = "TTS synthesis errorCode=$errorCode",
+                metadata = mapOf("error_code" to errorCode.toString())
+            )
             if (!utteranceId.isNullOrBlank()) {
                 activeUtterances.remove(utteranceId)
             }
@@ -236,6 +267,8 @@ class TextToSpeechManager(
         _lastSpokenText.value = cleanText
         settlingJob?.cancel()
         settlingJob = null
+        pendingInitFallbackJob?.cancel()
+        pendingInitFallbackJob = null
 
         // 1. Yield Before Speech: Synchronously stop and release WakeWordVoiceService's AudioRecord
         //    BEFORE invoking tts.speak() so the microphone is cleanly released prior to opening the TTS stream.
@@ -246,9 +279,18 @@ class TextToSpeechManager(
         val engine = tts
         if (engine == null || !_isInitialized.value) {
             pendingTextBeforeInit = cleanText
-            // If TTS is unavailable in headless/test container, still fire the 500ms settling hook
+            // If TTS is unavailable in headless/test container or slow to bind on Android 16, ensure settling always fires
             if (engine == null) {
                 scheduleAcousticSettlingBeforeListening(ACOUSTIC_SETTLING_DELAY_MS)
+            } else {
+                pendingInitFallbackJob = scope.launch(mainDispatcher) {
+                    delay(UNINITIALIZED_FALLBACK_TIMEOUT_MS)
+                    if (!_isInitialized.value && (_isSpeaking.value || !pendingTextBeforeInit.isNullOrBlank())) {
+                        pendingTextBeforeInit = null
+                        activeUtterances.clear()
+                        scheduleAcousticSettlingBeforeListening(ACOUSTIC_SETTLING_DELAY_MS)
+                    }
+                }
             }
             return
         }
@@ -259,6 +301,7 @@ class TextToSpeechManager(
                 scheduleAcousticSettlingBeforeListening(ACOUSTIC_SETTLING_DELAY_MS)
                 return
             }
+            ensureMediaSpeakerRoute(engine)
             engine.setOnUtteranceProgressListener(utteranceProgressListener)
             activeUtterances.clear()
 
@@ -270,6 +313,7 @@ class TextToSpeechManager(
                 }
                 val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
                 val params = Bundle().apply {
+                    putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
                     putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentVolume.coerceIn(0f, 1f))
                 }
                 val result = engine.speak(chunk, queueMode, params, utteranceId)
@@ -280,8 +324,12 @@ class TextToSpeechManager(
                     }
                 }
             }
+            if (activeUtterances.isEmpty() && settlingJob?.isActive != true) {
+                scheduleAcousticSettlingBeforeListening(ACOUSTIC_SETTLING_DELAY_MS)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Error during TextToSpeech.speak: ${e.message}")
+            com.example.util.VoiceCrashlyticsMonitor.recordVoiceException("TextToSpeechManager", "speak", e)
             activeUtterances.clear()
             scheduleAcousticSettlingBeforeListening(ACOUSTIC_SETTLING_DELAY_MS)
         }
@@ -293,8 +341,11 @@ class TextToSpeechManager(
      * recognition can immediately capture the user's speech.
      */
     fun bargeInAndStop() {
+        val hadPendingSettling = settlingJob?.isActive == true
         settlingJob?.cancel()
         settlingJob = null
+        pendingInitFallbackJob?.cancel()
+        pendingInitFallbackJob = null
         pendingTextBeforeInit = null
         activeFinalUtteranceId = null
         activeUtterances.clear()
@@ -305,7 +356,7 @@ class TextToSpeechManager(
         } catch (e: Exception) {
             Log.w(TAG, "Error stopping TTS during barge-in: ${e.message}")
         }
-        if (wasSpeaking) {
+        if (wasSpeaking || hadPendingSettling) {
             scope.launch(mainDispatcher) {
                 onBargeInStopped()
             }
@@ -315,9 +366,12 @@ class TextToSpeechManager(
     /**
      * Stops active TTS synthesis immediately.
      */
-    fun stop() {
+    fun stop(notifyStopped: Boolean = false) {
+        val wasActive = _isSpeaking.value || settlingJob?.isActive == true || pendingInitFallbackJob?.isActive == true
         settlingJob?.cancel()
         settlingJob = null
+        pendingInitFallbackJob?.cancel()
+        pendingInitFallbackJob = null
         pendingTextBeforeInit = null
         activeFinalUtteranceId = null
         activeUtterances.clear()
@@ -326,10 +380,40 @@ class TextToSpeechManager(
             tts?.stop()
         } catch (_: Exception) {
         }
+        if (notifyStopped && wasActive) {
+            scope.launch(mainDispatcher) {
+                onBargeInStopped()
+            }
+        }
     }
 
     fun setVolume(volume: Float) {
         currentVolume = volume.coerceIn(0f, 1f)
+    }
+
+    /**
+     * Ensures Samsung One UI / SoundAlive routes assistant speech through the full-volume
+     * stereo media stream (STREAM_MUSIC / USAGE_MEDIA) rather than getting trapped on the
+     * quiet top earpiece (MODE_IN_COMMUNICATION) when Bluetooth SCO is not connected.
+     */
+    private fun ensureMediaSpeakerRoute(engine: TextToSpeech) {
+        try {
+            val mediaSpeechAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            engine.setAudioAttributes(mediaSpeechAttrs)
+        } catch (_: Exception) {
+        }
+        try {
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            @Suppress("DEPRECATION")
+            val isScoActive = am.isBluetoothScoOn
+            if (!isScoActive && am.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = AudioManager.MODE_NORMAL
+            }
+        } catch (_: Exception) {
+        }
     }
 
     fun shutdown() {

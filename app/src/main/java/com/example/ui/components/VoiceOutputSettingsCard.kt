@@ -36,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -43,6 +44,7 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,10 +66,14 @@ fun VoiceOutputSettingsCard(
     isOrionVoicePlaying: Boolean,
     selectedVoice: String = "Fenrir",
     masterVolume: Float = 1.0f,
+    assistantVoiceEnabled: Boolean = true,
+    assistantVoiceVolume: Float = 1.0f,
     onSelectVoiceEngineMode: (VoiceEngineMode) -> Unit,
     onSelectVoice: (String) -> Unit = {},
     onPlayOrionTestSample: () -> Unit,
     onSetMasterVolume: (Float) -> Unit = {},
+    onSetAssistantVoiceVolume: (Float) -> Unit = {},
+    onToggleAssistantVoice: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -123,7 +129,19 @@ fun VoiceOutputSettingsCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+
+                Switch(
+                    checked = assistantVoiceEnabled,
+                    onCheckedChange = onToggleAssistantVoice,
+                    modifier = Modifier.testTag("assistant_voice_toggle")
+                )
             }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 4.dp),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.12f)
+            )
 
             // Engine Options
             Column(
@@ -278,7 +296,7 @@ fun VoiceOutputSettingsCard(
                 }
             }
 
-            // Master Volume Slider
+            // Assistant Voice Volume Slider
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -290,7 +308,45 @@ fun VoiceOutputSettingsCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Master Voice Volume",
+                        text = "Assistant Voice Volume",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (assistantVoiceEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    )
+                    Text(
+                        text = "${(assistantVoiceVolume * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (assistantVoiceEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+                    )
+                }
+                Slider(
+                    value = assistantVoiceVolume,
+                    onValueChange = onSetAssistantVoiceVolume,
+                    enabled = assistantVoiceEnabled,
+                    valueRange = 0f..1f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("assistant_voice_volume_slider"),
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                    )
+                )
+            }
+
+            // Master App Volume Slider
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "App Sound Effects Volume",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )

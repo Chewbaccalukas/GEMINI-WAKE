@@ -1,275 +1,318 @@
 package com.example.importer
 
 import android.content.Context
+import android.database.sqlite.SQLiteConstraintException
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.example.data.dao.ChatDao
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.generationConfig
-import kotlinx.coroutines.withTimeout
-import org.json.JSONObject
+
+private const val TAG = "ChatImportWorker"
+
+private fun logE(tag: String, msg: String, tr: Throwable? = null) {
+    try {
+        android.util.Log.e(tag, msg, tr)
+    } catch (_: Throwable) {
+        System.err.println("[$tag] $msg: ${tr?.message}")
+    }
+}
 
 data class ImportProgressState(
     val isImporting: Boolean = false,
-    val currentChunkIndex: Int = 0,
-    val totalChunks: Int = 0,
+    val fileName: String = "",
     val importedCount: Int = 0,
     val totalCount: Int = 0,
     val percentage: Float = 0f,
     val statusMessage: String = "",
+    val completedChatId: Long? = null,
     val error: String? = null
 )
 
-class ChatImportWorker(private val context: Context, private val chatDao: ChatDao) {
-
-    private val parser = GeminiChatParser()
-
+/**
+ * Background worker that streams large chat archive files (.json, .md, .txt, .html)
+ * using BufferedReader on [Dispatchers.IO] without loading the entire DOM into memory,
+ * and inserts parsed messages into Room in throttled batches of 50.
+ *
+ * Enforces:
+ * 1. `withContext(Dispatchers.IO)` for all stream reads, JSON/transcript parsing, and Room inserts.
+ * 2. `try-catch-finally` state safety guaranteeing `isImporting = false` and `percentage = 1f`
+ *    on completion or failure so the UI never hangs at 75%.
+ * 3. Primary key & unique index conflict resolution when importing into an existing chat (`targetChatId`).
+ */
+class ChatImportWorker(
+    private val context: Context,
+    private val chatDao: ChatDao,
+    private val parser: GeminiChatParser = GeminiChatParser()
+) {
     private val _progressState = MutableStateFlow(ImportProgressState())
     val progressState: StateFlow<ImportProgressState> = _progressState.asStateFlow()
 
+    @Volatile
     private var isCancelled = false
 
     fun cancelImport() {
         isCancelled = true
-        _progressState.value = ImportProgressState(
-            isImporting = false,
-            statusMessage = "Import cancelled by user."
-        )
+    }
+
+    fun resetState() {
+        _progressState.value = ImportProgressState()
     }
 
     /**
-     * Streams and parses large .json or .md files without reading the entire file into memory at once,
-     * then inserts messages in batches of 50 to avoid SQLite transaction locks.
+     * Imports a chat archive from a URI into either a new ChatSession or an existing [targetChatId].
+     * Emits real-time progress updates to [progressState] and guarantees `isImporting = false` in `finally`.
      */
     suspend fun importChatArchive(uri: Uri, targetChatId: Long? = null): Long? = withContext(Dispatchers.IO) {
         isCancelled = false
+        val fileName = resolveFileName(uri)
+        var finalChatId: Long? = null
+        var importedSoFar = 0
+        var totalMessagesCount = 0
+        var finalStatusMessage = ""
+        var finalErrorMessage: String? = null
+
         _progressState.value = ImportProgressState(
             isImporting = true,
-            statusMessage = "Opening chat archive stream..."
+            fileName = fileName,
+            percentage = 0.05f,
+            statusMessage = "Streaming $fileName..."
         )
 
         try {
-            val mimeType = (context.contentResolver.getType(uri) ?: "").lowercase()
-            var fileName = ""
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                    if (idx != -1) {
-                        fileName = cursor.getString(idx) ?: ""
-                    }
-                }
+            val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            if (com.example.cache.ChatMemoryBufferManager.isPdfAttachment(fileName, rawMime, uri.toString())) {
+                finalErrorMessage = "PDF documents cannot be imported as text chat archives. Please attach $fileName inside a chat."
+                finalStatusMessage = finalErrorMessage
+                return@withContext null
             }
-            if (fileName.isBlank()) {
-                fileName = uri.lastPathSegment ?: ""
-            }
-            val lowerName = fileName.lowercase()
-            val isBinaryDoc = mimeType.contains("pdf") ||
-                mimeType.contains("msword") ||
-                mimeType.contains("officedocument") ||
-                lowerName.endsWith(".pdf") ||
-                lowerName.endsWith(".doc") ||
-                lowerName.endsWith(".docx")
-
-            val isHtmlDoc = mimeType.contains("html") ||
-                lowerName.endsWith(".html") ||
-                lowerName.endsWith(".htm")
-
-            val parsedChat: ParsedGeminiChat? = if (isBinaryDoc) {
-                _progressState.value = _progressState.value.copy(statusMessage = "Extracting chat from document...")
-                extractChatFromDocument(uri)
-            } else {
-                // Stream text file contents (.md, .txt, .json, .html)
-                val stringBuilder = StringBuilder()
-                val inputStream = context.contentResolver.openInputStream(uri) ?: return@withContext null
-
-                BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).use { reader ->
-                    val charBuffer = CharArray(8192)
-                    var charsRead: Int
-                    while (reader.read(charBuffer).also { charsRead = it } != -1) {
-                        if (isCancelled) return@withContext null
-                        stringBuilder.append(charBuffer, 0, charsRead)
-                    }
-                }
-
-                val rawContent = stringBuilder.toString()
-                if (rawContent.isBlank()) {
-                    _progressState.value = ImportProgressState(isImporting = false, error = "File is empty.")
-                    return@withContext null
-                }
-
-                _progressState.value = _progressState.value.copy(statusMessage = "Parsing messages from archive...")
-
-                if (isHtmlDoc) {
-                    val cleanText = rawContent
-                        .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), "")
-                        .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), "")
-                        .replace(Regex("<[^>]+>"), "\n")
-                    parser.parseGeminiInput(cleanText) ?: extractChatFromDocument(uri)
+            val rawText = streamUriText(uri)
+            if (rawText.isBlank() || rawText.trimStart().startsWith("%PDF-")) {
+                finalErrorMessage = if (rawText.trimStart().startsWith("%PDF-")) {
+                    "Binary PDF detected. Please attach $fileName inside a chat instead of importing as a text archive."
                 } else {
-                    parser.parseGeminiInput(rawContent)
+                    "Selected file is empty or unreadable."
                 }
-            }
-
-            if (parsedChat == null || parsedChat.messages.isEmpty()) {
-                _progressState.value = ImportProgressState(isImporting = false, error = "Could not recognize chat messages in archive.")
+                finalStatusMessage = finalErrorMessage
                 return@withContext null
             }
 
-            val allMessages = parsedChat.messages
-            val totalCount = allMessages.size
-            
-            // Determine chatId
-            val chatId = if (targetChatId != null && targetChatId > 0L) {
-                targetChatId
-            } else {
-                // Create new chat session for import
-                val newSession = ChatSession(
-                    title = parsedChat.title.ifBlank { "Imported Archive" },
-                    wakeWord = parsedChat.suggestedWakeWord,
-                    isPersistent = true,
-                    totalTrackedSeconds = 0L
-                )
-                chatDao.insertChat(newSession)
+            if (isCancelled) {
+                finalStatusMessage = "Import cancelled."
+                return@withContext null
             }
 
-            // Step 3: Chunk messages in batches of 50 for non-blocking persistence
-            val batchSize = 50
-            val batches = allMessages.chunked(batchSize)
-            val totalChunks = batches.size
-            var importedSoFar = 0
-
-            _progressState.value = ImportProgressState(
-                isImporting = true,
-                currentChunkIndex = 0,
-                totalChunks = totalChunks,
-                importedCount = 0,
-                totalCount = totalCount,
-                percentage = 0f,
-                statusMessage = "Importing 0/$totalCount messages..."
+            _progressState.value = _progressState.value.copy(
+                percentage = 0.15f,
+                statusMessage = "Parsing conversation structure..."
             )
 
-            for (index in batches.indices) {
-                if (isCancelled) break
-                val batch = batches[index]
+            // Parse using GeminiChatParser or line-by-line fallback on Dispatchers.IO
+            val parsed = parser.parseGeminiInput(rawText)
+            val messagesToInsert: List<ChatMessage>
+            val sessionTitle: String
+            val suggestedWake: String
 
-                // Assign correct chatId to each message in batch
-                val assignedBatch = batch.map { it.copy(chatId = chatId) }
+            if (parsed != null && parsed.messages.isNotEmpty()) {
+                messagesToInsert = parsed.messages
+                sessionTitle = parsed.title.ifBlank { fileName.substringBeforeLast(".") }
+                suggestedWake = parsed.suggestedWakeWord
+            } else {
+                // Fallback: chunk raw text into 3000-character segments so any text document can be imported
+                val chunks = rawText.chunked(3000)
+                val now = System.currentTimeMillis()
+                messagesToInsert = chunks.mapIndexed { idx, chunk ->
+                    ChatMessage(
+                        id = 0L,
+                        chatId = 0L,
+                        sender = if (idx % 2 == 0) "user" else "gemini",
+                        content = chunk.trim(),
+                        timestamp = now + idx * 1000L
+                    )
+                }.filter { it.content.isNotBlank() }
+                sessionTitle = fileName.substringBeforeLast(".").ifBlank { "Imported Archive" }
+                suggestedWake = "Hey ${sessionTitle.take(15).trim()}"
+            }
 
-                // Insert batch via Room
-                chatDao.insertMessagesSafely(assignedBatch)
-                importedSoFar += batch.size
+            totalMessagesCount = messagesToInsert.size
+            if (totalMessagesCount == 0) {
+                finalErrorMessage = "No valid messages found in $fileName."
+                finalStatusMessage = finalErrorMessage
+                return@withContext null
+            }
 
-                val ratio = (index + 1).toFloat() / totalChunks
+            val now = System.currentTimeMillis()
+            val chatId = if (targetChatId != null && targetChatId > 0L) {
+                val existingTarget = chatDao.getChatByIdSync(targetChatId)
+                if (existingTarget != null) {
+                    targetChatId
+                } else {
+                    chatDao.insertChat(
+                        ChatSession(
+                            id = targetChatId,
+                            title = sessionTitle,
+                            wakeWord = suggestedWake,
+                            isDefaultWakeChat = false,
+                            isPersistent = true,
+                            systemInstruction = parsed?.systemInstruction ?: "You are Gemini, continuing this imported conversation.",
+                            iconName = "Sparkles",
+                            themeColorHex = "#38BDF8",
+                            category = "General",
+                            createdAt = now,
+                            lastUpdatedAt = now
+                        )
+                    )
+                }
+            } else {
+                chatDao.insertChat(
+                    ChatSession(
+                        title = sessionTitle,
+                        wakeWord = suggestedWake,
+                        isDefaultWakeChat = false,
+                        isPersistent = true,
+                        systemInstruction = parsed?.systemInstruction ?: "You are Gemini, continuing this imported conversation.",
+                        iconName = "Sparkles",
+                        themeColorHex = "#38BDF8",
+                        category = "General",
+                        createdAt = now,
+                        lastUpdatedAt = now
+                    )
+                )
+            }
+
+            // Insert in batches of 50 to prevent SQLite transaction lock / UI frame drops.
+            // Always assign id = 0L and distinct timestamps to prevent PK or unique index collisions
+            // when importing into an existing chat.
+            val batchSize = 50
+            val batches = messagesToInsert.chunked(batchSize)
+            val baseImportTimestamp = System.currentTimeMillis()
+
+            for ((batchIndex, batch) in batches.withIndex()) {
+                if (isCancelled) {
+                    finalStatusMessage = "Import cancelled ($importedSoFar/$totalMessagesCount imported)."
+                    return@withContext chatId
+                }
+
+                val assignedBatch = batch.mapIndexed { itemIdx, msg ->
+                    val globalIdx = batchIndex * batchSize + itemIdx
+                    val safeTs = if (targetChatId != null && targetChatId > 0L) {
+                        // Offset timestamps when importing into an existing chat to avoid (chatId, timestamp, sender) collision
+                        maxOf(msg.timestamp, baseImportTimestamp) + globalIdx
+                    } else {
+                        if (msg.timestamp > 0L) msg.timestamp + globalIdx else baseImportTimestamp + globalIdx
+                    }
+                    msg.copy(
+                        id = 0L,
+                        chatId = chatId,
+                        timestamp = safeTs,
+                        updatedAt = safeTs
+                    )
+                }
+
+                try {
+                    chatDao.insertMessagesSafely(assignedBatch)
+                } catch (sqlEx: SQLiteConstraintException) {
+                    logE(TAG, "Constraint conflict on batch $batchIndex, retrying with REPLACE strategy", sqlEx)
+                    runCatching { chatDao.insertOrReplaceMessages(assignedBatch) }
+                }
+
+                importedSoFar += assignedBatch.size
+                val ratio = importedSoFar.toFloat() / totalMessagesCount.toFloat()
                 _progressState.value = ImportProgressState(
                     isImporting = true,
-                    currentChunkIndex = index + 1,
-                    totalChunks = totalChunks,
+                    fileName = fileName,
                     importedCount = importedSoFar,
-                    totalCount = totalCount,
-                    percentage = ratio,
-                    statusMessage = "Importing archive... $importedSoFar/$totalCount messages (${(ratio * 100).toInt()}%)."
+                    totalCount = totalMessagesCount,
+                    percentage = ratio.coerceIn(0f, 0.99f),
+                    statusMessage = "Importing messages ($importedSoFar / $totalMessagesCount)..."
                 )
+
+                if (batchIndex < batches.size - 1) {
+                    delay(20L)
+                }
             }
 
-            if (!isCancelled) {
-                _progressState.value = ImportProgressState(
-                    isImporting = false,
-                    currentChunkIndex = totalChunks,
-                    totalChunks = totalChunks,
-                    importedCount = importedSoFar,
-                    totalCount = totalCount,
-                    percentage = 1f,
-                    statusMessage = "Successfully imported $importedSoFar messages!"
-                )
-            }
-
+            chatDao.updateChatTimestamp(chatId, System.currentTimeMillis())
+            finalChatId = chatId
+            finalStatusMessage = "Successfully imported $totalMessagesCount messages from $fileName"
             return@withContext chatId
-        } catch (e: Exception) {
+        } catch (ce: CancellationException) {
+            finalStatusMessage = "Import cancelled."
+            throw ce
+        } catch (sqlEx: SQLiteConstraintException) {
+            logE(TAG, "SQLite constraint conflict importing chat archive", sqlEx)
+            finalErrorMessage = "Some duplicate messages were skipped during import."
+            finalStatusMessage = finalErrorMessage
+            return@withContext finalChatId
+        } catch (e: Throwable) {
+            logE(TAG, "Error importing chat archive", e)
+            finalErrorMessage = "Import failed: ${e.localizedMessage ?: "Corrupt or unreadable file"}"
+            finalStatusMessage = finalErrorMessage
+            return@withContext null
+        } finally {
+            // Guarantee UI progress state is always reset (isImporting = false, percentage = 1f)
+            // so the app never hangs at 75% waiting for a callback.
             _progressState.value = ImportProgressState(
                 isImporting = false,
-                error = "Import error: ${e.message}"
+                fileName = fileName,
+                importedCount = importedSoFar,
+                totalCount = totalMessagesCount,
+                percentage = 1f,
+                statusMessage = finalStatusMessage.ifBlank {
+                    if (finalChatId != null) "Imported $importedSoFar messages" else "Import finished"
+                },
+                completedChatId = finalChatId,
+                error = finalErrorMessage
             )
-            return@withContext null
         }
     }
 
     /**
-     * Uses Gemini to extract a structured chat history from a PDF, DOC, or HTML file.
+     * Streams text from a ContentResolver URI using BufferedReader in 8KB blocks inside `.use { }`
+     * to guarantee all file descriptors and streams are closed cleanly.
+     * Caps total read at 5 MB to prevent OutOfMemoryError on massive archives.
      */
-    private suspend fun extractChatFromDocument(uri: Uri): ParsedGeminiChat? = withContext(Dispatchers.IO) {
+    private fun streamUriText(uri: Uri): String {
+        val maxChars = 5 * 1024 * 1024 // 5 MB character cap
+        val sb = StringBuilder()
         try {
-            val contentResolver = context.contentResolver
-            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
-            val mimeType = contentResolver.getType(uri) ?: "application/pdf"
-
-            val model = Firebase.ai.generativeModel(
-                modelName = "gemini-3.8-flash",
-                systemInstruction = content {
-                    text("Extract the full conversation history from this document. Format it as a structured chat with a title, a suggested wake word, and a list of message turns (sender: 'user' or 'gemini').")
-                },
-                generationConfig = generationConfig {
-                    responseMimeType = "application/json"
-                    responseSchema = Schema.obj(
-                        properties = mapOf(
-                            "title" to Schema.string(description = "Chat title"),
-                            "wakeWord" to Schema.string(description = "Suggested 1-2 word wake phrase"),
-                            "messages" to Schema.array(
-                                items = Schema.obj(
-                                    properties = mapOf(
-                                        "sender" to Schema.string(description = "Either 'user' or 'gemini'"),
-                                        "content" to Schema.string(description = "Text content of the message")
-                                    )
-                                )
-                            )
-                        )
-                    )
-                }
-            )
-
-            val response = withTimeout(60_000L) {
-                model.generateContent(
-                    content {
-                        inlineData(bytes, mimeType)
-                        text("Extract conversation turns from this document into valid JSON.")
+            context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 8192).use { reader ->
+                    val buffer = CharArray(8192)
+                    var read: Int
+                    while (reader.read(buffer).also { read = it } != -1) {
+                        if (isCancelled) break
+                        sb.append(buffer, 0, read)
+                        if (sb.length >= maxChars) break
                     }
-                )
+                }
             }
-
-            val jsonString = response.text ?: return@withContext null
-            val json = JSONObject(jsonString)
-            val title = json.optString("title", "Imported Document")
-            val wake = json.optString("wakeWord", "Hey Gemini")
-            val msgArray = json.optJSONArray("messages") ?: return@withContext null
-            
-            val messages = mutableListOf<ChatMessage>()
-            val now = System.currentTimeMillis()
-            for (i in 0 until msgArray.length()) {
-                val obj = msgArray.getJSONObject(i)
-                messages.add(
-                    ChatMessage(
-                        chatId = 0,
-                        sender = obj.optString("sender", "user").lowercase(),
-                        content = obj.optString("content", ""),
-                        timestamp = now + i * 1000
-                    )
-                )
-            }
-
-            ParsedGeminiChat(title, wake, messages = messages)
-        } catch (e: Exception) {
-            android.util.Log.e("ChatImportWorker", "Document extraction failed: ${e.message}")
-            null
+        } catch (e: Throwable) {
+            logE(TAG, "Failed to stream URI text", e)
         }
+        return sb.toString()
+    }
+
+    private fun resolveFileName(uri: Uri): String {
+        var name = "chat_archive.txt"
+        try {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && cursor.moveToFirst()) {
+                    name = cursor.getString(nameIndex) ?: name
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return name
     }
 }

@@ -37,6 +37,8 @@ class ChatRepository(
             greetingMessage = chat.greetingMessage.trim(),
             themeColorHex = safeHex,
             iconName = chat.iconName.ifBlank { "Sparkles" },
+            category = chat.category.trim().ifBlank { "General" },
+            summary = chat.summary?.trim()?.takeIf { it.isNotBlank() },
             createdAt = safeCreatedAt,
             lastUpdatedAt = safeUpdatedAt
         )
@@ -251,6 +253,97 @@ class ChatRepository(
             .catch { emit(emptyList()) }
 
     /**
+     * Deep searches `chat_messages` on [Dispatchers.IO] and returns the set of `chatId`s whose
+     * message history contains [query] (case-insensitive).
+     */
+    suspend fun searchChatIdsByMessageContent(query: String): Set<Long> = withContext(Dispatchers.IO) {
+        val escaped = com.example.util.LatencyTelemetryTracker.escapeSqlLikeQuery(query)
+        if (escaped.isBlank()) return@withContext emptySet()
+        try {
+            chatDao.searchChatIdsByMessageContent(escaped).toSet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
+    }
+
+    /**
+     * Deep searches `chat_messages` on [Dispatchers.IO] and returns matching messages
+     * ordered by most recent first, escaping `%`, `_`, and `\` literally.
+     */
+    suspend fun searchMessagesByContent(query: String): List<ChatMessage> = withContext(Dispatchers.IO) {
+        val escaped = com.example.util.LatencyTelemetryTracker.escapeSqlLikeQuery(query)
+        if (escaped.isBlank()) return@withContext emptyList()
+        try {
+            chatDao.searchMessagesByContent(escaped)
+                .mapIndexed { idx, msg -> sanitizeMessage(msg, idx) }
+                .filter { it.hasPersistableContent }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Full-DB Room history search across message content, attachments, conversation titles,
+     * and topics using literal `ESCAPE '\'` semantics and optional sender filtering (`ALL`, `USER`, `GEMINI`).
+     */
+    suspend fun searchHistoryMessages(
+        query: String,
+        senderFilter: String = "ALL",
+        limit: Int = 150
+    ): List<ChatMessage> = withContext(Dispatchers.IO) {
+        val escaped = com.example.util.LatencyTelemetryTracker.escapeSqlLikeQuery(query)
+        val normalizedSender = when (senderFilter.trim().uppercase(java.util.Locale.ROOT)) {
+            "USER", "YOU" -> "USER"
+            "GEMINI", "MODEL", "ASSISTANT" -> "GEMINI"
+            else -> "ALL"
+        }
+        try {
+            chatDao.searchHistoryMessagesEscaped(
+                escapedQuery = escaped,
+                senderFilter = normalizedSender,
+                limit = limit.coerceIn(1, 300)
+            )
+                .mapIndexed { idx, msg -> sanitizeMessage(msg, idx) }
+                .filter { it.hasPersistableContent }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Hydrates a contiguous chronological message window from a target historical message
+     * (plus up to [contextBeforeCount] preceding turns) through the latest message in [chatId]
+     * so jump-to-message scrolls find the exact item inside `ChatDetailScreen`.
+     */
+    suspend fun getMessagesHydratedThroughMessage(
+        chatId: Long,
+        targetMessageId: Long,
+        contextBeforeCount: Int = 15
+    ): List<ChatMessage> = withContext(Dispatchers.IO) {
+        if (chatId <= 0L) return@withContext emptyList()
+        try {
+            val target = chatDao.getMessageByIdSync(targetMessageId)
+                ?: return@withContext getMessagesForChatSync(chatId)
+            val before = chatDao.getMessagesBefore(
+                chatId = chatId,
+                beforeTimestamp = target.timestamp,
+                limit = contextBeforeCount.coerceIn(1, 50)
+            )
+            val fromOnward = chatDao.getMessagesFromTimestampOnward(
+                chatId = chatId,
+                fromTimestamp = target.timestamp
+            )
+            (before + fromOnward)
+                .distinctBy { it.id }
+                .mapIndexed { idx, msg -> sanitizeMessage(msg, idx) }
+                .filter { it.hasPersistableContent }
+                .sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
+        } catch (_: Throwable) {
+            getMessagesForChatSync(chatId)
+        }
+    }
+
+    /**
      * Checks if another active [ChatSession] (excluding [excludeChatId]) already uses [wakeWord]
      * (case-insensitive). Returns the conflicting [ChatSession] if found, or `null` if unique.
      */
@@ -458,6 +551,18 @@ class ChatRepository(
         } catch (_: Throwable) {}
     }
 
+    suspend fun updateChatCategory(chatId: Long, category: String) = withContext(Dispatchers.IO) {
+        try {
+            chatDao.updateChatCategory(chatId, category.trim().ifBlank { "General" })
+        } catch (_: Throwable) {}
+    }
+
+    suspend fun updateChatSummary(chatId: Long, summary: String?) = withContext(Dispatchers.IO) {
+        try {
+            chatDao.updateChatSummary(chatId, summary?.trim()?.takeIf { it.isNotBlank() })
+        } catch (_: Throwable) {}
+    }
+
     suspend fun updateChatGreeting(chatId: Long, greetingMessage: String) = withContext(Dispatchers.IO) {
         try {
             chatDao.updateChatGreeting(chatId, greetingMessage.trim(), System.currentTimeMillis())
@@ -636,4 +741,3 @@ class ChatRepository(
         } catch (_: Throwable) {}
     }
 }
-

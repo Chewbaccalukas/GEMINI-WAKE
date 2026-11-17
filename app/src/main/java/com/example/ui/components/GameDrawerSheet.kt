@@ -319,6 +319,8 @@ fun GameDrawerSheet(
     onRefreshDailyChallenge: () -> Unit = {},
     onAddCustomQuestDetailed: ((String, String, Int, Int, QuestPriority) -> Unit)? = null,
     onToggleStealthMode: ((Boolean) -> Unit)? = null,
+    onSpatialNarrativeAction: (String) -> Unit = {},
+    onLootClaimedFrom3D: (InventoryItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -649,6 +651,7 @@ fun GameDrawerSheet(
                                 text = when (tab) {
                                     AdventureDrawerTab.INVENTORY -> "Bag (${adventureState.inventory.size})"
                                     AdventureDrawerTab.QUESTS -> "Quests (${adventureState.activeQuestCount})"
+                                    AdventureDrawerTab.WORLD_3D -> "3D"
                                     AdventureDrawerTab.CHARACTER -> "Hero"
                                     AdventureDrawerTab.LORE -> "Lore"
                                 },
@@ -733,6 +736,23 @@ fun GameDrawerSheet(
                             onShareQuestProgressImage = onShareQuestProgressImage,
                             onRefreshDailyChallenge = onRefreshDailyChallenge
                         )
+                    }
+
+                    AdventureDrawerTab.WORLD_3D -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            com.example.game.world3d.Adventure3DViewportPanel(
+                                chatId = adventureState.chatId.coerceAtLeast(1L),
+                                loreContext = adventureState.settings.loreContext,
+                                accentColor = accentColor,
+                                isCompactSplitPane = false,
+                                onLootClaimedToInventory = onLootClaimedFrom3D,
+                                onSpatialNarrativeAction = onSpatialNarrativeAction
+                            )
+                        }
                     }
 
                     AdventureDrawerTab.CHARACTER -> {
@@ -2671,6 +2691,88 @@ fun AdventureInlineEventBadges(
                                     color = Color(0xFFE2E8F0),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                is AdventureInlineEvent.CameraSplineTransition -> {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF0F172A).copy(alpha = 0.88f),
+                        border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenDrawerToTab(AdventureDrawerTab.WORLD_3D) }
+                            .testTag("adventure_badge_camera_spline_$idx")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Public,
+                                contentDescription = "3D Camera Spline Transition",
+                                tint = Color(0xFF38BDF8),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "3D CAMERA TRANSITION (${event.keyframes.size} WAYPOINTS)",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF38BDF8)
+                                    )
+                                )
+                                Text(
+                                    text = event.environmentPrompt.ifBlank { "Tap to open 3D World Viewport" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFE2E8F0),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                is AdventureInlineEvent.WorldDeltaApplied -> {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF0F172A).copy(alpha = 0.88f),
+                        border = BorderStroke(1.dp, Color(0xFF10B981)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenDrawerToTab(AdventureDrawerTab.WORLD_3D) }
+                            .testTag("adventure_badge_world_delta_$idx")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Explore,
+                                contentDescription = "3D World Delta Applied",
+                                tint = Color(0xFF10B981),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "3D WORLD UPDATED: ${event.summary}",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF10B981)
+                                    )
+                                )
+                                Text(
+                                    text = "Seed #${event.biomeSeed} • Tap to explore in 3D World",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFA7F3D0)
                                 )
                             }
                         }

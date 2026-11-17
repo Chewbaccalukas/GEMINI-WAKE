@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
+import com.example.cache.ChatMemoryBufferManager
 import com.example.data.model.ChatMessage
 import com.example.voice.WakeWordManager
 import com.google.firebase.Firebase
@@ -70,7 +71,8 @@ class GeminiApiService {
         const val AUDIO_MODALITY = "AUDIO"
         const val TEXT_MODALITY = "TEXT"
         private const val DIRECT_REST_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-        private const val DIRECT_REST_DEFAULT_MODEL = "gemini-2.5-flash"
+        private const val DIRECT_REST_DEFAULT_MODEL = "gemini-3.8-flash"
+        const val STT_EMPTY_RETRY_STATUS = "Didn't catch clear speech — ready to try again"
 
         /**
          * Generates the standard generationConfig for Gemini Neural Voice (Orion).
@@ -164,7 +166,9 @@ class GeminiApiService {
     private data class ModelCacheKey(
         val modelName: String,
         val systemInstruction: String,
-        val includeSearchTool: Boolean
+        val includeWorkspaceTool: Boolean,
+        val useGoogleSearch: Boolean,
+        val useGoogleMaps: Boolean
     )
 
     private val firebaseAi by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -187,35 +191,33 @@ class GeminiApiService {
     @Volatile
     private var bypassFirebaseAppCheckForSession: Boolean = false
 
+    private val geminiRepository: GeminiRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        GeminiRepository.getInstance()
+    }
+
     private val modelCache = java.util.concurrent.ConcurrentHashMap<ModelCacheKey, com.google.firebase.ai.GenerativeModel>()
+
+    init {
+        GeminiRepository.addModelChangeListener { _, _ ->
+            modelCache.clear()
+        }
+    }
 
     private fun getOrCreateGenerativeModel(
         modelName: String,
         systemInstruction: String = "",
-        includeSearchTool: Boolean = true
+        includeWorkspaceTool: Boolean = true,
+        useGoogleSearch: Boolean = com.example.util.AppSettingsManager.useGoogleSearch.value,
+        useGoogleMaps: Boolean = com.example.util.AppSettingsManager.useGoogleMaps.value
     ): com.google.firebase.ai.GenerativeModel {
-        val key = ModelCacheKey(
-            modelName = modelName,
+        val effectiveModelName = modelName.trim().ifBlank { geminiRepository.getActiveModelName() }
+        return geminiRepository.getOrCreateGenerativeModel(
+            modelName = effectiveModelName,
             systemInstruction = systemInstruction,
-            includeSearchTool = includeSearchTool
+            includeWorkspaceTool = includeWorkspaceTool,
+            useGoogleSearch = useGoogleSearch,
+            useGoogleMaps = useGoogleMaps
         )
-        return modelCache.getOrPut(key) {
-            if (modelCache.size >= 8) {
-                modelCache.clear()
-            }
-            if (systemInstruction.isNotBlank()) {
-                firebaseAi.generativeModel(
-                    modelName = modelName,
-                    tools = if (includeSearchTool) listOf(Tool.googleSearch()) else emptyList(),
-                    systemInstruction = content { text(systemInstruction) }
-                )
-            } else {
-                firebaseAi.generativeModel(
-                    modelName = modelName,
-                    tools = if (includeSearchTool) listOf(Tool.googleSearch()) else emptyList()
-                )
-            }
-        }
     }
 
     /**
@@ -228,7 +230,9 @@ class GeminiApiService {
         userPrompt: String,
         userAudioBytes: ByteArray?,
         attachmentBytes: ByteArray?,
-        attachmentMimeType: String?
+        attachmentMimeType: String?,
+        includeWorkspaceTools: Boolean = true,
+        allowAudioPayload: Boolean = false
     ): JSONObject {
         val root = JSONObject()
         if (systemInstruction.isNotBlank()) {
@@ -240,14 +244,26 @@ class GeminiApiService {
                 )
             )
         }
+        if (includeWorkspaceTools) {
+            root.put(
+                "tools",
+                JSONArray().put(
+                    JSONObject().put(
+                        "function_declarations",
+                        GeminiRepository.buildRestFunctionDeclarationsJson()
+                    )
+                )
+            )
+        }
 
         val contentsArray = JSONArray()
-        val chronologicalHistory = history
-            .filter { !it.isDeleted && it.content.isNotBlank() && !it.content.startsWith("⚠️ Error:") }
-            .sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
+        val (coalescedHistory, mergedPrompt) = ChatMemoryBufferManager.sanitizeAndCoalesceOutboundTurns(
+            history = history,
+            outgoingUserPrompt = userPrompt
+        )
 
-        for (msg in chronologicalHistory) {
-            val role = if (msg.sender == "user") "user" else "model"
+        for (msg in coalescedHistory) {
+            val role = if (msg.sender.equals("user", ignoreCase = true)) "user" else "model"
             val parts = JSONArray().put(JSONObject().put("text", msg.content))
             contentsArray.put(
                 JSONObject()
@@ -256,8 +272,19 @@ class GeminiApiService {
             )
         }
 
+        val hasNonAudioAttachment = attachmentBytes != null &&
+            attachmentBytes.isNotEmpty() &&
+            !attachmentMimeType.isNullOrBlank() &&
+            (!attachmentMimeType.lowercase().startsWith("audio/") || allowAudioPayload)
+
+        val effectiveAudioBytes = if (allowAudioPayload) userAudioBytes else null
+        val cleanPrompt = mergedPrompt.ifBlank { userPrompt.trim() }
+        if (!allowAudioPayload && cleanPrompt.isBlank() && !hasNonAudioAttachment) {
+            throw IllegalArgumentException("Blocked un-transcribed or empty voice payload on text-only Gemini endpoint.")
+        }
+
         val userParts = JSONArray()
-        if (attachmentBytes != null && attachmentBytes.isNotEmpty() && !attachmentMimeType.isNullOrBlank()) {
+        if (hasNonAudioAttachment) {
             userParts.put(
                 JSONObject().put(
                     "inline_data",
@@ -267,8 +294,8 @@ class GeminiApiService {
                 )
             )
         }
-        if (userAudioBytes != null && WakeWordManager.shouldTransmitAudioPacket(userAudioBytes.size, userAudioBytes)) {
-            val wavBytes = WakeWordManager.buildWavFromPcmBytes(userAudioBytes, WakeWordManager.SAMPLE_RATE_HZ)
+        if (effectiveAudioBytes != null && WakeWordManager.shouldTransmitAudioPacket(effectiveAudioBytes.size, effectiveAudioBytes)) {
+            val wavBytes = WakeWordManager.buildWavFromPcmBytes(effectiveAudioBytes, WakeWordManager.SAMPLE_RATE_HZ)
             userParts.put(
                 JSONObject().put(
                     "inline_data",
@@ -278,7 +305,9 @@ class GeminiApiService {
                 )
             )
         }
-        val effectivePrompt = userPrompt.ifBlank { "Please respond to this input." }
+        val effectivePrompt = cleanPrompt.ifBlank {
+            if (hasNonAudioAttachment) "Please analyze this attachment." else "Transcribe this audio accurately."
+        }
         userParts.put(JSONObject().put("text", effectivePrompt))
 
         contentsArray.put(
@@ -296,26 +325,38 @@ class GeminiApiService {
      */
     private fun executeDirectRestBypass(
         apiKey: String,
+        modelName: String = geminiRepository.getActiveModelName(),
         systemInstruction: String,
         history: List<ChatMessage>,
         userPrompt: String,
         userAudioBytes: ByteArray?,
         attachmentBytes: ByteArray?,
         attachmentMimeType: String?,
+        allowAudioPayload: Boolean = false,
         onChunk: (GeminiStreamChunk) -> Unit
     ): Boolean {
         if (apiKey.isBlank()) return false
+        val hasValidAttachment = attachmentBytes != null &&
+            attachmentBytes.isNotEmpty() &&
+            !attachmentMimeType.isNullOrBlank() &&
+            (!attachmentMimeType.lowercase().startsWith("audio/") || allowAudioPayload)
+        if (!allowAudioPayload && userPrompt.trim().isBlank() && !hasValidAttachment) {
+            Log.w(TAG, "Blocked empty/un-transcribed prompt on text-only REST endpoint")
+            return false
+        }
         val payloadJson = buildDirectRestPayload(
             systemInstruction = systemInstruction,
             history = history,
             userPrompt = userPrompt,
-            userAudioBytes = userAudioBytes,
-            attachmentBytes = attachmentBytes,
-            attachmentMimeType = attachmentMimeType
+            userAudioBytes = if (allowAudioPayload) userAudioBytes else null,
+            attachmentBytes = if (hasValidAttachment) attachmentBytes else null,
+            attachmentMimeType = if (hasValidAttachment) attachmentMimeType else null,
+            allowAudioPayload = allowAudioPayload
         ).toString()
 
+        val resolvedModelName = modelName.trim().ifBlank { DIRECT_REST_DEFAULT_MODEL }
         val mediaType = "application/json; charset=utf-8".toMediaType()
-        val sseUrl = "$DIRECT_REST_BASE_URL/$DIRECT_REST_DEFAULT_MODEL:streamGenerateContent?alt=sse&key=$apiKey"
+        val sseUrl = "$DIRECT_REST_BASE_URL/$resolvedModelName:streamGenerateContent?alt=sse&key=$apiKey"
         val request = Request.Builder()
             .url(sseUrl)
             .post(payloadJson.toRequestBody(mediaType))
@@ -398,16 +439,36 @@ class GeminiApiService {
         requestAudio: Boolean = true
     ): Flow<GeminiStreamChunk> = flow {
         val apiKeyManager = context?.let { ApiKeyManager.getInstance(it) }
-        val sanitizedUserPrompt = sanitizePayload(userPrompt)
+        val dedupedPrompt = sanitizePayload(userPrompt)
+        val (sanitizedHistoryForSession, mergedUserPrompt) =
+            ChatMemoryBufferManager.sanitizeAndCoalesceOutboundTurns(
+                history = history,
+                outgoingUserPrompt = dedupedPrompt
+            )
+        val sanitizedUserPrompt = mergedUserPrompt.ifBlank { dedupedPrompt }
+        val hasNonAudioAttachment = attachmentBytes != null &&
+            attachmentBytes.isNotEmpty() &&
+            !attachmentMimeType.isNullOrBlank() &&
+            !attachmentMimeType.lowercase().startsWith("audio/")
+
+        // Never forward raw audio bytes on stalled/empty STT turns or to text-only Gemini endpoints
+        val permittedAudioBytes = if (requestAudio && sanitizedUserPrompt.isNotBlank()) userAudioBytes else null
+        if (sanitizedUserPrompt.isBlank() && !hasNonAudioAttachment) {
+            Log.w(TAG, "Blocked stalled/empty STT turn from forwarding raw audio to Gemini generateContent")
+            return@flow
+        }
+
         var retriedAfterFailover = false
 
         while (true) {
             var voiceStreamSuccess = false
             var caughtError: Exception? = null
 
-            val hasAudio = userAudioBytes != null &&
-                WakeWordManager.shouldTransmitAudioPacket(userAudioBytes.size, userAudioBytes)
-            val hasAttachment = attachmentBytes != null && attachmentBytes.isNotEmpty() && !attachmentMimeType.isNullOrBlank()
+            val hasAudio = permittedAudioBytes != null &&
+                WakeWordManager.shouldTransmitAudioPacket(permittedAudioBytes.size, permittedAudioBytes)
+            val hasAttachment = hasNonAudioAttachment
+
+            val activeTierModelName = geminiRepository.getActiveModelName(context)
 
             // If user explicitly configured a Gemini API key in Settings or if a previous call in this
             // debug session hit "Firebase App Check token is invalid", bypass Firebase App Check directly.
@@ -421,12 +482,14 @@ class GeminiApiService {
                     val pendingChunks = mutableListOf<GeminiStreamChunk>()
                     val directSuccess = executeDirectRestBypass(
                         apiKey = directApiKey,
+                        modelName = activeTierModelName,
                         systemInstruction = systemInstruction,
                         history = history,
                         userPrompt = sanitizedUserPrompt,
-                        userAudioBytes = if (hasAudio) userAudioBytes else null,
+                        userAudioBytes = null,
                         attachmentBytes = if (hasAttachment) attachmentBytes else null,
-                        attachmentMimeType = attachmentMimeType,
+                        attachmentMimeType = if (hasAttachment) attachmentMimeType else null,
+                        allowAudioPayload = false,
                         onChunk = { pendingChunks.add(it) }
                     )
                     if (directSuccess && pendingChunks.isNotEmpty()) {
@@ -448,7 +511,16 @@ class GeminiApiService {
                     inlineData(attachmentBytes!!, attachmentMimeType!!)
                 }
                 if (hasAudio) {
-                    inlineData(userAudioBytes!!, "audio/pcm;rate=16000")
+                    inlineData(permittedAudioBytes!!, "audio/pcm;rate=16000")
+                }
+                if (sanitizedUserPrompt.isNotEmpty()) {
+                    text(sanitizedUserPrompt)
+                }
+            }
+
+            val textOnlyUserContent = content("user") {
+                if (hasAttachment) {
+                    inlineData(attachmentBytes!!, attachmentMimeType!!)
                 }
                 if (sanitizedUserPrompt.isNotEmpty()) {
                     text(sanitizedUserPrompt)
@@ -459,20 +531,20 @@ class GeminiApiService {
                 try {
                     val orionInstruction = "$systemInstruction (Voice model: Orion neural speech enabled)"
                     val model = getOrCreateGenerativeModel(
-                        modelName = "gemini-2.5-flash",
+                        modelName = activeTierModelName,
                         systemInstruction = orionInstruction,
-                        includeSearchTool = true
+                        includeWorkspaceTool = true,
+                        useGoogleSearch = com.example.util.AppSettingsManager.useGoogleSearch.value,
+                        useGoogleMaps = com.example.util.AppSettingsManager.useGoogleMaps.value
                     )
 
-                    val chronologicalHistory = history
-                        .filter { !it.isDeleted && it.content.isNotBlank() && !it.content.startsWith("⚠️ Error:") }
-                        .sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
-                    val historyContent = chronologicalHistory.map { msg ->
-                        val role = if (msg.sender == "user") "user" else "model"
+                    val historyContent = sanitizedHistoryForSession.map { msg ->
+                        val role = if (msg.sender.equals("user", ignoreCase = true)) "user" else "model"
                         content(role) { text(msg.content) }
                     }
 
                     val chatSession = model.startChat(history = historyContent)
+                    val pendingFunctionCalls = mutableListOf<com.google.firebase.ai.type.FunctionCallPart>()
 
                     withTimeout(60_000L) {
                         val stream = if (hasAudio || hasAttachment) {
@@ -481,6 +553,9 @@ class GeminiApiService {
                             chatSession.sendMessageStream(sanitizedUserPrompt)
                         }
                         stream.collect { chunk ->
+                            if (chunk.functionCalls.isNotEmpty()) {
+                                pendingFunctionCalls.addAll(chunk.functionCalls)
+                            }
                             val chunkTimestamp = WakeWordManager.resolvePresentationTimestamp(System.currentTimeMillis())
                             chunk.candidates.forEach { candidate ->
                                 candidate.content.parts.forEach { part ->
@@ -511,6 +586,31 @@ class GeminiApiService {
                                 )
                             }
                         }
+
+                        var toolRound = 0
+                        while (pendingFunctionCalls.isNotEmpty() && toolRound < 4) {
+                            toolRound++
+                            val callsToRun = pendingFunctionCalls.toList()
+                            pendingFunctionCalls.clear()
+                            val responseParts = callsToRun.map { callPart ->
+                                geminiRepository.executeFunctionCallPart(callPart, context)
+                            }
+                            val fnContent = content("function") {
+                                for (part in responseParts) {
+                                    part(part)
+                                }
+                            }
+                            chatSession.sendMessageStream(fnContent).collect { followUpChunk ->
+                                if (followUpChunk.functionCalls.isNotEmpty()) {
+                                    pendingFunctionCalls.addAll(followUpChunk.functionCalls)
+                                }
+                                val followUpText = followUpChunk.text.orEmpty()
+                                if (followUpText.isNotEmpty()) {
+                                    voiceStreamSuccess = true
+                                    emit(GeminiStreamChunk(text = followUpText, isAudio = false))
+                                }
+                            }
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -527,29 +627,57 @@ class GeminiApiService {
             if (!voiceStreamSuccess && !bypassFirebaseAppCheckForSession) {
                 try {
                     val fallbackModel = getOrCreateGenerativeModel(
-                        modelName = "gemini-2.5-flash",
+                        modelName = activeTierModelName,
                         systemInstruction = systemInstruction,
-                        includeSearchTool = true
+                        includeWorkspaceTool = true,
+                        useGoogleSearch = com.example.util.AppSettingsManager.useGoogleSearch.value,
+                        useGoogleMaps = com.example.util.AppSettingsManager.useGoogleMaps.value
                     )
-                    val chronologicalHistory = history
-                        .filter { !it.isDeleted && it.content.isNotBlank() && !it.content.startsWith("⚠️ Error:") }
-                        .sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
-                    val historyContent = chronologicalHistory.map { msg ->
-                        val role = if (msg.sender == "user") "user" else "model"
+                    val historyContent = sanitizedHistoryForSession.map { msg ->
+                        val role = if (msg.sender.equals("user", ignoreCase = true)) "user" else "model"
                         content(role) { text(msg.content) }
                     }
                     val chat = fallbackModel.startChat(history = historyContent)
+                    val pendingFunctionCalls = mutableListOf<com.google.firebase.ai.type.FunctionCallPart>()
                     withTimeout(60_000L) {
-                        val stream = if (hasAudio || hasAttachment) {
-                            chat.sendMessageStream(userContent)
+                        val stream = if (hasAttachment) {
+                            chat.sendMessageStream(textOnlyUserContent)
                         } else {
                             chat.sendMessageStream(sanitizedUserPrompt)
                         }
                         stream.collect { chunk ->
+                            if (chunk.functionCalls.isNotEmpty()) {
+                                pendingFunctionCalls.addAll(chunk.functionCalls)
+                            }
                             val text = chunk.text.orEmpty()
                             if (text.isNotEmpty()) {
                                 voiceStreamSuccess = true
                                 emit(GeminiStreamChunk(text = text, isAudio = false))
+                            }
+                        }
+
+                        var toolRound = 0
+                        while (pendingFunctionCalls.isNotEmpty() && toolRound < 4) {
+                            toolRound++
+                            val callsToRun = pendingFunctionCalls.toList()
+                            pendingFunctionCalls.clear()
+                            val responseParts = callsToRun.map { callPart ->
+                                geminiRepository.executeFunctionCallPart(callPart, context)
+                            }
+                            val fnContent = content("function") {
+                                for (part in responseParts) {
+                                    part(part)
+                                }
+                            }
+                            chat.sendMessageStream(fnContent).collect { followUpChunk ->
+                                if (followUpChunk.functionCalls.isNotEmpty()) {
+                                    pendingFunctionCalls.addAll(followUpChunk.functionCalls)
+                                }
+                                val followUpText = followUpChunk.text.orEmpty()
+                                if (followUpText.isNotEmpty()) {
+                                    voiceStreamSuccess = true
+                                    emit(GeminiStreamChunk(text = followUpText, isAudio = false))
+                                }
                             }
                         }
                     }
@@ -567,16 +695,18 @@ class GeminiApiService {
             // If Firebase.ai failed (e.g. "Firebase App Check token is invalid"), bypass App Check via direct REST API
             if (!voiceStreamSuccess && directApiKey.isNotBlank()) {
                 try {
-                    Log.i(TAG, "Bypassing Firebase App Check via direct Gemini REST endpoint...")
+                    Log.i(TAG, "Bypassing Firebase App Check via direct Gemini REST endpoint ($activeTierModelName)...")
                     val pendingChunks = mutableListOf<GeminiStreamChunk>()
                     val directSuccess = executeDirectRestBypass(
                         apiKey = directApiKey,
+                        modelName = activeTierModelName,
                         systemInstruction = systemInstruction,
                         history = history,
                         userPrompt = sanitizedUserPrompt,
-                        userAudioBytes = if (hasAudio) userAudioBytes else null,
+                        userAudioBytes = null,
                         attachmentBytes = if (hasAttachment) attachmentBytes else null,
-                        attachmentMimeType = attachmentMimeType,
+                        attachmentMimeType = if (hasAttachment) attachmentMimeType else null,
+                        allowAudioPayload = false,
                         onChunk = { pendingChunks.add(it) }
                     )
                     if (directSuccess && pendingChunks.isNotEmpty()) {
@@ -625,9 +755,11 @@ class GeminiApiService {
         if (!bypassFirebaseAppCheckForSession) {
             try {
                 val model = getOrCreateGenerativeModel(
-                    modelName = "gemini-2.5-flash",
+                    modelName = DIRECT_REST_DEFAULT_MODEL,
                     systemInstruction = "",
-                    includeSearchTool = false
+                    includeWorkspaceTool = false,
+                    useGoogleSearch = false,
+                    useGoogleMaps = false
                 )
                 val response = withTimeout(30_000L) {
                     model.generateContent(
@@ -659,6 +791,7 @@ class GeminiApiService {
                     userAudioBytes = if (mimeType.contains("pcm")) audioBytes else null,
                     attachmentBytes = if (!mimeType.contains("pcm")) audioBytes else null,
                     attachmentMimeType = if (!mimeType.contains("pcm")) mimeType else null,
+                    allowAudioPayload = true,
                     onChunk = { chunk ->
                         if (!chunk.text.isNullOrEmpty()) {
                             sb.append(chunk.text)

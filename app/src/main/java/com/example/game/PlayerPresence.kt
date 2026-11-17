@@ -351,7 +351,7 @@ object PlayerPresenceCoordinator {
                 Log.w(TAG, "Failed to upsert Stealth Mode presence in Room: ${e.message}")
             }
 
-            pushPresenceDocumentToFirestore(updated, firestoreMap)
+            pushPresenceDocumentToFirestore(context, updated, firestoreMap)
         }
         return updated
     }
@@ -406,21 +406,22 @@ object PlayerPresenceCoordinator {
                 dao.upsertPlayerPresence(updated)
                 refreshPartyListFromRoom(appContext, nowEpochMs)
             }
-            pushPresenceDocumentToFirestore(updated, firestoreMap)
+            pushPresenceDocumentToFirestore(appContext, updated, firestoreMap)
         }
         return updated
     }
 
     private suspend fun pushPresenceDocumentToFirestore(
+        context: Context,
         presence: PlayerPresence,
         firestoreMap: Map<String, Any> = presence.toFirestoreMap()
     ) {
-        val authUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
-        val targetDocId = authUser?.uid?.takeIf { it.isNotBlank() } ?: presence.odinUid
-        if (targetDocId.isBlank()) return
+        val authUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull() ?: return
+        val targetDocId = authUser.uid.takeIf { it.isNotBlank() } ?: return
 
         runCatching {
-            val docRef = FirebaseFirestore.getInstance()
+            val databaseId = context.applicationContext.getString(com.example.R.string.firestore_database_id)
+            val docRef = FirebaseFirestore.getInstance(databaseId)
                 .collection(PlayerPresence.COLLECTION_PRESENCE)
                 .document(targetDocId)
             docRef.set(firestoreMap, SetOptions.merge()).await()
@@ -470,7 +471,7 @@ object PlayerPresenceCoordinator {
                 Log.w(TAG, "Failed to upsert PlayerPresence in Room: ${e.message}")
             }
 
-            pushPresenceDocumentToFirestore(presence, firestoreMap)
+            pushPresenceDocumentToFirestore(context, presence, firestoreMap)
         }
         return presence
     }
@@ -577,7 +578,8 @@ object PlayerPresenceCoordinator {
         if (firestoreListener != null) return
 
         runCatching {
-            firestoreListener = FirebaseFirestore.getInstance()
+            val databaseId = context.applicationContext.getString(com.example.R.string.firestore_database_id)
+            firestoreListener = FirebaseFirestore.getInstance(databaseId)
                 .collection(PlayerPresence.COLLECTION_PRESENCE)
                 .limit(50)
                 .addSnapshotListener { snapshot, error ->

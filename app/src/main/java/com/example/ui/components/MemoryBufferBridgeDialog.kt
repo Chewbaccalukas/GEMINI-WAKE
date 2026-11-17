@@ -70,8 +70,13 @@ fun MemoryBufferBridgeDialog(
     chat: ChatSession,
     metrics: BufferMetrics,
     relayState: com.example.bridge.RelayServerState = com.example.bridge.RelayServerState(),
+    nexusBridgeState: com.example.bridge.NexusBridgeState = com.example.bridge.NexusBridgeState(),
+    onReconnectNexusBridge: () -> Unit = {},
     onSetBufferSizeLimit: (Int) -> Unit,
+    onSetUserTurnBufferLimit: (Int) -> Unit = {},
+    onSetMaxBufferTurns: (Int) -> Unit = onSetUserTurnBufferLimit,
     onPurgeDiskCache: () -> Unit,
+    onFlushRamBuffer: () -> Unit = onPurgeDiskCache,
     onClearIncomingDiskCache: () -> Unit = {},
     onClearOutgoingDiskCache: () -> Unit = {},
     onOpenInChrome: () -> Unit,
@@ -217,6 +222,35 @@ fun MemoryBufferBridgeDialog(
                         }
                     }
 
+                    // Live 100-Turn Active RAM Buffer Gauge + One-Tap Flush Button
+                    TurnBufferGaugeAndFlushBar(
+                        metrics = metrics,
+                        onFlushRamBuffer = onFlushRamBuffer,
+                        tagPrefix = "dialog"
+                    )
+
+                    Text("Active RAM & Context Buffer Ceiling", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "Retains up to ${metrics.maxBufferTurns} turns in RAM, automatically draining oldest non-pinned turns from High Watermark (${metrics.highWatermarkTurns}) down to Low Watermark Floor (${metrics.lowWatermarkTurns}) and writing trimmed state to disk.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${maxOf(metrics.activeTurnCount, metrics.bufferedUserTurnsCount)} / ${metrics.maxBufferTurns} turns • Floor ${metrics.lowWatermarkTurns} | High ${metrics.highWatermarkTurns} (${metrics.activeBufferCharsCount} / ${metrics.highWatermarkChars} chars)",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("dialog_active_turn_watermark_readout")
+                    )
+
+                    BufferCeilingSelectorControls(
+                        selectedCeiling = metrics.maxBufferTurns,
+                        onSelectCeiling = { newCeiling ->
+                            onSetMaxBufferTurns(newCeiling)
+                            onSetUserTurnBufferLimit(newCeiling)
+                        },
+                        tagPrefix = "dialog"
+                    )
+
                     Text("Separate Disk Buffer Caches", style = MaterialTheme.typography.labelLarge)
                     Text(
                         text = "Incoming (AI) and Outgoing (User) messages are cached in separate disk buffers and can be cleared independently either way.",
@@ -296,11 +330,11 @@ fun MemoryBufferBridgeDialog(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
                                     Text(
-                                        text = "Outgoing (User Queries) Buffer",
+                                        text = "Outgoing (User Queries) Rolling Buffer",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                     )
                                     Text(
-                                        text = "${metrics.outgoingDiskCount} msgs • ${metrics.outgoingDiskSizeBytes / 1024} KB",
+                                        text = "${metrics.bufferedUserTurnsCount}/${metrics.maxBufferTurns} turns • ${metrics.outgoingDiskSizeBytes / 1024} KB",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -381,6 +415,87 @@ fun MemoryBufferBridgeDialog(
                                 text = "Port ${relayState.port}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    // Nexus Bridge IPC Host Status Card
+                    Card(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (nexusBridgeState.isBound) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ),
+                        modifier = Modifier.testTag("nexus_bridge_status_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    nexusBridgeState.isBound -> Color(0xFF10B981)
+                                                    nexusBridgeState.isBinding -> Color(0xFFF59E0B)
+                                                    else -> MaterialTheme.colorScheme.error
+                                                }
+                                            )
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = if (nexusBridgeState.isBound) {
+                                                "Nexus Bridge IPC Connected"
+                                            } else if (nexusBridgeState.isBinding) {
+                                                "Nexus Bridge Connecting..."
+                                            } else {
+                                                "Nexus Bridge Disconnected"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = if (nexusBridgeState.isBound) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            modifier = Modifier.testTag("nexus_bridge_status_title")
+                                        )
+                                        Text(
+                                            text = nexusBridgeState.statusText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.testTag("nexus_bridge_status_subtitle")
+                                        )
+                                    }
+                                }
+                                FilledTonalButton(
+                                    onClick = onReconnectNexusBridge,
+                                    modifier = Modifier.testTag("reconnect_nexus_bridge_button")
+                                ) {
+                                    Text("Sync", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            Text(
+                                text = "Synced: ${nexusBridgeState.syncedCount} turns • Queued: ${nexusBridgeState.queuedCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("nexus_bridge_counts_text")
                             )
                         }
                     }

@@ -2,14 +2,20 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.PointerEventPass
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +50,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,12 +65,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.ui.AttachmentPayload
+import com.example.util.AppSettingsManager
 import com.example.util.NetworkConnectionState
 import kotlin.math.roundToInt
 
@@ -92,10 +104,19 @@ fun FloatingMovableChatInput(
     onTakePhoto: () -> Unit = {},
     onBrowseFiles: () -> Unit = {},
     isInChatDictationActive: Boolean = false,
+    isManualHoldActive: Boolean? = null,
+    onManualHoldStart: (() -> Unit)? = null,
+    onManualHoldRelease: (() -> Unit)? = null,
     viewModel: com.example.ui.MainViewModel? = null,
+    isSilencePromptActive: Boolean? = null,
+    silenceThresholdSec: Int? = null,
+    onStopDictationFromSilencePrompt: (() -> Unit)? = null,
+    onSendFromSilencePrompt: (() -> Unit)? = null,
     onStartVoiceRecording: () -> Unit = {},
     onToggleInChatDictation: () -> Unit = onStartVoiceRecording,
     onTextInputFocusChanged: (Boolean) -> Unit = {},
+    isWakeWordListening: Boolean? = null,
+    isSleepMode: Boolean? = null,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -227,6 +248,92 @@ fun FloatingMovableChatInput(
                         }
                     }
 
+                    val vmFloatingSilencePromptActive = viewModel?.isDictationSilencePromptActive?.collectAsState()?.value ?: false
+                    val vmFloatingSilenceThresholdSec = viewModel?.dictationSilenceThresholdSec?.collectAsState()?.value
+                        ?: AppSettingsManager.DEFAULT_DICTATION_SILENCE_THRESHOLD_SEC
+                    val vmManualHoldActive = viewModel?.isManualHoldActive?.collectAsState()?.value ?: false
+                    val coordinatorFloatingListening = viewModel?.isSpeechRecognizerListening?.collectAsState()?.value == true &&
+                        viewModel.speechRecognitionCoordinator.isInChatDictationMode
+                    val effectiveFloatingMicActive = isInChatDictationActive || coordinatorFloatingListening
+                    val effectiveManualHoldActive = isManualHoldActive ?: vmManualHoldActive
+                    val effectiveSilencePromptActive = isSilencePromptActive ?: vmFloatingSilencePromptActive
+                    val effectiveSilenceThresholdSec = silenceThresholdSec ?: vmFloatingSilenceThresholdSec
+                    val vmHandsFreeActive = viewModel?.isHandsFreeActive?.collectAsState()?.value ?: false
+                    val vmSleepMode = viewModel?.isSleepMode?.collectAsState()?.value ?: false
+                    val effectiveWakeListening = isWakeWordListening ?: vmHandsFreeActive
+                    val effectiveSleep = isSleepMode ?: vmSleepMode
+                    val showFloatingWakeAmbientGlow = effectiveWakeListening &&
+                        !effectiveSleep &&
+                        !effectiveFloatingMicActive &&
+                        !isGenerating &&
+                        !isSending
+                    val showFloatingSilencePrompt = effectiveFloatingMicActive &&
+                        effectiveSilencePromptActive &&
+                        effectiveSilenceThresholdSec > 0
+
+                    AnimatedVisibility(
+                        visible = effectiveManualHoldActive && effectiveFloatingMicActive,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("floating_manual_hold_badge"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = accentColor.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.42f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = null,
+                                    tint = accentColor,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.manual_hold_active_badge),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showFloatingSilencePrompt,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        DictationSilencePromptStrip(
+                            thresholdSec = effectiveSilenceThresholdSec,
+                            canSendNow = (inputText.text.isNotBlank() || stagedAttachment != null) && !isGenerating && !isSending,
+                            onStopMic = {
+                                if (onStopDictationFromSilencePrompt != null) {
+                                    onStopDictationFromSilencePrompt()
+                                } else if (viewModel != null) {
+                                    viewModel.stopDictationFromSilencePrompt()
+                                } else {
+                                    onToggleInChatDictation()
+                                }
+                            },
+                            onSendNow = {
+                                if (onSendFromSilencePrompt != null) {
+                                    onSendFromSilencePrompt()
+                                } else if (viewModel != null) {
+                                    viewModel.sendDictationFromSilencePrompt(inputText.text)
+                                } else {
+                                    onSend()
+                                }
+                            },
+                            accentColor = accentColor
+                        )
+                    }
+
                     // Input Controls Row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -275,14 +382,40 @@ fun FloatingMovableChatInput(
 
                         Spacer(modifier = Modifier.width(6.dp))
 
+                        var wasFloatingInputFocused by remember { mutableStateOf(false) }
+
                         OutlinedTextField(
                             value = inputText,
-                            onValueChange = onInputChange,
+                            onValueChange = { updated ->
+                                if (updated.text != inputText.text) {
+                                    viewModel?.onComposerManualInputDuringDictation()
+                                }
+                                onInputChange(updated)
+                            },
                             enabled = !isSending,
-                            placeholder = { Text("Ask Gemini...") },
+                            placeholder = {
+                                if (showFloatingSilencePrompt) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.dictation_silence_inline_hint_format,
+                                            effectiveSilenceThresholdSec.coerceAtLeast(1)
+                                        ),
+                                        color = accentColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else {
+                                    Text("Ask Gemini...")
+                                }
+                            },
                             modifier = Modifier
                                 .weight(1f)
-                                .onFocusChanged { onTextInputFocusChanged(it.isFocused) }
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused != wasFloatingInputFocused) {
+                                        wasFloatingInputFocused = focusState.isFocused
+                                        onTextInputFocusChanged(focusState.isFocused)
+                                    }
+                                }
                                 .testTag("floating_chat_input_textfield"),
                             shape = RoundedCornerShape(20.dp),
                             maxLines = 3,
@@ -295,30 +428,81 @@ fun FloatingMovableChatInput(
 
                         Spacer(modifier = Modifier.width(6.dp))
 
+                        var suppressNextFloatingClickAfterHold by remember { mutableStateOf(false) }
+
                         IconButton(
                             onClick = {
+                                if (suppressNextFloatingClickAfterHold) {
+                                    suppressNextFloatingClickAfterHold = false
+                                    return@IconButton
+                                }
                                 if (viewModel != null) {
-                                    viewModel.toggleInternalDictation()
+                                    viewModel.onFloatingMicTapped(inputText.text)
                                 } else {
                                     onToggleInChatDictation()
                                 }
                             },
                             enabled = !isGenerating && !isSending,
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isInChatDictationActive) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceVariant
-                                )
+                                .minimumInteractiveComponentSize()
+                                .pointerInput(isGenerating, isSending, viewModel, onManualHoldStart, onManualHoldRelease) {
+                                    if (isGenerating || isSending) return@pointerInput
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                        var releasedEarly = false
+                                        val quickUp = withTimeoutOrNull(240L) {
+                                            while (true) {
+                                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                                if (ev.changes.none { it.pressed }) {
+                                                    releasedEarly = true
+                                                    break
+                                                }
+                                            }
+                                        }
+                                        if (quickUp == null && !releasedEarly) {
+                                            if (onManualHoldStart != null) {
+                                                onManualHoldStart()
+                                            } else {
+                                                viewModel?.onManualMicHoldStarted("floating_voice_button")
+                                            }
+                                            while (true) {
+                                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                                if (ev.changes.none { it.pressed }) {
+                                                    break
+                                                }
+                                            }
+                                            suppressNextFloatingClickAfterHold = true
+                                            if (onManualHoldRelease != null) {
+                                                onManualHoldRelease()
+                                            } else {
+                                                viewModel?.onManualMicHoldReleased("floating_voice_button", inputText.text)
+                                            }
+                                        }
+                                    }
+                                }
                                 .testTag("floating_voice_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = if (isInChatDictationActive) "Stop in-chat voice dictation" else "In-chat voice dictation",
-                                tint = if (isInChatDictationActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .wakeWordListeningAmbientGlow(
+                                        enabled = showFloatingWakeAmbientGlow,
+                                        accentColor = accentColor
+                                    )
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (effectiveFloatingMicActive) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.surfaceVariant
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = if (effectiveFloatingMicActive) "Stop in-chat voice dictation" else "In-chat voice dictation",
+                                    tint = if (effectiveFloatingMicActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.width(6.dp))

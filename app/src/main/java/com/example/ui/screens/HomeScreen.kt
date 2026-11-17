@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Edit
@@ -54,8 +56,24 @@ import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Workspaces
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -63,10 +81,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -271,9 +291,49 @@ fun HomeScreen(
     onSelectCategoryFilter: ((String?) -> Unit)? = null,
     offlineQuestQueueingEnabled: Boolean? = null,
     pendingOfflineSyncCount: Int = 0,
-    onToggleOfflineQuestQueueing: (() -> Unit)? = null
+    onToggleOfflineQuestQueueing: (() -> Unit)? = null,
+    onNavigateToVoiceInteractionHistory: (() -> Unit)? = null,
+    batteryOptimizationStatus: com.example.voice.BatteryOptimizationStatus? = null,
+    isBatteryOptimizationBannerVisible: Boolean = false,
+    onOpenBatterySettings: (() -> Unit)? = null,
+    onShowBatteryDetailsDialog: (() -> Unit)? = null,
+    onDismissBatteryBanner: (() -> Unit)? = null,
+    savedContacts: List<com.example.util.ContactChatProfile> = emptyList(),
+    allMessages: List<com.example.data.model.ChatMessage> = emptyList(),
+    onLaunchSystemContactPicker: () -> Unit = {},
+    onOpenOrInitiateContactChat: (com.example.util.ContactChatProfile) -> Unit = {},
+    onAddManualContactChat: (displayName: String, customWakeWord: String, pinChat: Boolean) -> Unit = { _, _, _ -> },
+    onTogglePinContactChat: (com.example.util.ContactChatProfile) -> Unit = {},
+    onDeleteContactProfile: (com.example.util.ContactChatProfile) -> Unit = {},
+    searchQuery: String = "",
+    onSearchQueryChange: ((String) -> Unit)? = null,
+    deepSearchMatchedChatIds: Set<Long> = emptySet(),
+    deepSearchMessageSnippets: Map<Long, String> = emptyMap(),
+    searchHistory: List<String> = emptyList(),
+    onRecordSearchQuery: (String) -> Unit = {},
+    onSelectSearchHistoryQuery: (String) -> Unit = {},
+    onDeleteSearchHistoryQuery: (String) -> Unit = {},
+    onClearSearchHistory: () -> Unit = {},
+    activeRemindersByChatId: Map<Long, List<com.example.reminder.ChatReminder>> = emptyMap(),
+    onAssignChatFolder: (chatId: Long, folder: String) -> Unit = { _, _ -> },
+    onSwitchProfile: ((chatId: Long, openChat: Boolean) -> Unit)? = null,
+    geminiModelTier: com.example.util.GeminiModelTier? = null,
+    onSetGeminiModelTier: ((com.example.util.GeminiModelTier) -> Unit)? = null,
+    onVoiceToTextSearch: (() -> Unit)? = null,
+    isVoiceToTextActive: Boolean = false,
+    voiceToTextLiveTranscript: String = "",
+    bufferMetrics: com.example.cache.BufferMetrics = com.example.cache.BufferMetrics(),
+    onFlushRamBuffer: () -> Unit = {},
+    isWakeRadarOpen: Boolean? = null,
+    onToggleWakeRadar: (() -> Unit)? = null,
+    onCloseWakeRadar: (() -> Unit)? = null,
+    isAnalyticsDrawerOpen: Boolean? = null,
+    onToggleAnalyticsDrawer: (() -> Unit)? = null,
+    onCloseAnalyticsDrawer: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val globalGeminiModelTier by com.example.util.AppSettingsManager.geminiModelTier.collectAsState()
+    val effectiveGeminiModelTier = geminiModelTier ?: globalGeminiModelTier
     val globalOfflineQueueing by com.example.util.AppSettingsManager.offlineQuestQueueingEnabled.collectAsState()
     val effectiveOfflineCacheMode = offlineQuestQueueingEnabled ?: globalOfflineQueueing
     val lowPowerMode by com.example.util.AppSettingsManager.lowPowerModeEnabled.collectAsState()
@@ -283,25 +343,96 @@ fun HomeScreen(
             selectedCategoryFilter = externalSelectedCategoryFilter
         }
     }
+    var localSearchQuery by rememberSaveable { mutableStateOf(searchQuery) }
+    androidx.compose.runtime.LaunchedEffect(searchQuery) {
+        if (onSearchQueryChange != null && localSearchQuery != searchQuery) {
+            localSearchQuery = searchQuery
+        }
+    }
+    val effectiveSearchQuery = when {
+        isVoiceToTextActive && voiceToTextLiveTranscript.isNotBlank() -> voiceToTextLiveTranscript
+        onSearchQueryChange != null -> searchQuery
+        else -> localSearchQuery
+    }
+
     var selectedTagFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var isSideCategoryBarCollapsed by rememberSaveable { mutableStateOf(true) }
-    // Cloud Sync & Summary drawer is collapsed by default behind the top-bar icon
-    var isCloudSummaryDrawerExpanded by rememberSaveable { mutableStateOf(false) }
-    var isAnalyticsSectionExpanded by rememberSaveable { mutableStateOf(false) }
+    // Isolated local fallback state when HomeScreen is rendered standalone in unit tests without ViewModel binding;
+    // never reset by RMS, heartbeat, or route changes.
+    var localWakeRadarOpen by rememberSaveable { mutableStateOf(false) }
+    var localAnalyticsDrawerOpen by rememberSaveable { mutableStateOf(false) }
+    val effectiveWakeRadarOpen = isWakeRadarOpen ?: localWakeRadarOpen
+    val effectiveAnalyticsDrawerOpen = isAnalyticsDrawerOpen ?: localAnalyticsDrawerOpen
+    val toggleWakeRadarAction: () -> Unit = {
+        if (onToggleWakeRadar != null) {
+            onToggleWakeRadar()
+        } else {
+            localWakeRadarOpen = !localWakeRadarOpen
+        }
+    }
+    val closeWakeRadarAction: () -> Unit = {
+        if (onCloseWakeRadar != null) {
+            onCloseWakeRadar()
+        } else {
+            localWakeRadarOpen = false
+        }
+    }
+    val toggleAnalyticsDrawerAction: () -> Unit = {
+        if (onToggleAnalyticsDrawer != null) {
+            onToggleAnalyticsDrawer()
+        } else {
+            localAnalyticsDrawerOpen = !localAnalyticsDrawerOpen
+        }
+    }
+    val closeAnalyticsDrawerAction: () -> Unit = {
+        if (onCloseAnalyticsDrawer != null) {
+            onCloseAnalyticsDrawer()
+        } else {
+            localAnalyticsDrawerOpen = false
+        }
+    }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showClearThreadPickerDialog by remember { mutableStateOf(false) }
+    val homeListState = rememberLazyListState()
+    var isHomeSearchFocused by remember { mutableStateOf(false) }
+    val isNexusTabVisible by com.example.util.AppSettingsManager.nexusTabVisible.collectAsState()
+    val isChatProfileTabVisible by com.example.util.AppSettingsManager.chatProfileTabVisible.collectAsState()
+    val isChatProfileTabPinned by com.example.util.AppSettingsManager.chatProfileTabPinned.collectAsState()
 
-    val filteredChats = remember(chats, selectedCategoryFilter, selectedTagFilter, chatCategoryMap, chatTagsMap, pinnedChatIds) {
+    val filteredChats = remember(
+        chats,
+        effectiveSearchQuery,
+        selectedCategoryFilter,
+        selectedTagFilter,
+        chatCategoryMap,
+        chatTagsMap,
+        pinnedChatIds,
+        deepSearchMatchedChatIds,
+        allMessages
+    ) {
+        val cleanQuery = effectiveSearchQuery.trim()
         val matched = chats.filter { chat ->
+            val effectiveAssignedCat = chatCategoryMap[chat.id]?.takeIf { it.isNotBlank() }
+                ?: chat.category.ifBlank { "General" }
+            val matchesMessageHistory = cleanQuery.isNotEmpty() && (
+                deepSearchMatchedChatIds.contains(chat.id) ||
+                    allMessages.any { msg -> msg.chatId == chat.id && msg.content.contains(cleanQuery, ignoreCase = true) }
+                )
+            val matchesSearch = cleanQuery.isEmpty() ||
+                chat.title.contains(cleanQuery, ignoreCase = true) ||
+                (chat.summary?.contains(cleanQuery, ignoreCase = true) == true) ||
+                chat.wakeWord.contains(cleanQuery, ignoreCase = true) ||
+                effectiveAssignedCat.contains(cleanQuery, ignoreCase = true) ||
+                matchesMessageHistory
             val matchesCat = com.example.ui.components.matchesCategoryFilter(
                 chat = chat,
                 categoryFilter = selectedCategoryFilter,
-                assignedCategory = chatCategoryMap[chat.id],
+                assignedCategory = effectiveAssignedCat,
                 tags = chatTagsMap[chat.id].orEmpty()
             )
             val matchesTag = selectedTagFilter.isNullOrBlank() ||
                 chatTagsMap[chat.id]?.any { it.equals(selectedTagFilter, ignoreCase = true) } == true
-            matchesCat && matchesTag
+            matchesSearch && matchesCat && matchesTag
         }
         com.example.util.AppSettingsManager.sortChatsWithPinnedFirst(
             chats = matched,
@@ -314,6 +445,52 @@ fun HomeScreen(
             .map { it.trim().removePrefix("#").lowercase() }
             .filter { it.isNotBlank() }
             .distinct()
+    }
+
+    var chatPendingClearChannelHistory by remember { mutableStateOf<ChatSession?>(null) }
+
+    if (chatPendingClearChannelHistory != null) {
+        val targetChat = chatPendingClearChannelHistory!!
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { chatPendingClearChannelHistory = null },
+            modifier = Modifier.testTag("home_confirm_clear_channel_history_dialog"),
+            title = {
+                Text(
+                    text = "Clear Channel History?",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    text = "Clear all messages in \"${targetChat.title}\"? Your wake word, greeting, and channel settings will be kept.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        chatPendingClearChannelHistory = null
+                        onClearChatThread(targetChat.id)
+                        Toast.makeText(
+                            context,
+                            "Cleared channel history for \"${targetChat.title}\"",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    modifier = Modifier.testTag("home_confirm_clear_channel_history_button")
+                ) {
+                    Text("Clear History", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { chatPendingClearChannelHistory = null },
+                    modifier = Modifier.testTag("home_cancel_clear_channel_history_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showClearThreadPickerDialog) {
@@ -398,11 +575,18 @@ fun HomeScreen(
         )
     }
 
+    val hasGlobalDrawerHost = com.example.ui.components.LocalHasGlobalDrawerHost.current
+    val isStandaloneLeftDrawerOpen by com.example.ui.components.GlobalDrawerController.isLeftNavDrawerOpen.collectAsState()
+
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 TopAppBar(
+                    navigationIcon = {
+                        com.example.ui.components.TopBarLeftNavDrawerButton()
+                    },
                     title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -507,6 +691,8 @@ fun HomeScreen(
                                 )
                             }
                         }
+
+                        com.example.ui.components.TopBarClockTrackerDrawerButton()
 
                         IconButton(
                             onClick = onNavigateToSettings,
@@ -616,7 +802,7 @@ fun HomeScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Wake Radar & Analytics Drawer") },
+                                    text = { Text("Wake Radar Panel") },
                                     leadingIcon = {
                                         Icon(
                                             Icons.Default.Hearing,
@@ -625,7 +811,20 @@ fun HomeScreen(
                                     },
                                     onClick = {
                                         showOverflowMenu = false
-                                        isCloudSummaryDrawerExpanded = !isCloudSummaryDrawerExpanded
+                                        toggleWakeRadarAction()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Analytics & Cloud Drawer") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Tune,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        toggleAnalyticsDrawerAction()
                                     }
                                 )
                                 DropdownMenuItem(
@@ -641,6 +840,23 @@ fun HomeScreen(
                                         onNavigateToWakeWordStudio()
                                     }
                                 )
+                                if (onNavigateToVoiceInteractionHistory != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Voice Interaction History") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.Hearing,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("home_menu_voice_interaction_history"),
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onNavigateToVoiceInteractionHistory()
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Import Chat or Context") },
                                     leadingIcon = {
@@ -678,6 +894,57 @@ fun HomeScreen(
                                     onClick = {
                                         showOverflowMenu = false
                                         onNavigateToHistory()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (isNexusTabVisible) "Hide Nexus Workspace Tab" else "Show Nexus Workspace Tab")
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Workspaces,
+                                            contentDescription = null,
+                                            tint = if (isNexusTabVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("home_menu_toggle_nexus_tab"),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        com.example.util.AppSettingsManager.setNexusTabVisible(context, !isNexusTabVisible)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (isChatProfileTabVisible) "Hide Chat Profile Tab" else "Show Chat Profile Tab")
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Star,
+                                            contentDescription = null,
+                                            tint = if (isChatProfileTabVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("home_menu_toggle_profile_tab"),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        com.example.util.AppSettingsManager.setChatProfileTabVisible(context, !isChatProfileTabVisible)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (isChatProfileTabPinned) "Unpin Chat Profile Tab (Auto-Hide)" else "Pin Chat Profile Tab Open")
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (isChatProfileTabPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                                            contentDescription = null,
+                                            tint = if (isChatProfileTabPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("home_menu_pin_profile_tab"),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        com.example.util.AppSettingsManager.setChatProfileTabPinned(context, !isChatProfileTabPinned)
                                     }
                                 )
                                 DropdownMenuItem(
@@ -720,14 +987,290 @@ fun HomeScreen(
                     )
                 )
 
-                // Sticky Horizontal Category Filter Bar directly below TopAppBar
+                // 1. Separate Top-Bar Latched Toggles + Turn Buffer Gauge + Search Bar Filter at the top of HomeScreen
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = effectiveWakeRadarOpen,
+                                onClick = toggleWakeRadarAction,
+                                label = {
+                                    Text(
+                                        text = stringResource(R.string.home_wake_radar_panel_title),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Hearing,
+                                        contentDescription = stringResource(R.string.home_wake_radar_toggle_desc),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("home_wake_radar_toggle_button")
+                                    .minimumInteractiveComponentSize()
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            )
+
+                            FilterChip(
+                                selected = effectiveAnalyticsDrawerOpen,
+                                onClick = toggleAnalyticsDrawerAction,
+                                label = {
+                                    Text(
+                                        text = stringResource(R.string.home_analytics_drawer_panel_title),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = stringResource(R.string.home_analytics_drawer_toggle_desc),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("home_analytics_drawer_toggle_button")
+                                    .minimumInteractiveComponentSize()
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            )
+                        }
+
+                        com.example.ui.components.TurnBufferGaugeAndFlushBar(
+                            metrics = bufferMetrics,
+                            onFlushRamBuffer = onFlushRamBuffer,
+                            tagPrefix = "home",
+                            onOpenBufferDialog = onOpenBufferBridgeDialog,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                        OutlinedTextField(
+                            value = effectiveSearchQuery,
+                            onValueChange = { updated ->
+                                localSearchQuery = updated
+                                onSearchQueryChange?.invoke(updated)
+                            },
+                            placeholder = {
+                                Text(
+                                    text = "Deep search chats, messages, topics, or wake words...",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Search Chats and Message History",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            trailingIcon = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(end = 4.dp)
+                                ) {
+                                    if (effectiveSearchQuery.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = {
+                                                localSearchQuery = ""
+                                                onSearchQueryChange?.invoke("")
+                                            },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .pointerHoverIcon(PointerIcon.Hand)
+                                                .testTag("home_search_clear_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Clear,
+                                                contentDescription = "Clear Search Query"
+                                            )
+                                        }
+                                    }
+                                    if (onVoiceToTextSearch != null) {
+                                        IconButton(
+                                            onClick = {
+                                                onVoiceToTextSearch.invoke()
+                                            },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .pointerHoverIcon(PointerIcon.Hand)
+                                                .testTag("home_search_voice_to_text_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isVoiceToTextActive) Icons.Default.Hearing else Icons.Default.Mic,
+                                                contentDescription = if (isVoiceToTextActive) "Stop voice-to-text input" else "Start voice-to-text input",
+                                                tint = if (isVoiceToTextActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                imeAction = androidx.compose.ui.text.input.ImeAction.Search
+                            ),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                                onSearch = {
+                                    if (effectiveSearchQuery.isNotBlank()) {
+                                        onRecordSearchQuery(effectiveSearchQuery.trim())
+                                    }
+                                }
+                            ),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .onFocusChanged { focusState ->
+                                    isHomeSearchFocused = focusState.isFocused
+                                    onTextInputFocusChanged(focusState.isFocused)
+                                }
+                                .testTag("home_search_bar")
+                        )
+
+                        if (searchHistory.isNotEmpty()) {
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("home_search_history_row"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                item(key = "recent_search_label") {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.History,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Recent:",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                items(
+                                    items = searchHistory,
+                                    key = { "search_history_chip_$it" }
+                                ) { recentTerm ->
+                                    val isSelectedQuery = effectiveSearchQuery.trim().equals(recentTerm, ignoreCase = true)
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (isSelectedQuery) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                        },
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable {
+                                                localSearchQuery = recentTerm
+                                                onSearchQueryChange?.invoke(recentTerm)
+                                                onSelectSearchHistoryQuery(recentTerm)
+                                            }
+                                            .testTag("home_search_history_chip_${recentTerm.lowercase().replace(" ", "_")}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = recentTerm,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isSelectedQuery) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Icon(
+                                                imageVector = Icons.Default.Clear,
+                                                contentDescription = "Remove $recentTerm from recent searches",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable { onDeleteSearchHistoryQuery(recentTerm) }
+                                                    .testTag("delete_search_history_chip_${recentTerm.lowercase().replace(" ", "_")}")
+                                            )
+                                        }
+                                    }
+                                }
+                                item(key = "clear_all_recent_searches") {
+                                    TextButton(
+                                        onClick = onClearSearchHistory,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.testTag("clear_all_search_history_button")
+                                    ) {
+                                        Text(
+                                            text = "Clear",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Sticky Horizontal Category / Folder Filter Bar ("All", "General", "Work", "Personal", "Projects")
                 com.example.ui.components.StickyHorizontalCategoryFilterBar(
                     selectedCategory = selectedCategoryFilter,
-                    onSelectCategory = { selectedCategoryFilter = it },
+                    onSelectCategory = { newCategory ->
+                        selectedCategoryFilter = newCategory
+                        onSelectCategoryFilter?.invoke(newCategory)
+                    },
                     chats = chats,
                     chatCategoryMap = chatCategoryMap,
                     chatTagsMap = chatTagsMap,
                     availableCategories = availableCategories
+                )
+
+                // 2b. Mutually Exclusive Gemini Model Configuration Dropdown Bar
+                com.example.ui.components.HomeGeminiModelTierDropdownBar(
+                    selectedTier = effectiveGeminiModelTier,
+                    onSelectTier = { selected ->
+                        if (onSetGeminiModelTier != null) {
+                            onSetGeminiModelTier(selected)
+                        } else {
+                            com.example.util.AppSettingsManager.setGeminiModelTier(context, selected)
+                        }
+                    }
+                )
+
+                // 3. Compact, Auto-Hiding & Pinnable Chat Profiles Switcher (collapses on scroll, typing, or 4s idle)
+                com.example.ui.components.CompactAutoHideChatProfileBar(
+                    chats = chats,
+                    tagPrefix = "home",
+                    isScrolling = homeListState.isScrollInProgress,
+                    isTyping = isHomeSearchFocused && effectiveSearchQuery.isNotEmpty(),
+                    onSelectProfile = { profileChat ->
+                        if (onSwitchProfile != null) {
+                            onSwitchProfile(profileChat.id, false)
+                        } else {
+                            onSetDefaultWakeChat(profileChat.id)
+                        }
+                    },
+                    onCreateProfile = onCreateChat
                 )
             }
         },
@@ -855,9 +1398,9 @@ fun HomeScreen(
                     testTag = "home_microphone_wake_word_listening_indicator"
                 )
 
-                // Expandable Top Drawer for Cloud Sync, Wake Summary, Radar & Analytics (collapsed by default)
+                // Independent Latched Panel 1: Wake Word Radar Panel (never auto-closed by RMS/heartbeat or backdrop taps)
                 AnimatedVisibility(
-                    visible = isCloudSummaryDrawerExpanded,
+                    visible = effectiveWakeRadarOpen,
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -866,7 +1409,10 @@ fun HomeScreen(
                         tonalElevation = 4.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("home_cloud_summary_drawer")
+                            .testTag("home_wake_radar_panel")
+                            .pointerInput(Unit) {
+                                detectTapGestures { /* Consume surface taps so scrim/backdrop handlers never close panel */ }
+                            }
                     ) {
                         Column(
                             modifier = Modifier
@@ -874,6 +1420,153 @@ fun HomeScreen(
                                 .padding(bottom = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.home_wake_radar_panel_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                IconButton(
+                                    onClick = closeWakeRadarAction,
+                                    modifier = Modifier
+                                        .testTag("home_wake_radar_close_button")
+                                        .minimumInteractiveComponentSize()
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Close Wake Word Radar Panel"
+                                    )
+                                }
+                            }
+
+                            WakeWordListeningStatusBanner(
+                                isListening = isListening && !isSleepMode,
+                                audioRmsDb = audioRmsDb,
+                                activeWakePhrase = chats.firstOrNull { it.isDefaultWakeChat }?.wakeWord ?: "Hey Gemini",
+                                lastHeardText = lastHeardText,
+                                totalVoiceCommands = chats.sumOf { it.totalVoiceCommands }
+                            )
+
+                            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
+                                WakeWordRadarCard(
+                                    isListening = (isHandsFreeActive || isListening) && !isSleepMode,
+                                    audioRmsDb = audioRmsDb,
+                                    statusMessage = statusMessage,
+                                    lastHeardText = lastHeardText,
+                                    onToggleListening = {
+                                        if (isSleepMode) onExitSleepMode() else onToggleListening()
+                                    },
+                                    onOpenWakeSettings = onOpenWakeSettings
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                androidx.compose.material3.FilledTonalButton(
+                                    onClick = onNavigateToWakeWordStudio,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("open_wake_word_studio_button")
+                                        .minimumInteractiveComponentSize()
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Mic,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Wake Studio", style = MaterialTheme.typography.labelMedium)
+                                }
+
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = { if (isSleepMode) onExitSleepMode() else onEnterSleepMode() },
+                                    modifier = Modifier
+                                        .testTag("home_sleep_mode_toggle_button")
+                                        .minimumInteractiveComponentSize()
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSleepMode) Icons.Default.Mic else Icons.Default.MicOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isSleepMode) "Wake Up" else "Sleep",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Independent Latched Panel 2: Analytics & Cloud Summary Drawer (never auto-closed by RMS/heartbeat or backdrop taps)
+                AnimatedVisibility(
+                    visible = effectiveAnalyticsDrawerOpen,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 4.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_analytics_drawer_panel")
+                            .pointerInput(Unit) {
+                                detectTapGestures { /* Consume surface taps so scrim/backdrop handlers never close drawer */ }
+                            }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_cloud_summary_drawer")
+                                .padding(bottom = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.home_analytics_drawer_panel_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                IconButton(
+                                    onClick = closeAnalyticsDrawerAction,
+                                    modifier = Modifier
+                                        .testTag("home_analytics_drawer_close_button")
+                                        .minimumInteractiveComponentSize()
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Close Voice & Session Analytics Drawer"
+                                    )
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -914,7 +1607,10 @@ fun HomeScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
                                         onClick = onSyncNow,
-                                        modifier = Modifier.testTag("cloud_sync_now_button")
+                                        modifier = Modifier
+                                            .testTag("cloud_sync_now_button")
+                                            .minimumInteractiveComponentSize()
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Sync,
@@ -926,7 +1622,10 @@ fun HomeScreen(
                                     if (!userEmail.isNullOrBlank() || !userDisplayName.isNullOrBlank()) {
                                         IconButton(
                                             onClick = onSignOut,
-                                            modifier = Modifier.testTag("google_sign_out_button")
+                                            modifier = Modifier
+                                                .testTag("google_sign_out_button")
+                                                .minimumInteractiveComponentSize()
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Logout,
@@ -938,14 +1637,6 @@ fun HomeScreen(
                                     }
                                 }
                             }
-
-                            WakeWordListeningStatusBanner(
-                                isListening = isListening && !isSleepMode,
-                                audioRmsDb = audioRmsDb,
-                                activeWakePhrase = chats.firstOrNull { it.isDefaultWakeChat }?.wakeWord ?: "Hey Gemini",
-                                lastHeardText = lastHeardText,
-                                totalVoiceCommands = chats.sumOf { it.totalVoiceCommands }
-                            )
 
                             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
                                 WebSearchAndHistoryBar(
@@ -962,77 +1653,13 @@ fun HomeScreen(
                                     onTextInputFocusChanged = onTextInputFocusChanged
                                 )
                             }
-
-                            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-                                WakeWordRadarCard(
-                                    isListening = (isHandsFreeActive || isListening) && !isSleepMode,
-                                    audioRmsDb = audioRmsDb,
-                                    statusMessage = statusMessage,
-                                    lastHeardText = lastHeardText,
-                                    onToggleListening = {
-                                        if (isSleepMode) onExitSleepMode() else onToggleListening()
-                                    },
-                                    onOpenWakeSettings = onOpenWakeSettings
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                androidx.compose.material3.FilledTonalButton(
-                                    onClick = onNavigateToWakeWordStudio,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("open_wake_word_studio_button"),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Mic,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Wake Studio", style = MaterialTheme.typography.labelMedium)
-                                }
-
-                                androidx.compose.material3.OutlinedButton(
-                                    onClick = { isAnalyticsSectionExpanded = !isAnalyticsSectionExpanded },
-                                    modifier = Modifier.testTag("home_toggle_analytics_charts_button"),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = if (isAnalyticsSectionExpanded) "Hide Charts" else "Show Charts",
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
-
-                                androidx.compose.material3.OutlinedButton(
-                                    onClick = { if (isSleepMode) onExitSleepMode() else onEnterSleepMode() },
-                                    modifier = Modifier.testTag("home_sleep_mode_toggle_button"),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isSleepMode) Icons.Default.Mic else Icons.Default.MicOff,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = if (isSleepMode) "Wake Up" else "Sleep",
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
-                            }
                         }
                     }
                 }
 
                 // Maximized Conversation Threads Viewport
                 LazyColumn(
+                    state = homeListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -1045,7 +1672,7 @@ fun HomeScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (isCloudSummaryDrawerExpanded && isAnalyticsSectionExpanded) {
+                    if (effectiveAnalyticsDrawerOpen) {
                         item(key = "wake_session_bar_chart_dashboard") {
                             WakeWordSessionBarChartCard(
                                 chats = chats,
@@ -1083,6 +1710,22 @@ fun HomeScreen(
                             chats = chats,
                             chatCategoryMap = chatCategoryMap,
                             onSelectChat = onSelectChat
+                        )
+                    }
+
+                    // Device Contact List Integration & Contact Conversation Management
+                    item(key = "home_contact_chats_management_card") {
+                        com.example.ui.components.ContactChatsManagementCard(
+                            savedContacts = savedContacts,
+                            chats = chats,
+                            allMessages = allMessages,
+                            pinnedChatIds = pinnedChatIds,
+                            onLaunchSystemContactPicker = onLaunchSystemContactPicker,
+                            onOpenOrInitiateContactChat = onOpenOrInitiateContactChat,
+                            onAddManualContactChat = onAddManualContactChat,
+                            onTogglePinContactChat = onTogglePinContactChat,
+                            onDeleteContactProfile = onDeleteContactProfile,
+                            onNavigateToHistory = onNavigateToHistory
                         )
                     }
 
@@ -1182,10 +1825,21 @@ fun HomeScreen(
                         }
                     }
 
+                    if (isBatteryOptimizationBannerVisible && batteryOptimizationStatus?.isRestricted == true) {
+                        item(key = "home_battery_optimization_banner") {
+                            com.example.ui.components.BatteryOptimizationWarningBanner(
+                                statusSummary = batteryOptimizationStatus.statusSummary,
+                                onOpenBatterySettings = { onOpenBatterySettings?.invoke() },
+                                onShowDetailsDialog = onShowBatteryDetailsDialog,
+                                onDismiss = { onDismissBatteryBanner?.invoke() }
+                            )
+                        }
+                    }
+
                     if (chats.isEmpty()) {
-                        item {
-                            EmptyChatsPlaceholder(
-                                onCreateChat = onCreateChat,
+                        item(key = "home_empty_state_view") {
+                            com.example.ui.components.EmptyStateView(
+                                onCreateNewChat = onCreateChat,
                                 onOpenImportDialog = onOpenImportDialog
                             )
                         }
@@ -1197,20 +1851,42 @@ fun HomeScreen(
                             val isRunning = activeTimerChatIds.contains(chat.id)
                             val seconds = liveTrackedSeconds[chat.id] ?: chat.totalTrackedSeconds
                             val isPinned = chat.isPinned || pinnedChatIds.contains(chat.id)
+                            val effectiveCategory = chatCategoryMap[chat.id]?.takeIf { it.isNotBlank() }
+                                ?: chat.category.ifBlank { "General" }
+                            val cleanSearch = effectiveSearchQuery.trim()
+                            val matchedSnippet = if (cleanSearch.isNotBlank()) {
+                                deepSearchMessageSnippets[chat.id]
+                                    ?: allMessages.firstOrNull {
+                                        it.chatId == chat.id && it.content.contains(cleanSearch, ignoreCase = true)
+                                    }?.content?.replace('\n', ' ')?.take(90)
+                            } else null
+                            val chatReminders = activeRemindersByChatId[chat.id].orEmpty()
                             ChatSessionCard(
                                 chat = chat,
                                 trackedSeconds = seconds,
                                 isTimerRunning = isRunning,
                                 isPinned = isPinned,
-                                category = chatCategoryMap[chat.id],
+                                category = effectiveCategory,
+                                availableFolders = availableCategories,
                                 tags = chatTagsMap[chat.id].orEmpty(),
-                                onClick = { onSelectChat(chat.id) },
+                                matchedMessageSnippet = matchedSnippet,
+                                activeReminders = chatReminders,
+                                onClick = {
+                                    if (cleanSearch.isNotBlank()) {
+                                        onRecordSearchQuery(cleanSearch)
+                                    }
+                                    onSelectChat(chat.id)
+                                },
                                 onTogglePin = { onTogglePinChat(chat.id) },
                                 onEdit = { onEditChat(chat) },
                                 onDelete = { onDeleteChat(chat.id) },
                                 onSetDefault = { onSetDefaultWakeChat(chat.id) },
+                                onAssignFolder = { newFolder ->
+                                    onAssignChatFolder(chat.id, newFolder)
+                                },
                                 onToggleTimer = { onToggleChatTimer(chat.id) },
-                                onResetTimer = { onResetChatTimer(chat.id) }
+                                onResetTimer = { onResetChatTimer(chat.id) },
+                                onClearChannelHistory = { chatPendingClearChannelHistory = chat }
                             )
                         }
                     }
@@ -1239,6 +1915,31 @@ fun HomeScreen(
                     .padding(end = 2.dp)
             )
         }
+    }
+
+    if (!hasGlobalDrawerHost) {
+        com.example.ui.components.MainLeftNavigationSidePanel(
+            isOpen = isStandaloneLeftDrawerOpen,
+            currentScreen = com.example.Screen.Home,
+            activeChatId = chats.firstOrNull { it.isDefaultWakeChat }?.id ?: chats.firstOrNull()?.id,
+            onNavigate = { targetScreen ->
+                when (targetScreen) {
+                    is com.example.Screen.Home -> Unit
+                    is com.example.Screen.Settings -> onNavigateToSettings()
+                    is com.example.Screen.WakeWordStudio -> onNavigateToWakeWordStudio()
+                    is com.example.Screen.History -> onNavigateToHistory()
+                    is com.example.Screen.VoiceInteractionHistory ->
+                        (onNavigateToVoiceInteractionHistory ?: onNavigateToHistory).invoke()
+                    is com.example.Screen.DiagnosticLog -> onNavigateToDiagnostics()
+                    is com.example.Screen.CloudBackupVault -> onOpenCloudBackupVault()
+                    is com.example.Screen.Chat -> onSelectChat(targetScreen.chatId)
+                }
+            },
+            onQuitExit = onPowerExit,
+            onDismiss = { com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer() },
+            signedInEmailOverride = userEmail
+        )
+    }
     }
 }
 
@@ -1354,6 +2055,7 @@ fun WakeWordRadarCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatSessionCard(
     chat: ChatSession,
@@ -1361,16 +2063,24 @@ fun ChatSessionCard(
     isTimerRunning: Boolean = false,
     isPinned: Boolean = false,
     category: String? = null,
+    availableFolders: List<String> = listOf("General", "Work", "Personal", "Projects"),
     tags: Set<String> = emptySet(),
+    matchedMessageSnippet: String? = null,
+    activeReminders: List<com.example.reminder.ChatReminder> = emptyList(),
     onClick: () -> Unit,
     onTogglePin: () -> Unit = {},
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onSetDefault: () -> Unit,
+    onAssignFolder: (String) -> Unit = {},
     onToggleTimer: () -> Unit = {},
-    onResetTimer: () -> Unit = {}
+    onResetTimer: () -> Unit = {},
+    onClearChannelHistory: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var showFolderDialog by remember { mutableStateOf(false) }
+    val effectiveFolder = category?.trim()?.takeIf { it.isNotBlank() }
+        ?: chat.category.trim().ifBlank { "General" }
     val accentColor = remember(chat.themeColorHex) {
         try {
             Color(android.graphics.Color.parseColor(chat.themeColorHex.trim()))
@@ -1379,9 +2089,120 @@ fun ChatSessionCard(
         }
     }
 
+    if (showFolderDialog) {
+        val folderChoices = remember(availableFolders, effectiveFolder) {
+            (listOf("General", "Work", "Personal", "Projects") + availableFolders + listOf(effectiveFolder))
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+        }
+        var customFolderInput by remember { mutableStateOf("") }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showFolderDialog = false },
+            modifier = Modifier.testTag("assign_folder_dialog_${chat.id}"),
+            title = {
+                Text(
+                    text = "Assign Folder for \"${chat.title}\"",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Select a folder or enter a custom category:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    folderChoices.forEach { folderOption ->
+                        val isCurrent = folderOption.equals(effectiveFolder, ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isCurrent) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onAssignFolder(folderOption)
+                                    showFolderDialog = false
+                                }
+                                .testTag("assign_folder_option_${chat.id}_${folderOption.lowercase()}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Folder,
+                                        contentDescription = null,
+                                        tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = folderOption,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    )
+                                }
+                                if (isCurrent) {
+                                    Text(
+                                        text = "Active",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customFolderInput,
+                        onValueChange = { customFolderInput = it },
+                        placeholder = { Text("Or new folder name...") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("assign_custom_folder_input_${chat.id}")
+                    )
+                }
+            },
+            confirmButton = {
+                if (customFolderInput.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            onAssignFolder(customFolderInput.trim())
+                            showFolderDialog = false
+                        },
+                        modifier = Modifier.testTag("assign_custom_folder_save_${chat.id}")
+                    ) {
+                        Text("Save Folder")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFolderDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { showFolderDialog = true }
+            )
             .testTag("chat_card_${chat.id}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
@@ -1395,8 +2216,7 @@ fun ChatSessionCard(
             isPinned -> androidx.compose.foundation.BorderStroke(1.5.dp, accentColor.copy(alpha = 0.8f))
             chat.isDefaultWakeChat -> androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
             else -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-        },
-        onClick = onClick
+        }
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -1466,6 +2286,30 @@ fun ChatSessionCard(
                         }
                     }
 
+                    // Auto-Generated Chat Summary Subtitle (3-5 words)
+                    if (!chat.summary.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.testTag("home_chat_summary_${chat.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Auto Summary",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = chat.summary,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1508,20 +2352,20 @@ fun ChatSessionCard(
                             )
                         }
 
-                        if (!category.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "📁 $category",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
+                                .clickable { showFolderDialog = true }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .testTag("chat_folder_badge_${chat.id}")
+                        ) {
+                            Text(
+                                text = "📁 $effectiveFolder",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
                         }
 
                         if (chat.isDefaultWakeChat) {
@@ -1545,6 +2389,58 @@ fun ChatSessionCard(
                                     text = "#$tag",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    }
+
+                    if (activeReminders.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+                            modifier = Modifier.testTag("home_chat_reminder_badge_${chat.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "⏰ ${activeReminders.size} Reminder${if (activeReminders.size == 1) "" else "s"}: ${activeReminders.first().taskText}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (!matchedMessageSnippet.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.testTag("home_chat_deep_search_snippet_${chat.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "Matched message: \"$matchedMessageSnippet\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 2,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -1596,6 +2492,15 @@ fun ChatSessionCard(
                             }
                         )
                         DropdownMenuItem(
+                            text = { Text("Change Folder ($effectiveFolder)...") },
+                            leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                            modifier = Modifier.testTag("chat_menu_change_folder_${chat.id}"),
+                            onClick = {
+                                menuExpanded = false
+                                showFolderDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text(if (isPinned) "Unpin from Top" else "Pin to Top of List") },
                             leadingIcon = {
                                 Icon(
@@ -1626,6 +2531,21 @@ fun ChatSessionCard(
                             onClick = {
                                 menuExpanded = false
                                 onEdit()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Clear Channel History", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.DeleteSweep,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            modifier = Modifier.testTag("chat_menu_clear_channel_history_${chat.id}"),
+                            onClick = {
+                                menuExpanded = false
+                                onClearChannelHistory()
                             }
                         )
                         DropdownMenuItem(
@@ -1725,56 +2645,10 @@ fun EmptyChatsPlaceholder(
     onCreateChat: () -> Unit,
     onOpenImportDialog: () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Hearing,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(48.dp)
-            )
-            Text(
-                text = "No chats yet",
-                style = MaterialTheme.typography.titleMedium
-            )
-            Text(
-                text = "Create a new Gemini chat with a custom wake word, or import a preexisting chat from standard Gemini.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = onCreateChat,
-                    modifier = Modifier.testTag("empty_create_chat_button")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("New Chat")
-                }
-                androidx.compose.material3.OutlinedButton(
-                    onClick = onOpenImportDialog,
-                    modifier = Modifier.testTag("empty_import_chat_button")
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Import Chat")
-                }
-            }
-        }
-    }
+    com.example.ui.components.EmptyStateView(
+        onCreateNewChat = onCreateChat,
+        onOpenImportDialog = onOpenImportDialog
+    )
 }
 
 

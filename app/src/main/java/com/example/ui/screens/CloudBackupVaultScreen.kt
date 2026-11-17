@@ -41,12 +41,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,14 +60,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.firebase.FirestoreChatDoc
 import com.example.data.firebase.FirestoreMessageDoc
 import com.example.data.model.ChatSession
+import com.example.ui.RestoredChatSnackbarEvent
 import com.example.ui.components.getIconForName
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -84,9 +93,31 @@ fun CloudBackupVaultScreen(
     onSignOut: () -> Unit,
     onRestoreToDevice: (FirestoreChatDoc) -> Unit,
     onDeleteFromCloud: (FirestoreChatDoc) -> Unit,
-    onSelectWakeTargetChat: (FirestoreChatDoc) -> Unit = {}
+    onSelectWakeTargetChat: (FirestoreChatDoc) -> Unit = {},
+    restoredChatEvent: RestoredChatSnackbarEvent? = null,
+    onConsumeRestoredChatEvent: () -> Unit = {},
+    onOpenRestoredChatInIdleMode: (Long) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
+
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(restoredChatEvent?.eventId) {
+        val event = restoredChatEvent ?: return@LaunchedEffect
+        val message = context.getString(R.string.restored_chat_snackbar_message, event.chatTitle)
+        val actionLabel = context.getString(R.string.restored_chat_snackbar_action_open)
+        onConsumeRestoredChatEvent()
+        val result = snackbarHostState.showSnackbar(
+            message = message,
+            actionLabel = actionLabel,
+            withDismissAction = true,
+            duration = SnackbarDuration.Long
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            onOpenRestoredChatInIdleMode(event.chatId)
+        }
+    }
 
     var chatPendingCloudDelete by remember { mutableStateOf<FirestoreChatDoc?>(null) }
     var showWakeTargetSelectorTab by remember { mutableStateOf(false) }
@@ -139,6 +170,12 @@ fun CloudBackupVaultScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.testTag("cloud_vault_snackbar_host")
+            )
+        },
         topBar = {
             TopAppBar(
                 navigationIcon = {

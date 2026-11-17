@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -15,11 +16,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ai.ActiveKeyType
 import com.example.cache.BufferMetrics
 import com.example.data.model.ChatSession
@@ -61,9 +64,26 @@ fun GeminiControlSheet(
     onSavePrimaryApiKey: (String) -> Unit = {},
     onSaveBackupApiKey: (String) -> Unit = {},
     onToggleActiveKey: () -> Unit = {},
+    geminiModelTier: com.example.util.GeminiModelTier? = null,
+    onSetGeminiModelTier: ((com.example.util.GeminiModelTier) -> Unit)? = null,
+    useGoogleSearch: Boolean = false,
+    onToggleGoogleSearch: (Boolean) -> Unit = {},
+    useGoogleMaps: Boolean = false,
+    onToggleGoogleMaps: (Boolean) -> Unit = {},
+    onOpenImageGen: () -> Unit = {},
+    onAttachPhoto: () -> Unit = {},
+    onAttachVideo: () -> Unit = {},
+    assistantVoiceEnabled: Boolean = true,
+    onToggleAssistantVoice: (Boolean) -> Unit = {},
+    assistantVoiceVolume: Float = 1.0f,
+    onSetAssistantVoiceVolume: (Float) -> Unit = {},
+    onOpenUniversalClockDrawer: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val globalModelTier by com.example.util.AppSettingsManager.geminiModelTier.collectAsState()
+    val effectiveModelTier = geminiModelTier ?: globalModelTier
     val clipboardManager = LocalClipboardManager.current
     var primaryKeyDraft by remember(primaryApiKey) { mutableStateOf(primaryApiKey) }
     var backupKeyDraft by remember(backupApiKey) { mutableStateOf(backupApiKey) }
@@ -104,6 +124,254 @@ fun GeminiControlSheet(
                     contentDescription = "Close Settings",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // 00. Compact Workspace & Profile Chrome Visibility / Pin Controls
+        val isNexusTabVisible by com.example.util.AppSettingsManager.nexusTabVisible.collectAsState()
+        val isNexusQuickBarVisible by com.example.util.AppSettingsManager.nexusQuickBarVisible.collectAsState()
+        val isChatProfileVisible by com.example.util.AppSettingsManager.chatProfileTabVisible.collectAsState()
+        val isChatProfilePinned by com.example.util.AppSettingsManager.chatProfileTabPinned.collectAsState()
+
+        ControlSection(
+            title = stringResource(R.string.control_sheet_chrome_section_title),
+            icon = Icons.Default.Workspaces
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.control_sheet_nexus_tab_title),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        text = stringResource(R.string.control_sheet_nexus_tab_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = isNexusTabVisible,
+                    onCheckedChange = { visible ->
+                        com.example.util.AppSettingsManager.setNexusTabVisible(context, visible)
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("control_sheet_nexus_tab_switch")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.control_sheet_nexus_quick_bar_title),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        text = stringResource(R.string.control_sheet_nexus_quick_bar_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = isNexusQuickBarVisible,
+                    onCheckedChange = { visible ->
+                        com.example.util.AppSettingsManager.setNexusQuickBarVisible(context, visible)
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("control_sheet_nexus_quick_bar_switch")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.control_sheet_profile_tab_title),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        text = stringResource(R.string.control_sheet_profile_tab_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = isChatProfileVisible,
+                    onCheckedChange = { visible ->
+                        com.example.util.AppSettingsManager.setChatProfileTabVisible(context, visible)
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("control_sheet_profile_tab_switch")
+                )
+            }
+
+            if (isChatProfileVisible) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.control_sheet_profile_pin_title),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = stringResource(R.string.control_sheet_profile_pin_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = isChatProfilePinned,
+                        onCheckedChange = { pinned ->
+                            com.example.util.AppSettingsManager.setChatProfileTabPinned(context, pinned)
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("control_sheet_profile_pin_switch")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            val chatTextSizeMode by com.example.util.AppSettingsManager.chatTextSizeMode.collectAsState()
+            ChatTextSizeSelectorRow(
+                selectedMode = chatTextSizeMode,
+                onSelectMode = { mode ->
+                    com.example.util.AppSettingsManager.setChatTextSizeMode(context, mode)
+                },
+                testTagPrefix = "control_sheet"
+            )
+        }
+
+        // 0a. Gemini Model Tier Configuration ("Add Gemini intelligence", "Enable high thinking", "Add low-latency responses")
+        GeminiModelTierSettingsCard(
+            selectedTier = effectiveModelTier,
+            onSelectTier = { tier ->
+                if (onSetGeminiModelTier != null) {
+                    onSetGeminiModelTier(tier)
+                } else {
+                    com.example.util.AppSettingsManager.setGeminiModelTier(context, tier)
+                }
+            },
+            testTagPrefix = "control_sheet"
+        )
+
+        // 0b. Grounding & Tools (Google Search & Maps)
+        ControlSection(title = "Grounding & Tools", icon = Icons.Default.Public) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Use Google Search data", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Query the live web for up-to-date info",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = useGoogleSearch,
+                    onCheckedChange = onToggleGoogleSearch,
+                    modifier = Modifier.testTag("control_sheet_google_search_switch")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Use Google Maps data", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Fetch location details and navigation",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = useGoogleMaps,
+                    onCheckedChange = onToggleGoogleMaps,
+                    modifier = Modifier.testTag("control_sheet_google_maps_switch")
+                )
+            }
+        }
+
+        // 0c. Multimodal & Vision (Image Generation & Media Analysis)
+        ControlSection(title = "Multimodal & Vision", icon = Icons.Default.AutoAwesome) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onOpenImageGen,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("control_sheet_generate_image_button"),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Icon(Icons.Default.Image, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Create & Edit Images")
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onAttachPhoto,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("control_sheet_attach_photo_button"),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Analyze Photo", fontSize = 12.sp)
+                    }
+
+                    FilledTonalButton(
+                        onClick = onAttachVideo,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("control_sheet_attach_video_button"),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Icon(Icons.Default.VideoFile, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Analyze Video", fontSize = 12.sp)
+                    }
+                }
             }
         }
 
@@ -210,27 +478,13 @@ fun GeminiControlSheet(
             }
         }
 
-        // 1. Hands-Free & Wake Word Section
+        // 1. Hands-Free & Wake Word Section (Permission-gated RECORD_AUDIO Hands-Free Radar Switch)
         ControlSection(title = "Voice & Hands-Free", icon = Icons.Default.Hearing) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Hands-Free Standby", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "Auto-resume listening after Gemini speaks",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = isHandsFreeActive,
-                    onCheckedChange = onToggleHandsFree,
-                    modifier = Modifier.testTag("control_sheet_hands_free_switch")
-                )
-            }
+            HandsFreeRadarSwitchRow(
+                isHandsFreeModeEnabled = isHandsFreeActive,
+                onSetHandsFreeModeEnabled = onToggleHandsFree,
+                switchTestTag = "control_sheet_hands_free_switch"
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -257,7 +511,52 @@ fun GeminiControlSheet(
                     .fillMaxWidth()
                     .testTag("control_sheet_sensitivity_slider")
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Assistant Voice Responses", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Spoken audio output for replies",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = assistantVoiceEnabled,
+                    onCheckedChange = onToggleAssistantVoice,
+                    modifier = Modifier.testTag("control_sheet_assistant_voice_switch")
+                )
+            }
+
+            if (assistantVoiceEnabled) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Assistant Voice Volume", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "${(assistantVoiceVolume * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Slider(
+                    value = assistantVoiceVolume,
+                    onValueChange = onSetAssistantVoiceVolume,
+                    valueRange = 0f..1f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("control_sheet_assistant_volume_slider")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
             FilledTonalButton(
                 onClick = onOpenSettingsScreen,
                 modifier = Modifier
@@ -366,15 +665,34 @@ fun GeminiControlSheet(
             }
         }
 
-        // 3. Telemetry: Clock & Stopwatch
-        ControlSection(title = "Session Telemetry", icon = Icons.Default.Timer) {
-            ScreenClockCard(
-                stopwatchSeconds = stopwatchSeconds,
-                isStopwatchRunning = isStopwatchRunning,
-                accentColor = MaterialTheme.colorScheme.primary,
-                onToggleStopwatch = onToggleStopwatch,
-                onResetStopwatch = onResetStopwatch
+        // 3. Telemetry: Relocated to Universal Quick-Action Clock & Tracker Drawer
+        val drawerActions = LocalGlobalDrawerActions.current
+        ControlSection(title = "Universal Clock & Programmable Tracker", icon = Icons.Default.Timer) {
+            Text(
+                text = "System Clock, Active Stopwatch, Subscriptions, Expiring Coupons, and Voice Tracked Variables now slide out from any screen in the Universal Quick-Action Drawer.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            FilledTonalButton(
+                onClick = {
+                    onDismiss()
+                    if (onOpenUniversalClockDrawer != null) {
+                        onOpenUniversalClockDrawer()
+                    } else {
+                        drawerActions.openRightQuickActionDrawer()
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("control_sheet_open_universal_clock_drawer_btn")
+            ) {
+                Icon(Icons.Default.AccessTime, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Open Clock & Tracker Quick-Action Drawer")
+            }
         }
 
         // 4. Infrastructure: Coupler & Bridge

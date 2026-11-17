@@ -72,6 +72,7 @@ fun VoiceWaveformVisualizer(
     barCount: Int = 24,
     height: Dp = 56.dp
 ) {
+    val safeRmsDb = if (audioRmsDb.isNaN() || audioRmsDb.isInfinite()) 0f else audioRmsDb
     val infiniteTransition = rememberInfiniteTransition(label = "wave_ambient")
     val phase by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -85,7 +86,7 @@ fun VoiceWaveformVisualizer(
 
     // Primary spring-physics amplitude tracker (bouncy, responsive attack & organic decay)
     val springRms by animateFloatAsState(
-        targetValue = if (isListening) audioRmsDb.coerceIn(0f, 10f) else 0f,
+        targetValue = if (isListening) safeRmsDb.coerceIn(0f, 10f) else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
             stiffness = Spring.StiffnessMediumLow
@@ -95,8 +96,8 @@ fun VoiceWaveformVisualizer(
 
     // Secondary trailing spring envelope for fluid harmonic ripple across outer bars
     val trailingSpringRms = remember { Animatable(0f) }
-    LaunchedEffect(audioRmsDb, isListening) {
-        val target = if (isListening) audioRmsDb.coerceIn(0f, 10f) else 0f
+    LaunchedEffect(safeRmsDb, isListening) {
+        val target = if (isListening) safeRmsDb.coerceIn(0f, 10f) else 0f
         trailingSpringRms.animateTo(
             targetValue = target,
             animationSpec = spring(
@@ -114,9 +115,12 @@ fun VoiceWaveformVisualizer(
     ) {
         val canvasWidth = size.width
         val canvasHeight = size.height
+        if (canvasWidth <= 1f || canvasHeight <= 1f) return@Canvas
         val safeBars = barCount.coerceAtLeast(3)
         val centerY = canvasHeight / 2f
-        val barWidth = (canvasWidth / (safeBars * 1.65f)).coerceIn(2.5f, 10f)
+        val maxBarW = maxOf(1f, minOf(10f, canvasWidth / safeBars))
+        val minBarW = minOf(2.5f, maxBarW)
+        val barWidth = (canvasWidth / (safeBars * 1.65f)).coerceIn(minBarW, maxBarW)
         val gap = if (safeBars > 1) {
             ((canvasWidth - (safeBars * barWidth)) / (safeBars - 1)).coerceAtLeast(1.5f)
         } else {
@@ -159,9 +163,14 @@ fun VoiceWaveformVisualizer(
                 val rmsFactor = (blendedRms / 10f).coerceIn(0f, 1.15f)
                 val subtleListeningFloor = canvasHeight * (0.20f + 0.16f * combinedWave * centerEnvelope)
                 val dynamicVoiceSurge = (canvasHeight * 0.72f) * rmsFactor * (0.45f + 0.55f * combinedWave) * centerEnvelope
-                (subtleListeningFloor + dynamicVoiceSurge).coerceIn(4f, canvasHeight)
+                val minH = minOf(4f, canvasHeight)
+                val maxH = maxOf(minH, canvasHeight)
+                (subtleListeningFloor + dynamicVoiceSurge).coerceIn(minH, maxH)
             } else {
-                (canvasHeight * 0.14f * combinedWave + 3f).coerceIn(3f, canvasHeight * 0.28f)
+                val targetIdleMax = (canvasHeight * 0.28f).coerceAtLeast(1f)
+                val minH = minOf(3f, targetIdleMax)
+                val maxH = maxOf(minH, targetIdleMax)
+                (canvasHeight * 0.14f * combinedWave + minH).coerceIn(minH, maxH)
             }
 
             val x = i * (barWidth + gap)
@@ -262,10 +271,10 @@ fun WakeWordListeningStatusBanner(
     totalVoiceCommands: Int = 0,
     modifier: Modifier = Modifier
 ) {
+    val safeRmsDb = if (audioRmsDb.isNaN() || audioRmsDb.isInfinite()) 0f else audioRmsDb
     AnimatedVisibility(
         visible = isListening,
-        enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-            expandVertically(spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)),
+        enter = fadeIn(tween(180)) + expandVertically(tween(180)),
         exit = fadeOut(tween(150)) + shrinkVertically(tween(150))
     ) {
         Surface(
@@ -290,7 +299,7 @@ fun WakeWordListeningStatusBanner(
                 ) {
                     SubtleWakeWordWaveformPill(
                         isListening = isListening,
-                        audioRmsDb = audioRmsDb,
+                        audioRmsDb = safeRmsDb,
                         barCount = 11,
                         waveformWidth = 52.dp,
                         waveformHeight = 16.dp
@@ -372,10 +381,10 @@ fun ActiveWakeWordListeningOverlay(
         label = "border_glow_alpha"
     )
 
+    val safeRmsDb = if (audioRmsDb.isNaN() || audioRmsDb.isInfinite()) 0f else audioRmsDb
     AnimatedVisibility(
         visible = isActivelyListening,
-        enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-            expandVertically(spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)),
+        enter = fadeIn(tween(180)) + expandVertically(tween(180)),
         exit = fadeOut(tween(180)) + shrinkVertically(tween(180)),
         modifier = modifier
     ) {
@@ -415,6 +424,7 @@ fun ActiveWakeWordListeningOverlay(
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(modifier = Modifier.size(14.dp)) {
+                        if (size.minDimension <= 1f) return@Canvas
                         drawCircle(
                             color = Color(0xFF38BDF8).copy(alpha = pulseAlpha),
                             radius = (size.minDimension / 2f) * pulseScale
@@ -429,7 +439,7 @@ fun ActiveWakeWordListeningOverlay(
                 // Live spring-physics mini waveform
                 VoiceWaveformVisualizer(
                     isListening = isActivelyListening,
-                    audioRmsDb = audioRmsDb,
+                    audioRmsDb = safeRmsDb,
                     barCount = 7,
                     height = 14.dp,
                     modifier = Modifier.width(32.dp)
@@ -491,9 +501,10 @@ fun MicrophoneWakeWordListeningIndicator(
         label = "secondary_ripple_progress"
     )
 
+    val safeRmsDb = if (audioRmsDb.isNaN() || audioRmsDb.isInfinite()) 0f else audioRmsDb
     // Breathing microphone icon scale modulated by live audioRmsDb energy
-    val normalizedRms = remember(isMicrophoneActiveAndListening, audioRmsDb) {
-        if (!isMicrophoneActiveAndListening) 0f else ((audioRmsDb + 2f) / 12f).coerceIn(0.05f, 1f)
+    val normalizedRms = remember(isMicrophoneActiveAndListening, safeRmsDb) {
+        if (!isMicrophoneActiveAndListening) 0f else ((safeRmsDb + 2f) / 12f).coerceIn(0.05f, 1f)
     }
     val smoothedRms by animateFloatAsState(
         targetValue = normalizedRms,
@@ -517,8 +528,7 @@ fun MicrophoneWakeWordListeningIndicator(
 
     AnimatedVisibility(
         visible = shouldShow,
-        enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-            expandVertically(spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)),
+        enter = fadeIn(tween(180)) + expandVertically(tween(180)),
         exit = fadeOut(tween(180)) + shrinkVertically(tween(180)),
         modifier = modifier
     ) {
@@ -741,8 +751,9 @@ fun WakeWordScreenPulseAnimation(
         label = "screen_pulse_edge_glow"
     )
 
+    val safeRmsDb = if (audioRmsDb.isNaN() || audioRmsDb.isInfinite()) 0f else audioRmsDb
     val rmsBoost by animateFloatAsState(
-        targetValue = if (isActivelyListening) (audioRmsDb / 10f).coerceIn(0f, 1f) else 0f,
+        targetValue = if (isActivelyListening) (safeRmsDb / 10f).coerceIn(0f, 1f) else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
             stiffness = Spring.StiffnessMediumLow
@@ -752,8 +763,7 @@ fun WakeWordScreenPulseAnimation(
 
     AnimatedVisibility(
         visible = isActivelyListening,
-        enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-            expandVertically(spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)),
+        enter = fadeIn(tween(180)) + expandVertically(tween(180)),
         exit = fadeOut(tween(180)) + shrinkVertically(tween(180)),
         modifier = modifier
     ) {
@@ -913,8 +923,7 @@ fun WakeWordGlowingStatusWidget(
     val shouldDisplay = isActivelyListening || !hideWhenInactive
     AnimatedVisibility(
         visible = shouldDisplay,
-        enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-            expandVertically(spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)),
+        enter = fadeIn(tween(160)) + expandVertically(tween(160)),
         exit = fadeOut(tween(160)) + shrinkVertically(tween(160)),
         modifier = modifier
     ) {

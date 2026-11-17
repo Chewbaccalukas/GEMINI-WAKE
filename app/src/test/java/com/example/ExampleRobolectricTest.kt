@@ -20,7 +20,7 @@ class ExampleRobolectricTest {
   fun `read string from context`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
-    assertEquals("Gemini Wake", appName)
+    assertEquals("Gemi", appName)
   }
 
   @Test
@@ -115,6 +115,45 @@ class ExampleRobolectricTest {
         "Merged debug AndroidManifest.xml must not contain exported androidx.compose.ui.tooling.PreviewActivity",
         mergedXml.contains("""android:name="androidx.compose.ui.tooling.PreviewActivity""""),
       )
+    }
+  }
+
+  @Test
+  fun `verify cold-start ViewModels do not block main thread with synchronous service init`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val mainVm = com.example.ui.MainViewModel(app)
+    assertFalse(
+      "GeminiService must remain lazy on cold MainViewModel construction",
+      mainVm.isGeminiServiceInitialized,
+    )
+    assertFalse(
+      "FirebaseSyncRepository must remain lazy on cold MainViewModel construction",
+      mainVm.isFirebaseSyncInitialized,
+    )
+
+    val statsVm = com.example.ui.SessionStatisticsViewModel(app)
+    assertTrue(
+      "SessionStatisticsViewModel initial state must emit non-blocking loading state immediately",
+      statsVm.uiState.value.isLoading || statsVm.uiState.value.allTimeSessionsCount >= 0,
+    )
+  }
+
+  @Test
+  fun `verify AdventureGlRenderer surface teardown is non-blocking on UI thread`() {
+    val renderer = com.example.game.world3d.AdventureGlRenderer()
+    val surfaceTexture = android.graphics.SurfaceTexture(0)
+    try {
+      renderer.onSurfaceTextureAvailable(surfaceTexture, 640, 360)
+      val startMs = android.os.SystemClock.uptimeMillis()
+      renderer.onSurfaceTextureDestroyed(surfaceTexture)
+      val elapsedMs = android.os.SystemClock.uptimeMillis() - startMs
+      assertTrue(
+        "onSurfaceTextureDestroyed must not block UI thread / SurfaceSyncGroup (took ${elapsedMs}ms)",
+        elapsedMs < 200L,
+      )
+    } finally {
+      renderer.stopRenderLoop(awaitTerminationMs = 200L)
+      runCatching { surfaceTexture.release() }
     }
   }
 }

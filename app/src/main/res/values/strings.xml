@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Gemini Wake</string>
+    <string name="app_name">Gemi</string>
     <string name="settings_simulate_wake_word_button">Simulate Wake Word Detection</string>
     <string name="settings_simulate_wake_word_flow_button">Simulate Wake Word Detection Flow</string>
     <string name="settings_simulate_wake_word_subtitle">Simulates the wake word detection flow to verify microphone pre-roll, phrase matching, and synchronous handoff without speaking out loud</string>
@@ -9,7 +9,309 @@
     <string name="settings_screen_off_battery_saver_title">Screen-Off Battery Saver (Reduced Polling)</string>
     <string name="settings_screen_off_battery_saver_subtitle">Reduces wake word detection polling frequency from 60ms to 450ms when the screen is off to save battery</string>
     <string name="wake_word_glowing_widget_active_label">Wake Listener Active &amp; Glowing</string>
+    <string name="nexus_workspace_title">Nexus Workspace</string>
+    <string name="nexus_pill_label">Nexus</string>
+    <string name="nexus_tab_files">Files</string>
+    <string name="nexus_tab_converter">Convert</string>
+    <string name="nexus_tab_vault">Vault &amp; Tasks</string>
+    <string name="nexus_tab_sync">Cloud Sync</string>
+    <string name="nexus_vault_biometric_title">Unlock Gemi Nexus Vault</string>
+    <string name="nexus_vault_biometric_subtitle">Authenticate with Samsung Pass / Biometrics on Galaxy Note 20 5G</string>
+    <string name="nexus_vault_cancel">Use PIN or TOTP</string>
+    <string name="adventure_3d_tab_title">3D World</string>
+    <string name="adventure_3d_hud_title">3D Camera &amp; Pacing</string>
+    <string name="adventure_3d_split_pane_toggle">Toggle 3D Split Viewport</string>
+    <string name="adventure_3d_floating_hud_toggle">Toggle Floating Camera HUD</string>
+    <string name="adventure_3d_generate_video_skybox">Stream Video Skybox</string>
+    <string name="adventure_3d_coop_realm_placeholder">Party Realm Code</string>
+    <string name="settings_local_studio_storage_limit_title">Local Studio Storage Limit</string>
+    <string name="settings_local_studio_storage_limit_subtitle">Triggers automatic Google Drive upload when cache exceeds this limit.</string>
+    <string name="settings_local_studio_storage_limit_mb_value">%1$d MB</string>
+    <string name="settings_local_studio_storage_limit_edit">Edit</string>
+    <string name="settings_local_studio_storage_limit_save">Save</string>
+    <string name="settings_local_studio_storage_limit_input_label">Limit (MB)</string>
+    <string name="settings_local_studio_storage_quota_exceeded">Quota Exceeded • Auto Drive Upload Active</string>
+    <string name="settings_local_studio_storage_quota_high_water">80% High-Water Mark • Offload Queued</string>
+    <string name="settings_local_studio_storage_quota_ok">Within Quota</string>
+    <string name="settings_studio_storage_bar_content_desc">Studio storage usage proportional bar chart with 80 percent high-water mark</string>
+    <string name="settings_studio_storage_used_total_readout">Used: %1$s MB / Total: %2$d MB (%3$d%%)</string>
+    <string name="settings_studio_storage_free_partition">%1$s GB free</string>
+    <string name="settings_studio_wifi_only_offload_title">Wi-Fi Only Drive Offload</string>
+    <string name="settings_studio_wifi_only_offload_subtitle">Require unmetered Wi-Fi and battery not low for background chunk uploads</string>
+    <string name="settings_studio_sync_and_prune_now">Sync &amp; Prune Now</string>
+    <string name="settings_studio_breakdown_header">Tracked Directory Breakdown</string>
+    <string name="settings_studio_breakdown_bar_desc">Segmented five-directory Studio storage breakdown bar</string>
+    <string name="settings_studio_dir_camera">Camera Clips (studio_camera_clips)</string>
+    <string name="settings_studio_dir_clipboard">Clipboard Snippets (video_snippet_clipboard)</string>
+    <string name="settings_studio_dir_photo">Photo Buffer (studio_photo_buffer)</string>
+    <string name="settings_studio_dir_doc">Doc Buffer (studio_doc_buffer)</string>
+    <string name="settings_studio_dir_adventure">3D Adventure (3d_adventure_cache)</string>
+    <string name="settings_studio_dir_mb_and_share">%1$s MB (%2$d%%)</string>
+    <string name="settings_studio_view_log_button">View Log</string>
+    <string name="settings_studio_open_diagnostics_button">Diagnostics &amp; Exports</string>
+    <string name="settings_studio_log_dialog_title">Studio Storage Lifecycle Log</string>
+    <string name="settings_studio_log_dialog_subtitle">Daily pruning passes &amp; Google Drive auto-upload events</string>
+    <string name="settings_studio_log_empty_message">No pruning or auto-upload lifecycle events recorded yet.</string>
+    <string name="settings_studio_log_copy_button">Copy</string>
+    <string name="settings_studio_log_clear_button">Clear</string>
+    <string name="settings_studio_log_close_button">Close</string>
+    <string name="settings_tab_diagnostics_title">Diagnostics</string>
+    <string name="settings_diagnostics_storage_log_title">Studio Storage Lifecycle Log</string>
+    <string name="settings_diagnostics_storage_log_subtitle">Bounded plain-text log recording daily 3-tier cache pruning and Drive chunk auto-uploads</string>
+    <string name="settings_diagnostics_logging_toggle_title">Record Storage Pruning &amp; Upload Events</string>
+    <string name="settings_diagnostics_logging_toggle_subtitle">Appends timestamped PRUNE and AUTO_UPLOAD entries to studio_storage_lifecycle.log (512 KB cap)</string>
+    <string name="settings_diagnostics_export_txt_button">Export .txt</string>
+    <string name="settings_diagnostics_share_txt_button">Share .txt</string>
+    <string name="settings_diagnostics_session_card_title">Session &amp; SpeechRecognizer Diagnostics</string>
+    <string name="settings_diagnostics_session_card_subtitle">Generate session diagnostic snapshots, inspect mutex traces, and test wake-word handoff</string>
+    <string name="settings_studio_log_share_button">Share .txt</string>
+    <string name="settings_diagnostics_log_retention_readout">Events: %1$d • Days Retained: %2$d / 30 • Size: %3$s KB / 512.0 KB</string>
+    <string name="settings_diagnostics_play_store_title">Google Play Update Readiness</string>
+    <string name="settings_diagnostics_play_store_subtitle">Package, versionCode, target SDK, and zero-permission storage compliance for Play Console AAB updates</string>
+    <string name="settings_diagnostics_play_store_ready_badge">PLAY UPDATE READY</string>
+    <string name="nexus_hide_tab_desc">Hide Nexus tab to edge sliver</string>
+    <string name="nexus_restore_sliver_desc">Show Nexus Workspace tab</string>
+    <string name="control_sheet_chrome_section_title">Workspace &amp; Profile Chrome</string>
+    <string name="control_sheet_nexus_tab_title">Show Nexus Workspace Tab</string>
+    <string name="control_sheet_nexus_tab_subtitle">Dock compact Nexus pill in upper-right or collapse to thin edge sliver</string>
+    <string name="control_sheet_profile_tab_title">Show Chat Profile Tab</string>
+    <string name="control_sheet_profile_tab_subtitle">Display compact wake-word profile strip on Home and Chat screens</string>
+    <string name="control_sheet_profile_pin_title">Pin Chat Profile Tab Open</string>
+    <string name="control_sheet_profile_pin_subtitle">Keep profile chips expanded instead of auto-hiding on scroll, typing, or 4s idle</string>
+    <string name="profile_bar_pin_desc">Pin Chat Profile strip open</string>
+    <string name="profile_bar_unpin_desc">Unpin Chat Profile strip to enable auto-hide</string>
+    <string name="profile_bar_hide_desc">Hide Chat Profile strip</string>
+    <string name="profile_bar_expand_desc">Expand Chat Profile switcher</string>
+    <string name="conflict_dialog_title">Duplicate File Conflict</string>
+    <string name="conflict_dialog_subtitle">A file named \"%1$s\" already exists in this workspace. Choose how to resolve the collision.</string>
+    <string name="conflict_existing_file_header">Existing File</string>
+    <string name="conflict_incoming_file_header">Incoming File</string>
+    <string name="conflict_last_modified_format">Updated %1$s</string>
+    <string name="conflict_delta_same_size">Same byte size</string>
+    <string name="conflict_delta_larger">+%1$s larger</string>
+    <string name="conflict_delta_smaller">-%1$s smaller</string>
+    <string name="conflict_action_overwrite">Save Over (Overwrite)</string>
+    <string name="conflict_action_rename_auto">Rename Auto (%1$s)</string>
+    <string name="conflict_action_rename_manual">Rename Manually</string>
+    <string name="conflict_manual_input_label">Custom Filename</string>
+    <string name="conflict_manual_confirm_button">Confirm Manual Rename</string>
+    <string name="conflict_manual_error_blank">Filename cannot be blank.</string>
+    <string name="conflict_manual_error_collision">\"%1$s\" already exists. Enter a unique name.</string>
+    <string name="conflict_manual_valid_helper">Unique filename ready: %1$s</string>
+    <string name="conflict_action_combine_ai">Combine &amp; Edit with AI Studio</string>
+    <string name="conflict_action_cancel">Cancel</string>
+    <string name="combine_sheet_title">Combine &amp; Edit Document Drafts</string>
+    <string name="combine_sheet_subtitle">Inspect both versions side-by-side, synthesize with AI Studio, and fine-tune before saving.</string>
+    <string name="combine_existing_card_title">Existing Version</string>
+    <string name="combine_incoming_card_title">Incoming Version</string>
+    <string name="combine_empty_preview_placeholder">(Empty document)</string>
+    <string name="combine_ai_smart_merge_button">AI Smart Merge Both Drafts</string>
+    <string name="combine_ai_merging_status">Synthesizing drafts with AI Studio…</string>
+    <string name="combine_target_filename_label">Output Filename</string>
+    <string name="combine_use_auto_name_chip">Use %1$s</string>
+    <string name="combine_output_editor_label">Combined Output (Editable)</string>
+    <string name="combine_save_button">Save Combined File</string>
+    <string name="combine_cancel_button">Cancel</string>
+    <string name="nexus_quick_bar_toggle_workspace_desc">Toggle Nexus Workspace</string>
+    <string name="nexus_quick_bar_collapse_desc">Collapse Nexus quick-access chat bar</string>
+    <string name="nexus_quick_bar_expand_desc">Expand Nexus quick-access chat bar</string>
+    <string name="nexus_quick_bar_collapsed_label">Quick Chats</string>
+    <string name="nexus_quick_bar_empty_new_chat">New Chat</string>
+    <string name="nexus_quick_bar_sync_thread_prefix">Sync • %1$s</string>
+    <string name="nexus_sync_threads_card_title">Recent Nexus Sync Threads</string>
+    <string name="nexus_sync_threads_empty">No synced Nexus channel turns recorded yet.</string>
+    <string name="control_sheet_nexus_quick_bar_title">Show Nexus Quick-Access Chat Bar</string>
+    <string name="control_sheet_nexus_quick_bar_subtitle">Float a translucent recent chats &amp; sync threads bar at the bottom of Home and Chat</string>
+    <string name="nexus_quick_bar_search_toggle_desc">Filter recent chat pills</string>
+    <string name="nexus_quick_bar_search_placeholder">Filter recent chat pills…</string>
+    <string name="nexus_quick_bar_search_clear_desc">Clear or close pill search</string>
+    <string name="nexus_quick_bar_search_no_matches">No matching recent threads</string>
+    <string name="nexus_quick_bar_unread_badge_desc">%1$d unread messages</string>
+    <string name="chat_sender_gemi_label">Gemi</string>
+    <string name="chat_sender_user_label">You</string>
+    <string name="chat_text_size_section_title">Chat Text Size &amp; Stream Density</string>
+    <string name="chat_text_size_section_subtitle">Minimalist full-width scrolling feed tuned for Galaxy Note 20 5G (412dp)</string>
+    <string name="chat_text_size_compact_label">Compact (13sp)</string>
+    <string name="chat_text_size_standard_label">Standard (15sp)</string>
+    <string name="nexus_tab_clips">Clips</string>
+    <string name="video_clipboard_title">Video Snippet Clipboard</string>
+    <string name="video_clipboard_subtitle">Quota-guarded local staging, SHA-256 deduplication &amp; non-destructive EDL trim</string>
+    <string name="video_clipboard_quota_format">Clipboard: %1$s • Total Cache: %2$s / %3$d MB (%4$d%%)</string>
+    <string name="video_clipboard_hwm_warning">80%% High-Water Mark</string>
+    <string name="video_clipboard_import_button">Import Clip</string>
+    <string name="video_clipboard_queue_selected_button">Drive Queue (%1$d)</string>
+    <string name="video_clipboard_empty_title">No Video Snippets Staged</string>
+    <string name="video_clipboard_empty_subtitle">Import MP4 or WebM clips with Android Photo Picker. Every clip is verified against your 1536 MB Studio quota, 256 MB partition floor, and SHA-256 checksums.</string>
+    <string name="video_clipboard_badge_saved_drive">Saved to Drive</string>
+    <string name="video_clipboard_badge_queued_drive">Drive Queued</string>
+    <string name="video_clipboard_badge_local_only">Local Cache</string>
+    <string name="video_clipboard_range_format">%1$d ms – %2$d ms</string>
+    <string name="video_clipboard_duration_format">Duration: %1$s (%2$d ms)</string>
+    <string name="video_clipboard_order_badge">#%1$d</string>
+    <string name="video_clipboard_select_desc">Select snippet %1$s for timeline assembly</string>
+    <string name="video_clipboard_move_up_desc">Move snippet %1$s up in clip order</string>
+    <string name="video_clipboard_move_down_desc">Move snippet %1$s down in clip order</string>
+    <string name="video_clipboard_trim_button">Trim</string>
+    <string name="video_clipboard_trim_desc">Toggle trim range editor for %1$s</string>
+    <string name="video_clipboard_undo_button">Undo</string>
+    <string name="video_clipboard_undo_desc">Restore original trim bounds and order for %1$s</string>
+    <string name="video_clipboard_drive_queue_desc">Queue snippet %1$s for Google Drive backup</string>
+    <string name="video_clipboard_delete_desc">Delete snippet %1$s from local clipboard</string>
+    <string name="video_clipboard_trim_editor_title">Non-Destructive Trim Bounds</string>
+    <string name="video_clipboard_trim_start_label">Start (ms)</string>
+    <string name="video_clipboard_trim_end_label">End (ms)</string>
+    <string name="video_clipboard_trim_valid_preview">Trimmed span: %1$d ms – %2$d ms (%3$d ms)</string>
+    <string name="video_clipboard_trim_invalid_error">Invalid range: require 0 ≤ Start (ms) &lt; End (ms).</string>
+    <string name="video_clipboard_trim_apply_button">Apply Trim</string>
+    <string name="video_clipboard_trim_cancel_button">Close</string>
+
+    <!-- Settings Search & Category Filter -->
+    <string name="settings_search_placeholder">Search settings, voice, storage, alerts…</string>
+    <string name="settings_search_clear_desc">Clear settings search</string>
+    <string name="settings_category_all">All</string>
+    <string name="settings_category_voice_audio">Voice &amp; Audio</string>
+    <string name="settings_category_notifications">Notifications</string>
+    <string name="settings_category_storage_logs">Storage &amp; Logs</string>
+    <string name="settings_category_ui_display">UI &amp; Display</string>
+    <string name="settings_filter_empty_title">No Matching Settings</string>
+    <string name="settings_filter_empty_subtitle">No settings match your current search or category filter.</string>
+    <string name="settings_filter_reset_button">Reset Search &amp; Filters</string>
+
+    <!-- Main Left Side Panel & Universal Quick-Action Drawer -->
+    <string name="left_drawer_open_desc">Open main navigation and account side panel</string>
+    <string name="right_drawer_open_desc">Open Universal Clock and Tracker Quick-Action Drawer</string>
+    <string name="side_panel_title">Gemi Workbench</string>
+    <string name="side_panel_subtitle">Navigation, Google Workspace &amp; Session Control</string>
+    <string name="side_panel_sign_in_google">Sign In</string>
+    <string name="side_panel_sign_out_google">Sign Out</string>
+    <string name="side_panel_quit_exit">Exit App</string>
+    <string name="side_panel_quit_exit_desc">Power Off / Exit App</string>
+    <string name="quick_drawer_title">Clock &amp; Voice Tracker</string>
+    <string name="quick_drawer_subtitle">Swipe or tap to switch Clock &amp; Programmable Tracker</string>
+    <string name="deck_tab_clock_label">Clock &amp; Timers</string>
+    <string name="deck_tab_tracker_label">Tracker &amp; Assets</string>
+    <string name="shortcut_scheduling_label">Scheduling</string>
+    <string name="shortcut_alarms_label">Alarms</string>
+    <string name="shortcut_timers_label">Timers</string>
+    <string name="shortcut_reminders_label">Reminders</string>
+    <string name="shortcut_meetings_label">Meetings</string>
+    <string name="shortcut_notes_label">Notes</string>
+
+    <!-- Notification Delivery Mode & Critical Screen Edge Dazzle -->
+    <string name="settings_notif_dazzle_title">Notification Mode &amp; Critical Edge Dazzle</string>
+    <string name="settings_notif_dazzle_subtitle">Choose Audible, Vibration, or Silent delivery. Critical alerts illuminate the AMOLED screen border.</string>
+    <string name="notif_mode_audible">Audible</string>
+    <string name="notif_mode_vibration">Vibration</string>
+    <string name="notif_mode_silent">Silent</string>
+    <string name="critical_dazzle_test_button">Test Critical Edge Dazzle</string>
+    <string name="critical_dazzle_dismiss_label">Dismiss Alert</string>
+
+    <!-- UI Routing & Touch-Target Diagnostic Scanner -->
+    <string name="diagnostics_ui_routing_title">UI Routing &amp; Touch-Target Scanner</string>
+    <string name="diagnostics_ui_routing_subtitle">Audits navigation routes, Settings tabs, drawers, and 48dp touch targets on Galaxy Note 20 5G (412×915dp)</string>
+    <string name="diagnostics_scan_ui_routes_button">Scan UI Routes &amp; Touch Targets</string>
+
+    <!-- Custom Wake-Word Handoff AMOLED Visual Indicator -->
+    <string name="wake_handoff_overlay_dismiss_desc">Dismiss wake-word handoff indicator</string>
+    <string name="wake_handoff_open_chat_cta">Open Chat</string>
+    <string name="wake_handoff_custom_badge">CUSTOM WAKE</string>
+    <string name="wake_handoff_builtin_badge">WAKE TRIGGER</string>
+    <string name="wake_handoff_stage_detected">1/3 • Wake Word Detected</string>
+    <string name="wake_handoff_stage_routing">2/3 • Releasing Spotter &amp; Routing</string>
+    <string name="wake_handoff_stage_mic_ready">3/3 • Mic Open — Speak Now</string>
+    <string name="wake_handoff_stage_dispatching">3/3 • Dispatching Voice Prompt</string>
+    <string name="wake_handoff_stage_calibration">Calibration Match • Screen Protected</string>
+
+    <!-- Firebase Crashlytics Voice Stability & Diagnostics -->
+    <string name="settings_crashlytics_card_title">Firebase Crashlytics &amp; Voice Stability</string>
+    <string name="settings_crashlytics_card_subtitle">Monitors uncaught crashes, non-fatal voice-assistant exceptions, and microphone handoff state on SM-N981U</string>
+    <string name="settings_crashlytics_collection_toggle_title">Enable Firebase Crashlytics Reporting</string>
+    <string name="settings_crashlytics_collection_toggle_subtitle">Uploads crash &amp; caught non-fatal voice runtime exceptions to Firebase Console</string>
+    <string name="settings_crashlytics_verbose_toggle_title">Verbose Voice Pipeline State Breadcrumbs</string>
+    <string name="settings_crashlytics_verbose_toggle_subtitle">Attaches custom wake-word stage, AudioRecord mutex, and SpeechRecognizer state keys to reports</string>
+    <string name="settings_crashlytics_test_nonfatal_button">Record Test Non-Fatal Diagnostic</string>
+    <string name="settings_crashlytics_test_nonfatal_toast">Recorded test non-fatal Crashlytics voice diagnostic.</string>
+    <string name="settings_crashlytics_clear_mirror_button">Clear Session Telemetry</string>
+
+    <!-- 100-Turn Active RAM Buffer, Watermark Drainage & Message Pinning -->
+    <string name="turn_buffer_status_format">%1$d / %2$d turns • Floor %3$d | High %4$d</string>
+    <string name="turn_buffer_pinned_count_badge">%1$d pinned</string>
+    <string name="turn_buffer_flush_button">Flush RAM</string>
+    <string name="turn_buffer_flush_content_desc">Flush active RAM turn buffer and transient disk cache</string>
+    <string name="turn_buffer_flushed_toast">Flushed active RAM &amp; transient disk buffer to 0 turns (Room chats preserved).</string>
+    <string name="settings_ram_context_buffer_title">RAM &amp; Context Buffer</string>
+    <string name="settings_ram_context_buffer_subtitle">100-Turn Rolling Context • Floor 50 | High 80 Watermark Drain • Persistent Room Safe</string>
+    <string name="settings_ram_ceiling_slider_label">Active Turn Buffer Ceiling (%1$d turns)</string>
+    <string name="settings_flush_ram_and_disk_button">Flush / Empty RAM Buffer (Reset Transient Cache)</string>
+    <string name="message_pin_desc">Pin message to protect from watermark buffer drain</string>
+    <string name="message_unpin_desc">Unpin message from buffer protection</string>
+    <string name="message_pinned_label">Pinned</string>
+
+    <!-- Bare Home In-Place Wake Handoff, Latched Radar/Analytics & Far-Field Sensitivity -->
+    <string name="home_wake_radar_toggle_desc">Toggle Wake Radar Panel</string>
+    <string name="home_wake_radar_panel_title">Wake Radar</string>
+    <string name="home_analytics_drawer_toggle_desc">Toggle Analytics &amp; Cloud Summary Drawer</string>
+    <string name="home_analytics_drawer_panel_title">Analytics &amp; Cloud Summary</string>
+    <string name="wake_sensitivity_card_title">Far-Field Wake Sensitivity &amp; Aliases</string>
+    <string name="wake_sensitivity_card_subtitle">0.40–0.95 confidence threshold, far-field VAD gate, phonetic &amp; custom wake aliases</string>
+    <string name="wake_sensitivity_slider_label">Wake Confidence Threshold (%1$.2f)</string>
+    <string name="wake_env_preset_relaxed">Relaxed / Far-Field</string>
+    <string name="wake_env_preset_balanced">Balanced</string>
+    <string name="wake_env_preset_strict">Strict</string>
+    <string name="wake_custom_alias_placeholder">Add custom wake alias (e.g. Hey Buddy)…</string>
+    <string name="wake_custom_alias_add_button">Add Alias</string>
+    <string name="wake_near_miss_card_title">Wake-Word Near-Miss &amp; Evaluation Log (Last 25)</string>
+    <string name="wake_near_miss_card_subtitle">Tracks Bare Home/Chat vs Overlay/Shade/Background posture, heard text, confidence vs threshold &amp; peak RMS</string>
+    <string name="wake_near_miss_empty">No wake evaluations recorded yet in this session.</string>
+    <string name="wake_near_miss_clear_button">Clear Near-Miss Log</string>
+
+    <!-- Configurable Dictation Silence Prompt Threshold (v41.0) -->
+    <string name="settings_dictation_silence_title">Dictation Silence Prompt Threshold</string>
+    <string name="settings_dictation_silence_subtitle">Shows an inline composer hint, quick actions, and subtle notification while keeping the mic open</string>
+    <string name="settings_dictation_silence_off">Off</string>
+    <string name="settings_dictation_silence_value_sec">%1$ds</string>
+    <string name="dictation_silence_inline_hint_format">Still listening (%1$ds silent) — keep speaking…</string>
+    <string name="dictation_silence_action_stop_mic">Stop Mic</string>
+    <string name="dictation_silence_action_send">Send</string>
+    <string name="dictation_silence_notif_title">Dictation still listening</string>
+    <string name="dictation_silence_notif_body_empty">No speech detected for %1$ds — keep speaking or tap to return to chat.</string>
+    <string name="dictation_silence_notif_body_draft">Paused for %1$ds — keep speaking to continue your draft or tap to send.</string>
+
+    <!-- v42.0 Voice Settings, Manual Hold & Non-Disruptive Chat Restore -->
+    <string name="settings_auto_send_manual_mic_title">Auto-Send After Manual Mic Dictation</string>
+    <string name="settings_auto_send_manual_mic_subtitle">Automatically send spoken transcript when manual mic dictation finishes (Off keeps text as an editable draft)</string>
+    <string name="manual_hold_active_badge">Hold Active • Continuous</string>
+    <string name="restored_chat_snackbar_message">Restored \'%1$s\'</string>
+    <string name="restored_chat_snackbar_action_open">Open Chat</string>
+
+    <!-- v45.0 Cyber-AMOLED Chat Response Dazzler Pulse Ring -->
+    <string name="settings_chat_dazzler_title">Chat Response Dazzler Pulse Ring</string>
+    <string name="settings_chat_dazzler_subtitle">Subtle Cyber-AMOLED specular wave (#00E5FF • #B388FF • #FFF8E1) around the chat window during live replies and completion</string>
+    <string name="settings_chat_dazzler_toggle_title">Enable Perimeter Dazzler Wave</string>
+    <string name="settings_chat_dazzler_toggle_subtitle">Animates during live model streaming with a brief completion wave (static glow when system animations are off)</string>
+    <string name="settings_chat_dazzler_intensity_subtle">Subtle</string>
+    <string name="settings_chat_dazzler_intensity_balanced">Balanced</string>
+    <string name="settings_chat_dazzler_intensity_vivid">Vivid</string>
+    <string name="settings_chat_dazzler_preview_button">Preview Wave</string>
+    <string name="settings_chat_dazzler_preview_active_button">Previewing Wave…</string>
+    <string name="chat_dazzler_ring_streaming_desc">Active model response Cyber-AMOLED pulse ring</string>
+    <string name="chat_dazzler_ring_completion_desc">Model response completion Cyber-AMOLED wave</string>
+    <string name="chat_dazzler_ring_reduced_motion_desc">Active model response static perimeter glow (reduced motion)</string>
+
+    <!-- v46.0 Voice Response Delay, Silent Telemetry HUD, Wave-Crest Haptics, Multi-Wake Actions & History Search -->
+    <string name="settings_voice_response_delay_title">Voice Response Delay</string>
+    <string name="settings_voice_response_delay_subtitle">Adjust how long Gemi waits after wake-word detection before opening the active audio stream (0–1000 ms, default 180 ms)</string>
+    <string name="settings_silent_debug_hud_title">Silent Speech &amp; Latency HUD</string>
+    <string name="settings_silent_debug_hud_subtitle">Silently show the floating Speech Debug HUD with real-time wake detection, input route (BT/BUILTIN), and Gemini API streaming latency metrics</string>
+    <string name="settings_chat_dazzler_haptic_title">Tactile Wave-Crest Pulse</string>
+    <string name="settings_chat_dazzler_haptic_subtitle">Subtle low-frequency haptic pulse synced with each Cyber-AMOLED light crest during live streaming</string>
+    <string name="settings_wake_action_new_chat_title">New Chat Title (optional)</string>
+    <string name="settings_wake_action_starter_prompt_title">Starter Prompt (optional)</string>
+    <string name="history_tab_conversations">Conversations</string>
+    <string name="history_tab_messages">Messages</string>
 </resources>
+
+
 
 
 

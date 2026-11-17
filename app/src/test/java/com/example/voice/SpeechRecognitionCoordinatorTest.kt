@@ -62,34 +62,161 @@ class SpeechRecognitionCoordinatorTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         var idleThresholdHitCount = 0
+        var currentTimeMs = 10_000L
 
         val coordinator = SpeechRecognitionCoordinator(
             context = context,
             scope = scope,
             mainDispatcher = testDispatcher,
+            clockMs = { currentTimeMs },
             maxIdleTimeoutRestarts = 3,
             isContinuousModeEnabled = { true },
             onIdleThresholdReached = { idleThresholdHitCount++ }
         )
 
-        // 1st idle timeout (ERROR_NO_MATCH = 7)
-        coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_NO_MATCH)
-        assertEquals(1, coordinator.consecutiveIdleTimeouts)
-        assertFalse(coordinator.isIntentionallyPaused)
+        // 1. Both ERROR_NO_MATCH (7) and ERROR_SPEECH_TIMEOUT (6) reset idleTimeouts & transientErrors to 0,
+        // never abort with CB_ON_ERROR_RESTART_ABORTED, and queue scheduleRestart(delayMs = 150) with reason="silence_timeout_loop"
+        repeat(5) {
+            coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_NO_MATCH)
+            assertEquals(
+                "ERROR_NO_MATCH(7) must reset consecutiveIdleTimeouts to 0",
+                0,
+                coordinator.consecutiveIdleTimeouts
+            )
+            assertEquals(
+                "ERROR_NO_MATCH(7) must reset consecutiveTransientErrors to 0",
+                0,
+                coordinator.consecutiveTransientErrors
+            )
+            assertFalse(
+                "ERROR_NO_MATCH(7) must NOT trigger idle lockout",
+                coordinator.isIntentionallyPaused
+            )
+            assertTrue(
+                "ERROR_NO_MATCH(7) must re-arm listening via scheduleRestart(delayMs = 150)",
+                coordinator.hasPendingRestart
+            )
+        }
+        assertEquals(0, idleThresholdHitCount)
 
-        // 2nd idle timeout (ERROR_SPEECH_TIMEOUT = 6)
-        coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-        assertEquals(2, coordinator.consecutiveIdleTimeouts)
-        assertFalse(coordinator.isIntentionallyPaused)
-
-        // 3rd idle timeout hits maxIdleTimeoutRestarts = 3 -> pauses and aborts infinite loop
-        coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_NO_MATCH)
-        assertEquals(3, coordinator.consecutiveIdleTimeouts)
+        // 2. ERROR_SPEECH_TIMEOUT (code 6) also resets counters, never triggers idle lockout, and queues 150ms rollover
+        repeat(5) {
+            coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+            assertEquals(
+                "ERROR_SPEECH_TIMEOUT(6) must reset consecutiveIdleTimeouts to 0",
+                0,
+                coordinator.consecutiveIdleTimeouts
+            )
+            assertEquals(
+                "ERROR_SPEECH_TIMEOUT(6) must reset consecutiveTransientErrors to 0",
+                0,
+                coordinator.consecutiveTransientErrors
+            )
+            assertFalse(
+                "ERROR_SPEECH_TIMEOUT(6) must NOT set isIntentionallyPaused=true",
+                coordinator.isIntentionallyPaused
+            )
+            assertTrue(
+                "ERROR_SPEECH_TIMEOUT(6) must queue a 150ms silence rollover restart",
+                coordinator.hasPendingRestart
+            )
+        }
+        assertEquals(0, idleThresholdHitCount)
         assertTrue(
-            "Coordinator must set isIntentionallyPaused=true when idle threshold is reached",
-            coordinator.isIntentionallyPaused
+            "Trace history must log stage=SCHEDULE_RESTART_QUEUED with safeDelayMs=150 and reason=\"silence_timeout_loop\"",
+            coordinator.traceHistory.value.any {
+                it.contains("stage=SCHEDULE_RESTART_QUEUED") &&
+                    it.contains("safeDelayMs=150") &&
+                    it.contains("reason=\"silence_timeout_loop\"")
+            }
         )
-        assertEquals(1, idleThresholdHitCount)
+        assertFalse(
+            "Trace history must NEVER contain CB_ON_ERROR_RESTART_ABORTED on silence timeouts",
+            coordinator.traceHistory.value.any { it.contains("CB_ON_ERROR_RESTART_ABORTED") }
+        )
+
+        // 3. Verify 150ms silence rollover fires at 150ms and bypasses startListening() rate-limiter
+        coordinator.clearTraceHistory()
+        coordinator.startListening(userInitiated = true)
+        currentTimeMs += 200L // Only 200ms since last start (< 1500ms MIN_RESTART_DEBOUNCE_MS)
+        coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        assertTrue(coordinator.hasPendingRestart)
+
+        advanceTimeBy(150L)
+        runCurrent()
+        assertFalse(
+            "startListening() must bypass the rate-limiter on reason=\"silence_timeout_loop\"",
+            coordinator.traceHistory.value.any { it.contains("START_LISTENING_RATE_LIMITED") }
+        )
+        assertTrue(
+            "SCHEDULE_RESTART_FIRING must fire after exact 150ms delay",
+            coordinator.traceHistory.value.any {
+                it.contains("stage=SCHEDULE_RESTART_FIRING") &&
+                    it.contains("afterDelayMs=150") &&
+                    it.contains("reason=\"silence_timeout_loop\"")
+            }
+        )
+    }
+
+    @Test
+    fun silenceTimeoutRollover_exitsDictationSubmitsNonEmptyMessage_andRollsOverInBothHandsFreeAndPassiveWake() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(testDispatcher)
+        val submittedTranscripts = mutableListOf<String>()
+        var handsFreeEnabled = false
+        var passiveWakeEnabled = true
+
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = scope,
+            mainDispatcher = testDispatcher,
+            isContinuousModeEnabled = { handsFreeEnabled },
+            isPassiveWakeListeningEnabled = { passiveWakeEnabled },
+            onFinalTranscripts = { matches ->
+                submittedTranscripts.addAll(matches)
+                true
+            }
+        )
+
+        // 1. Start in-chat dictation while Hands-Free toggle is OFF but passive wake listening is enabled
+        coordinator.setInChatDictationMode(true)
+        assertTrue(coordinator.isInChatDictationMode)
+
+        // Simulate partial transcript captured before silence timeout
+        val partialBundle = Bundle().apply {
+            putStringArrayList(
+                SpeechRecognizer.RESULTS_RECOGNITION,
+                arrayListOf("Check server status")
+            )
+        }
+        coordinator.recognitionListener.onPartialResults(partialBundle)
+
+        // Trigger ERROR_SPEECH_TIMEOUT (6) during dictation
+        coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+
+        // Verify: exited dictation, auto-submitted non-empty transcript, reset counters, and queued 150ms passive wake rollover
+        assertFalse(
+            "Silence timeout must exit in-chat dictation mode",
+            coordinator.isInChatDictationMode
+        )
+        assertEquals(
+            "Non-empty dictated transcript must be automatically submitted on silence timeout",
+            listOf("Check server status"),
+            submittedTranscripts
+        )
+        assertEquals(0, coordinator.consecutiveIdleTimeouts)
+        assertEquals(0, coordinator.consecutiveTransientErrors)
+        assertTrue(
+            "Coordinator must roll over to passive wake listening even when Hands-Free toggle is off",
+            coordinator.hasPendingRestart
+        )
+        assertTrue(
+            coordinator.traceHistory.value.any {
+                it.contains("stage=SCHEDULE_RESTART_QUEUED") &&
+                    it.contains("safeDelayMs=150") &&
+                    it.contains("reason=\"silence_timeout_loop\"")
+            }
+        )
     }
 
     @Test
@@ -264,6 +391,15 @@ class SpeechRecognitionCoordinatorTest {
 
         // Re-focus window while hands-free is enabled and not processing a command
         coordinator.setWindowFocused(true)
+        // Verify isTransientFocusLoss is IMMEDIATELY reset to false before the 150ms re-arm job executes
+        assertFalse(
+            "setWindowFocused(true) must immediately reset isTransientFocusLoss = false before scheduling the 150ms re-arm job",
+            coordinator.isTransientFocusLoss
+        )
+        assertTrue(
+            coordinator.traceHistory.value.any { it.contains("focused=true isTransientFocusLoss=false debounceMs=150") }
+        )
+
         testScheduler.advanceTimeBy(SpeechRecognitionCoordinator.WINDOW_FOCUS_DEBOUNCE_MS + 100L)
 
         assertFalse(coordinator.isTransientFocusLoss)
@@ -435,11 +571,26 @@ class SpeechRecognitionCoordinatorTest {
                 "Tapping UI mic button must synchronously invoke stopAndReleaseServiceAudioRecordSynchronously()",
                 WakeWordVoiceService.synchronousDictationHandoffReleaseCount > initialHandoffs
             )
-            servicePausedWhenRecognizerPrepared = WakeWordVoiceService.isIntentionallyPaused
             serviceMicReleasedWhenRecognizerPrepared = !WakeWordVoiceService.isMicrophoneInitialized.value
+            assertFalse(
+                "UI mic handoff must NEVER set WakeWordVoiceService.isIntentionallyPaused = true",
+                WakeWordVoiceService.isIntentionallyPaused
+            )
+            assertFalse(
+                "UI mic handoff must NEVER set WakeWordVoiceService.isInputFocusPaused = true",
+                WakeWordVoiceService.isInputFocusPaused.value
+            )
+            assertFalse(
+                "UI mic handoff must NEVER set SpeechRecognitionCoordinator.isIntentionallyPaused = true",
+                viewModel.speechRecognitionCoordinator.isIntentionallyPaused
+            )
+            assertFalse(
+                "UI mic handoff must NEVER set SpeechRecognitionCoordinator.isInputFocusPaused = true",
+                viewModel.speechRecognitionCoordinator.isInputFocusPaused
+            )
             assertTrue(
-                "WakeWordVoiceService must be marked paused before SpeechRecognizer.startListening()",
-                servicePausedWhenRecognizerPrepared
+                "UI mic handoff must set extSrActive = true",
+                WakeWordVoiceService.isExternalSpeechRecognizerActive.value
             )
             assertTrue(
                 "WakeWordVoiceService AudioRecord must be synchronously released before SpeechRecognizer.startListening()",
@@ -659,8 +810,8 @@ class SpeechRecognitionCoordinatorTest {
             manifestXml.contains("android:foregroundServiceType=\"microphone\"")
         )
         assertTrue(
-            "MainActivity must declare android:launchMode=\"singleTop\"",
-            manifestXml.contains("android:launchMode=\"singleTop\"")
+            "MainActivity must declare android:launchMode=\"singleTask\"",
+            manifestXml.contains("android:launchMode=\"singleTask\"")
         )
 
         // 2. Verify WakeWordVoiceService startForeground() passes ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -681,7 +832,7 @@ class SpeechRecognitionCoordinatorTest {
                 )
             }
 
-            // 3. Verify Chat launch Intent includes FLAG_ACTIVITY_NEW_TASK or FLAG_ACTIVITY_REORDER_TO_FRONT
+            // 3. Verify Chat launch Intent includes FLAG_ACTIVITY_NEW_TASK or FLAG_ACTIVITY_SINGLE_TOP or FLAG_ACTIVITY_CLEAR_TOP
             val detection = com.example.voice.WakeWordDetectionResult(
                 wakeWord = com.example.data.model.WakeWord(
                     phrase = "Hey Gemini",
@@ -695,9 +846,10 @@ class SpeechRecognitionCoordinatorTest {
             )
             val launchIntent = WakeWordVoiceService.createChatLaunchIntent(app, detection)
             val expectedFlags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
             assertEquals(
-                "Chat launch intent must include FLAG_ACTIVITY_NEW_TASK or FLAG_ACTIVITY_REORDER_TO_FRONT",
+                "Chat launch intent must include FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_CLEAR_TOP",
                 expectedFlags,
                 launchIntent.flags and expectedFlags
             )
@@ -778,7 +930,8 @@ class SpeechRecognitionCoordinatorTest {
                 startedFromBg
             )
             val expectedFlags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
             assertEquals(expectedFlags, startedFromBg!!.flags and expectedFlags)
         } finally {
             WakeWordVoiceService.isMainActivityInForeground = true
@@ -1849,7 +2002,1993 @@ class SpeechRecognitionCoordinatorTest {
         org.junit.Assert.assertEquals("Offline", localAfterCleanup.currentActiveChatTitle)
         org.junit.Assert.assertEquals(0L, localAfterCleanup.sessionStartedEpochMs)
     }
+
+    @Test
+    fun voiceSensitivitySlider_persistsThresholdInDataStoreAndUpdatesKeywordSpotter() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val viewModel = com.example.ui.MainViewModel(app)
+        try {
+            // 1. Save a custom Voice Sensitivity threshold (0.86f) via Jetpack DataStore
+            val savedSensitivity = viewModel.saveVoiceSensitivityToDataStoreSuspend(0.86f)
+            assertEquals(0.86f, savedSensitivity, 0.001f)
+            assertEquals(0.86f, viewModel.voiceSensitivity.value, 0.001f)
+            assertEquals(0.86f, com.example.util.WakeWordDataStoreManager.voiceSensitivityState.value, 0.001f)
+            assertEquals(0.86f, com.example.util.WakeWordDataStoreManager.getVoiceSensitivity(app), 0.001f)
+            assertEquals(0.86f, WakeWordVoiceService.customWakeWordSensitivity, 0.001f)
+            assertEquals(
+                0.86f,
+                LocalKeywordSpotterEngine.telemetryState.value.sensitivityThreshold,
+                0.001f
+            )
+
+            // 2. Adjust to a permissive threshold (0.64f) via setVoiceSensitivity (slider callback)
+            viewModel.setVoiceSensitivity(0.64f)
+            assertEquals(0.64f, viewModel.voiceSensitivity.value, 0.001f)
+            assertEquals(0.64f, WakeWordVoiceService.customWakeWordSensitivity, 0.001f)
+            assertEquals(
+                0.64f,
+                LocalKeywordSpotterEngine.telemetryState.value.sensitivityThreshold,
+                0.001f
+            )
+        } finally {
+            com.example.util.WakeWordDataStoreManager.saveVoiceSensitivity(
+                app,
+                com.example.util.WakeWordDataStoreManager.DEFAULT_WAKE_WORD_SENSITIVITY
+            )
+            viewModel.cleanShutdown(null)
+        }
+    }
+
+    @Test
+    fun systemicOneUiBalBypass_globalIntentFlags_pendingIntentSend_singleTaskManifest_andUiSimulationInMemory() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val shadowApp = org.robolectric.Shadows.shadowOf(app)
+        val viewModel = com.example.ui.MainViewModel(app)
+        try {
+            // 1. Verify Pillar 1: Global Intent Flags on WakeWordRoutingEngine.buildChatRoutingIntent
+            val requiredFlags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+            val routingIntent = WakeWordRoutingEngine.buildChatRoutingIntent(
+                context = app,
+                targetChatId = 88L,
+                matchedPhrase = "Hey Gemini",
+                initialQuery = "systemic BAL check"
+            )
+            assertEquals(
+                "WakeWordRoutingEngine.buildChatRoutingIntent must attach FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_CLEAR_TOP",
+                requiredFlags,
+                routingIntent.flags and requiredFlags
+            )
+            assertEquals(
+                "WakeWordRoutingEngine must strip legacy FLAG_ACTIVITY_REORDER_TO_FRONT",
+                0,
+                routingIntent.flags and android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
+
+            // 2. Verify Pillar 2: WakeWordVoiceService.launchChatActivityFromBackgroundService wraps in PendingIntent and calls send()
+            val sendCountBefore = WakeWordVoiceService.backgroundPendingIntentSendCount
+            val detection = WakeWordDetectionResult(
+                wakeWord = com.example.data.model.WakeWord(
+                    phrase = "Hey Gemini",
+                    triggerType = com.example.data.model.TriggerType.CHAT,
+                    chatId = 88L,
+                    chatTitle = "Galaxy Note 20 Chat"
+                ),
+                matchedPhrase = "Hey Gemini",
+                followUpQuery = "open note 20 session",
+                rawTranscript = "Hey Gemini open note 20 session"
+            )
+            WakeWordVoiceService.isMainActivityInForeground = false
+            WakeWordVoiceService.isWindowFocusedGlobal = false
+            val sentIntent = try {
+                WakeWordVoiceService.launchChatActivityFromBackgroundService(app, detection)
+            } finally {
+                WakeWordVoiceService.isMainActivityInForeground = true
+                WakeWordVoiceService.isWindowFocusedGlobal = true
+            }
+            assertEquals(requiredFlags, sentIntent.flags and requiredFlags)
+            assertTrue(
+                "launchChatActivityFromBackgroundService must fire via PendingIntent.send() when app is in background",
+                WakeWordVoiceService.backgroundPendingIntentSendCount > sendCountBefore
+            )
+
+            // 3. Verify Pillar 3: AndroidManifest.xml enforces android:launchMode="singleTask"
+            val manifestFile = listOf(
+                java.io.File("src/main/AndroidManifest.xml"),
+                java.io.File("app/src/main/AndroidManifest.xml")
+            ).first { it.exists() }
+            assertTrue(manifestFile.readText().contains("android:launchMode=\"singleTask\""))
+
+            // 4. Verify Pillar 4: UI-level wake-word simulation bypasses system Intents and keeps service unpaused
+            while (shadowApp.nextStartedActivity != null) {
+                // drain prior started activity records from step 2
+            }
+            val report = viewModel.simulateWakeWordDetectionDiagnostic(
+                wakePhraseOverride = "Hey Gemini",
+                followUpQuery = null,
+                navigateToChatOnMatch = false
+            )
+            assertTrue("Expected UI simulation diagnostic report to pass", report.overallPassed)
+            org.junit.Assert.assertNull(
+                "UI-originated simulation with navigateToChatOnMatch=false must not fire any external Activity Intent",
+                shadowApp.nextStartedActivity
+            )
+            assertFalse(
+                "UI-originated simulation must not leave WakeWordVoiceService.isIntentionallyPaused locked",
+                WakeWordVoiceService.isIntentionallyPaused
+            )
+            assertFalse(
+                "UI-originated simulation must not leave WakeWordVoiceService.isProcessingCommand locked",
+                WakeWordVoiceService.isProcessingCommand
+            )
+        } finally {
+            viewModel.cleanShutdown(null)
+        }
+    }
+
+    @Test
+    fun cleanInstall_zeroChatsAndMissingPermissions_showsNoChatsFoundDialogBanner_andBlocksServiceCrash() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val shadowApp = org.robolectric.Shadows.shadowOf(app)
+
+        // 1. Verify Pillar 1: WakeWordRoutingEngine safe null/empty fallbacks
+        val nullFallback = WakeWordRoutingEngine.resolveFallbackChatOrNull(emptyList())
+        org.junit.Assert.assertNull(
+            "resolveFallbackChatOrNull must return null when chats list is empty",
+            nullFallback
+        )
+        val sentinelFallback = WakeWordRoutingEngine.resolveFallbackChat(emptyList())
+        assertEquals(
+            "resolveFallbackChat must return id = 0L sentinel when chats list is empty",
+            0L,
+            sentinelFallback.id
+        )
+
+        // 2. Verify Pillar 2: Permission Race Condition Gate blocks WakeWordVoiceService.startServiceSafely
+        // when RECORD_AUDIO or POST_NOTIFICATIONS is not yet granted on a clean install
+        shadowApp.denyPermissions(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.POST_NOTIFICATIONS
+        )
+        WakeWordVoiceService.permissionCheckOverrideForTesting = false
+        val abortedBefore = WakeWordVoiceService.abortedStartDueToMissingPermissionsCount
+        val missingPerms = WakeWordVoiceService.getMissingForegroundServicePermissions(app)
+        assertTrue(
+            "Missing permissions must include RECORD_AUDIO and POST_NOTIFICATIONS when denied",
+            missingPerms.contains(android.Manifest.permission.RECORD_AUDIO)
+        )
+
+        WakeWordVoiceService.startServiceSafely(
+            context = app,
+            action = WakeWordVoiceService.ACTION_START_VOICE_SERVICE
+        )
+        assertTrue(
+            "WakeWordVoiceService.startServiceSafely must abort when runtime permissions are missing",
+            WakeWordVoiceService.abortedStartDueToMissingPermissionsCount > abortedBefore
+        )
+
+        // 3. Verify Pillar 3: ServiceCompat.startForeground uses FOREGROUND_SERVICE_TYPE_MICROPHONE
+        shadowApp.grantPermissions(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.POST_NOTIFICATIONS
+        )
+        WakeWordVoiceService.permissionCheckOverrideForTesting = true
+        val serviceController = org.robolectric.Robolectric.buildService(
+            WakeWordVoiceService::class.java,
+            android.content.Intent(app, WakeWordVoiceService::class.java).apply {
+                action = WakeWordVoiceService.ACTION_START_VOICE_SERVICE
+            }
+        )
+        val service = serviceController.create().startCommand(0, 1).get()
+        assertEquals(
+            "WakeWordVoiceService must promote with ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE",
+            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            service.foregroundServiceType
+        )
+        serviceController.destroy()
+
+        // 4. Verify Global Empty-Chat State Handling across ALL wake-word interactions (spoken, one-breath, simulation)
+        val db = com.example.data.db.AppDatabase.getDatabase(app)
+        val existingChats = db.chatDao().getAllChatsSync()
+        existingChats.forEach { db.chatDao().deleteChatById(it.id) }
+        assertTrue("Database must have 0 chats for clean-install test", db.chatDao().getAllChatsSync().isEmpty())
+
+        val viewModel = com.example.ui.MainViewModel(app)
+        try {
+            viewModel.setPermissionGrantedOverrideForTest(false)
+            WakeWordVoiceService.permissionCheckOverrideForTesting = false
+
+            // (a) UI Simulation on clean install (0 chats + missing permissions)
+            val simReport = viewModel.simulateWakeWordDetectionDiagnostic(
+                wakePhraseOverride = "Hey Gemini",
+                followUpQuery = "hello on clean install",
+                navigateToChatOnMatch = false
+            )
+            assertTrue("In-memory wake simulation must pass even with 0 chats", simReport.overallPassed)
+            assertTrue(
+                "Zero-chat wake simulation must show the No Chats Found dialog",
+                viewModel.showNoChatsFoundDialog.value
+            )
+            org.junit.Assert.assertNotNull(
+                "Zero-chat wake simulation must populate noChatsFoundMessage banner",
+                viewModel.noChatsFoundMessage.value
+            )
+            assertTrue(
+                "Missing permissions during wake interaction must request audio/notification permissions",
+                viewModel.requiresAudioPermission.value || viewModel.requiresNotificationPermission.value
+            )
+
+            // Reset dialog and test live spoken wake-word recognition on 0 chats
+            viewModel.clearNoChatsFoundState()
+            assertFalse(viewModel.showNoChatsFoundDialog.value)
+
+            // (b) Live Spoken Wake Word via processSpeechRecognizerResults on 0 chats
+            viewModel.processSpeechRecognizerResults(
+                candidates = listOf("Hey Gemini what is the weather"),
+                isFinal = true
+            )
+            assertTrue(
+                "Live spoken wake word with 0 chats must show No Chats Found dialog without crashing",
+                viewModel.showNoChatsFoundDialog.value
+            )
+            assertTrue(
+                viewModel.noChatsFoundMessage.value?.contains("No Chats Found") == true
+            )
+
+            // (c) Verify PermissionGuard, WakeWordRoutingEngine permission gate, and MainViewModel empty-state / invalid-chat-ID guards
+            com.example.voice.PermissionGuard.permissionOverrideForTesting = false
+            val blockedActivationBefore = com.example.voice.PermissionGuard.blockedServiceActivationCount
+            val blockedRoutingBefore = com.example.voice.PermissionGuard.blockedIntentRoutingCount
+            var guardActivated = false
+            val activationResult = com.example.voice.PermissionGuard.guardServiceActivation(
+                context = app,
+                action = { guardActivated = true }
+            )
+            assertFalse("PermissionGuard.guardServiceActivation must block when permissions are missing", activationResult)
+            assertFalse("action must not run when permissions are missing", guardActivated)
+            assertTrue(
+                "blockedServiceActivationCount must increment when blocked",
+                com.example.voice.PermissionGuard.blockedServiceActivationCount > blockedActivationBefore
+            )
+            val gatedIntent = WakeWordRoutingEngine.buildChatRoutingIntentIfPermitted(
+                context = app,
+                targetChatId = 101L,
+                matchedPhrase = "Hey Gemini",
+                initialQuery = "test routing gate"
+            )
+            org.junit.Assert.assertNull(
+                "WakeWordRoutingEngine.buildChatRoutingIntentIfPermitted must return null when permissions are missing",
+                gatedIntent
+            )
+            assertTrue(
+                "blockedIntentRoutingCount must increment when routing is blocked",
+                com.example.voice.PermissionGuard.blockedIntentRoutingCount > blockedRoutingBefore
+            )
+            assertFalse(
+                "verifyPermissionsBeforeServiceOrRouting must return false when permissions are missing",
+                viewModel.verifyPermissionsBeforeServiceOrRouting()
+            )
+            assertTrue(
+                "isPermissionGateDialogVisible must be true when PermissionGuard blocks execution",
+                viewModel.isPermissionGateDialogVisible.value
+            )
+            viewModel.dismissPermissionGateDialog()
+            assertFalse(viewModel.isPermissionGateDialogVisible.value)
+
+            // Verify MainViewModel.guardChatNavigationOrTriggerEmptyState on empty chat list & invalid chat ID
+            var navigatedChatId: Long? = null
+            val navAllowedWhenEmpty = viewModel.guardChatNavigationOrTriggerEmptyState(
+                targetChatId = 99999L,
+                onValidChat = { validId -> navigatedChatId = validId }
+            )
+            assertFalse(
+                "guardChatNavigationOrTriggerEmptyState must return false when chat list is empty or chat ID is invalid",
+                navAllowedWhenEmpty
+            )
+            org.junit.Assert.assertNull("onValidChat must not be called for invalid/empty target", navigatedChatId)
+            assertTrue(
+                "isEmptyStateTriggered must be set to true when empty/invalid chat navigation is guarded",
+                viewModel.isEmptyStateTriggered.value
+            )
+
+            // (d) Create first chat from the No Chats Found dialog and verify state clears
+            var createdChatId = -1L
+            viewModel.createFirstChatFromEmptyWakeState(
+                title = "First Clean Install Chat",
+                wakePhrase = "Hey Gemini"
+            ) { newId ->
+                createdChatId = newId
+            }
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (createdChatId <= 0L && System.currentTimeMillis() < deadline) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                Thread.sleep(25L)
+            }
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue("createFirstChatFromEmptyWakeState must create a valid chat id > 0", createdChatId > 0L)
+            assertFalse(
+                "Creating first chat must clear showNoChatsFoundDialog",
+                viewModel.showNoChatsFoundDialog.value
+            )
+            assertFalse(
+                "Creating first chat must clear isEmptyStateTriggered",
+                viewModel.isEmptyStateTriggered.value
+            )
+            org.junit.Assert.assertNull(
+                "Creating first chat must clear noChatsFoundMessage banner",
+                viewModel.noChatsFoundMessage.value
+            )
+        } finally {
+            com.example.voice.PermissionGuard.permissionOverrideForTesting = null
+            WakeWordVoiceService.permissionCheckOverrideForTesting = null
+            viewModel.cleanShutdown(null)
+        }
+    }
+
+    @Test
+    fun voiceInteractionHistoryScreen_andPermissionGuardBatteryOptimization_logsWakeRoutingAndAlertsRestrictedBattery() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val viewModel = com.example.ui.MainViewModel(app)
+        try {
+            // 1. Clear prior history and verify Voice Interaction History starts empty
+            viewModel.clearVoiceInteractionHistory()
+            assertTrue(
+                "Voice Interaction History must be empty after clear",
+                viewModel.voiceInteractionHistory.value.isEmpty()
+            )
+
+            // 2. Verify PermissionGuard Battery Optimization check when restricted vs unrestricted
+            com.example.voice.PermissionGuard.batteryOptimizationRestrictedOverrideForTesting = true
+            val alertCountBefore = com.example.voice.PermissionGuard.batteryRestrictionAlertCount
+            val restrictedStatus = com.example.voice.PermissionGuard.guardBackgroundWakeListeningWithBatteryCheck(
+                context = app,
+                reason = "unit_test_battery_check"
+            )
+            assertTrue("Expected battery optimization status to be restricted", restrictedStatus.isRestricted)
+            assertTrue(
+                "batteryRestrictionAlertCount must increment when restricted",
+                com.example.voice.PermissionGuard.batteryRestrictionAlertCount > alertCountBefore
+            )
+            assertTrue(
+                "isBatteryOptimizationBannerVisible must be true when battery optimization restricts background listening",
+                viewModel.isBatteryOptimizationBannerVisible.value
+            )
+            assertTrue(
+                "isBatteryOptimizationDialogVisible must be true when PermissionGuard alerts on battery restriction",
+                viewModel.isBatteryOptimizationDialogVisible.value
+            )
+
+            // Verify Battery Optimization settings intent action
+            val batterySettingsIntent = com.example.voice.PermissionGuard.createBatteryOptimizationSettingsIntent(app)
+            assertEquals(
+                android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                batterySettingsIntent.action
+            )
+
+            // Dismiss dialog and verify unrestricted state clears banner/dialog
+            viewModel.dismissBatteryOptimizationDialog()
+            assertFalse(viewModel.isBatteryOptimizationDialogVisible.value)
+
+            com.example.voice.PermissionGuard.batteryOptimizationRestrictedOverrideForTesting = false
+            val unrestrictedStatus = viewModel.refreshBatteryOptimizationStatus()
+            assertFalse("Expected unrestricted battery optimization status", unrestrictedStatus.isRestricted)
+            assertFalse(viewModel.isBatteryOptimizationBannerVisible.value)
+
+            // 3. Record wake-word detections and routing outcomes and verify persistence + clipboard formatting
+            com.example.voice.PermissionGuard.batteryOptimizationRestrictedOverrideForTesting = true
+            val routedEntry = WakeWordRoutingEngine.recordVoiceInteraction(
+                context = app,
+                detectedWakePhrase = "Hey Nebula",
+                rawTranscript = "Hey Nebula summarize architecture notes",
+                followUpQuery = "summarize architecture notes",
+                confidenceScore = 0.93f,
+                acousticRmsDb = 48.2f,
+                routingOutcome = VoiceRoutingOutcome.ROUTED_TO_CHAT,
+                targetChatId = 77L,
+                targetChatTitle = "Nebula Architecture",
+                routingDetail = "Matched custom wake phrase \"Hey Nebula\" -> routed to \"Nebula Architecture\""
+            )
+            assertEquals("Hey Nebula", routedEntry.detectedWakePhrase)
+            assertEquals(VoiceRoutingOutcome.ROUTED_TO_CHAT, routedEntry.routingOutcome)
+            assertEquals(77L, routedEntry.targetChatId)
+            assertTrue("Expected batteryRestrictedAtDetection = true when restricted", routedEntry.batteryRestrictedAtDetection)
+
+            // Trigger a diagnostic simulation and verify it appends to voiceInteractionHistory
+            viewModel.setPermissionGrantedOverrideForTest(true)
+            com.example.voice.PermissionGuard.permissionOverrideForTesting = true
+            viewModel.simulateWakeWordDetectionDiagnostic(
+                wakePhraseOverride = "Hey Gemini",
+                followUpQuery = "check routing log",
+                navigateToChatOnMatch = false
+            )
+
+            val historyEntries = viewModel.voiceInteractionHistory.value
+            assertTrue("Expected >= 2 entries in Voice Interaction History", historyEntries.size >= 2)
+            assertTrue(
+                "Expected history to contain 'Hey Nebula' ROUTED_TO_CHAT entry",
+                historyEntries.any {
+                    it.detectedWakePhrase == "Hey Nebula" &&
+                        it.routingOutcome == VoiceRoutingOutcome.ROUTED_TO_CHAT &&
+                        it.targetChatId == 77L
+                }
+            )
+
+            // Reload from SharedPreferences and verify persistence
+            val reloaded = WakeWordRoutingEngine.loadVoiceInteractionHistory(app)
+            assertTrue(reloaded.any { it.detectedWakePhrase == "Hey Nebula" && it.targetChatTitle == "Nebula Architecture" })
+
+            val clipboardReport = WakeWordRoutingEngine.formatVoiceInteractionLogForClipboard(reloaded)
+            assertTrue(clipboardReport.contains("VOICE INTERACTION HISTORY LOG"))
+            assertTrue(clipboardReport.contains("Hey Nebula"))
+            assertTrue(clipboardReport.contains("ROUTED_TO_CHAT"))
+
+            // 4. Verify Status Filtering (Success, Failure, Simulation) & Date Range Filtering (Presets + Custom Range)
+            val nowMs = 1_762_860_000_000L
+            val tenDaysAgoMs = nowMs - (10L * 24L * 60L * 60L * 1000L)
+            val twoHoursAgoMs = nowMs - (2L * 60L * 60L * 1000L)
+
+            val syntheticEntries = listOf(
+                routedEntry.copy(
+                    id = "entry-101",
+                    timestampEpochMs = twoHoursAgoMs,
+                    detectedWakePhrase = "Hey Nebula",
+                    routingOutcome = VoiceRoutingOutcome.ROUTED_TO_CHAT
+                ),
+                routedEntry.copy(
+                    id = "entry-102",
+                    timestampEpochMs = tenDaysAgoMs,
+                    detectedWakePhrase = "Hey OldBlocked",
+                    routingOutcome = VoiceRoutingOutcome.EMPTY_STATE_BLOCKED,
+                    targetChatId = null,
+                    targetChatTitle = null,
+                    routingDetail = "Blocked because no chats existed 10 days ago"
+                ),
+                routedEntry.copy(
+                    id = "entry-103",
+                    timestampEpochMs = nowMs,
+                    detectedWakePhrase = "Hey Sim",
+                    routingOutcome = VoiceRoutingOutcome.IN_MEMORY_SIMULATION
+                )
+            )
+
+            val successOnly = WakeWordRoutingEngine.filterVoiceInteractionHistory(
+                entries = syntheticEntries,
+                statusFilter = VoiceInteractionStatusFilter.SUCCESS,
+                datePreset = VoiceInteractionDateRangePreset.ALL_TIME,
+                nowEpochMs = nowMs
+            )
+            assertEquals("Expected 1 SUCCESS entry", 1, successOnly.size)
+            assertEquals("Hey Nebula", successOnly.first().detectedWakePhrase)
+
+            val failureOnly = WakeWordRoutingEngine.filterVoiceInteractionHistory(
+                entries = syntheticEntries,
+                statusFilter = VoiceInteractionStatusFilter.FAILURE,
+                datePreset = VoiceInteractionDateRangePreset.ALL_TIME,
+                nowEpochMs = nowMs
+            )
+            assertEquals("Expected 1 FAILURE entry", 1, failureOnly.size)
+            assertEquals("Hey OldBlocked", failureOnly.first().detectedWakePhrase)
+
+            val last7DaysEntries = WakeWordRoutingEngine.filterVoiceInteractionHistory(
+                entries = syntheticEntries,
+                statusFilter = VoiceInteractionStatusFilter.ALL,
+                datePreset = VoiceInteractionDateRangePreset.LAST_7_DAYS,
+                nowEpochMs = nowMs
+            )
+            assertEquals("Expected 2 entries within Last 7 Days (excluding 10-day-old entry)", 2, last7DaysEntries.size)
+            assertFalse(last7DaysEntries.any { it.detectedWakePhrase == "Hey OldBlocked" })
+
+            val customRangeEntries = WakeWordRoutingEngine.filterVoiceInteractionHistory(
+                entries = syntheticEntries,
+                statusFilter = VoiceInteractionStatusFilter.ALL,
+                datePreset = VoiceInteractionDateRangePreset.CUSTOM,
+                customStartEpochMs = nowMs - (12L * 24L * 60L * 60L * 1000L),
+                customEndEpochMs = nowMs - (8L * 24L * 60L * 60L * 1000L),
+                nowEpochMs = nowMs
+            )
+            assertEquals("Expected 1 entry in Custom Date Range [12d ago .. 8d ago]", 1, customRangeEntries.size)
+            assertEquals("Hey OldBlocked", customRangeEntries.first().detectedWakePhrase)
+
+            // 5. Verify Export Logs (.txt report builder, file writer, and Share sheet intent)
+            val txtReport = WakeWordRoutingEngine.buildVoiceInteractionLogTextReport(
+                entries = syntheticEntries,
+                statusFilter = VoiceInteractionStatusFilter.ALL,
+                datePreset = VoiceInteractionDateRangePreset.LAST_30_DAYS,
+                searchQuery = "",
+                exportedAtEpochMs = nowMs
+            )
+            assertTrue(txtReport.contains("Total=3 (of 3)"))
+            assertTrue(txtReport.contains("Success=1 | Failure=1 | Simulation=1"))
+            assertTrue(txtReport.contains("Last 30 Days"))
+
+            val exportedFile = WakeWordRoutingEngine.exportVoiceInteractionLogToFile(
+                context = app,
+                reportText = txtReport,
+                fileName = WakeWordRoutingEngine.buildSuggestedVoiceLogFileName(nowMs)
+            )
+            assertTrue("Exported .txt log file must exist on disk", exportedFile.exists())
+            val diskContents = exportedFile.readText(Charsets.UTF_8)
+            assertTrue(diskContents.contains("Hey Nebula"))
+            assertTrue(diskContents.contains("Hey OldBlocked"))
+
+            val shareIntent = WakeWordRoutingEngine.createShareVoiceInteractionLogIntent(app, txtReport)
+            assertEquals(android.content.Intent.ACTION_SEND, shareIntent.action)
+            assertEquals("text/plain", shareIntent.type)
+        } finally {
+            com.example.voice.PermissionGuard.resetForTesting()
+            WakeWordVoiceService.permissionCheckOverrideForTesting = null
+            viewModel.cleanShutdown(null)
+        }
+    }
+
+    @Test
+    fun debugHudState_visualStatusTransitions_fixed5EntryRingBuffer_rmsOmitted_andTimberGuard() = runTest {
+        val capturedTimberLogs = mutableListOf<String>()
+        val testTree = object : timber.log.Timber.DebugTree() {
+            override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+                capturedTimberLogs.add("[$tag] $message")
+            }
+        }
+        timber.log.Timber.uprootAll()
+        if (timber.log.Timber.treeCount == 0) {
+            timber.log.Timber.plant(testTree)
+        }
+        assertEquals("Timber.treeCount guard must plant exactly 1 tree", 1, timber.log.Timber.treeCount)
+        if (timber.log.Timber.treeCount == 0) {
+            timber.log.Timber.plant(timber.log.Timber.DebugTree())
+        }
+        assertEquals("Second guarded Timber plant must be skipped when treeCount > 0", 1, timber.log.Timber.treeCount)
+
+        var passiveWakeEnabled = true
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = this,
+            mainDispatcher = StandardTestDispatcher(testScheduler),
+            isContinuousModeEnabled = { true },
+            isPassiveWakeListeningEnabled = { passiveWakeEnabled }
+        )
+
+        try {
+            // 1. Passive Listening state
+            coordinator.setIntentionallyPaused(false)
+            assertEquals(
+                SpeechRecognitionCoordinator.SpeechLoopUiState.PASSIVE_LISTENING,
+                coordinator.debugHudState.value.loopState
+            )
+            assertEquals("Passive Listening", coordinator.debugHudState.value.loopState.label)
+
+            // 2. Dictating state
+            coordinator.setInChatDictationMode(true)
+            assertEquals(
+                SpeechRecognitionCoordinator.SpeechLoopUiState.DICTATING,
+                coordinator.debugHudState.value.loopState
+            )
+            assertEquals("Dictating", coordinator.debugHudState.value.loopState.label)
+
+            // 3. Processing state overrides Dictating/Passive Listening
+            coordinator.setProcessingState(true)
+            assertEquals(
+                SpeechRecognitionCoordinator.SpeechLoopUiState.PROCESSING,
+                coordinator.debugHudState.value.loopState
+            )
+            assertEquals("Processing", coordinator.debugHudState.value.loopState.label)
+
+            // 4. Paused / Idle state
+            coordinator.setProcessingState(false)
+            coordinator.setInChatDictationMode(false)
+            passiveWakeEnabled = false
+            coordinator.setIntentionallyPaused(true)
+            assertEquals(
+                SpeechRecognitionCoordinator.SpeechLoopUiState.PAUSED_OR_IDLE,
+                coordinator.debugHudState.value.loopState
+            )
+            assertEquals("Paused / Idle", coordinator.debugHudState.value.loopState.label)
+
+            // 5. Re-enable passive wake and trigger > 5 transitions; verify fixed ArrayDeque ring buffer cap = 5
+            passiveWakeEnabled = true
+            coordinator.setIntentionallyPaused(false)
+            repeat(8) { idx ->
+                coordinator.recordTrace("TEST_STAGE_$idx", "detail=$idx")
+            }
+            assertEquals(
+                "Fixed-size ArrayDeque ring buffer must be strictly capped at 5 entries",
+                5,
+                coordinator.getRecentTransitionsRingBufferSize()
+            )
+            val recent = coordinator.debugHudState.value.recentTransitions
+            assertEquals(5, recent.size)
+            assertTrue(recent.first().contains("TEST_STAGE_3"))
+            assertTrue(recent.last().contains("TEST_STAGE_7"))
+
+            // 6. Verify unthrottled onRmsChanged does NOT emit or mutate debugHudState
+            val hudSnapshotBeforeRms = coordinator.debugHudState.value
+            coordinator.recognitionListener.onRmsChanged(3.2f)
+            coordinator.recognitionListener.onRmsChanged(7.8f)
+            coordinator.recognitionListener.onRmsChanged(9.5f)
+            val hudSnapshotAfterRms = coordinator.debugHudState.value
+            assertEquals(
+                "onRmsChanged must never mutate or emit CoordinatorDebugHudState",
+                hudSnapshotBeforeRms,
+                hudSnapshotAfterRms
+            )
+
+            // 7. Trigger ERROR_SPEECH_TIMEOUT (6) and verify rate-limiter bypass status + Timber logging
+            coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+            advanceTimeBy(150L)
+            runCurrent()
+
+            val hudAfterSilence = coordinator.debugHudState.value
+            assertTrue(
+                "Expected isRateLimiterBypassed=true on silence_timeout_loop",
+                hudAfterSilence.isRateLimiterBypassed
+            )
+            assertEquals(
+                "BYPASSED (silence_timeout_loop)",
+                hudAfterSilence.lastRateLimitBypassStatus
+            )
+            assertTrue(
+                "Expected Timber logs to contain onError and silence rollover details",
+                capturedTimberLogs.any { it.contains("ERROR_SPEECH_TIMEOUT(6)") && it.contains("silence rollover") }
+            )
+            assertTrue(
+                "Expected Timber logs to contain startListening entry with rateLimiterStatus=BYPASSED",
+                capturedTimberLogs.any { it.contains("startListening() entry") && it.contains("BYPASSED (silence_timeout_loop)") }
+            )
+        } finally {
+            timber.log.Timber.uprootAll()
+        }
+    }
+
+    @Test
+    fun extSrActive_heldHighDuringPassiveListeningAndDictating_silencesServiceAudioFocus_andResetsOnlyOnStopOrDestroy() = runTest {
+        WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
+        assertFalse(WakeWordVoiceService.isExternalSpeechRecognizerActive.value)
+
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = this,
+            mainDispatcher = StandardTestDispatcher(testScheduler),
+            isContinuousModeEnabled = { true },
+            isPassiveWakeListeningEnabled = { true }
+        )
+
+        // 1. startListening() immediately sets extSrActive = true before SpeechRecognizer starts
+        coordinator.startListening(userInitiated = true)
+        assertTrue(
+            "startListening() must immediately set WakeWordVoiceService.isExternalSpeechRecognizerActive to true",
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+        )
+        assertTrue(
+            "CoordinatorDebugHudState.extSrActive must directly mirror WakeWordVoiceService.isExternalSpeechRecognizerActive.value",
+            coordinator.debugHudState.value.extSrActive
+        )
+        assertEquals(
+            SpeechRecognitionCoordinator.SpeechLoopUiState.PASSIVE_LISTENING,
+            coordinator.debugHudState.value.loopState
+        )
+
+        // 2. Across Error 6 / Error 7 silence rollovers in PASSIVE_LISTENING, extSrActive remains true
+        coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        assertTrue(
+            "extSrActive must remain true during PASSIVE_LISTENING silence timeout rollover",
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+        )
+        assertTrue(coordinator.debugHudState.value.extSrActive)
+
+        // 3. Transitioning to DICTATING without destroy() keeps extSrActive = true and recognizerRecreationCount unchanged
+        val recreationCountBeforeDictation = coordinator.recognizerRecreationCount
+        coordinator.startDictation(userInitiated = true)
+        assertTrue(
+            "extSrActive must remain true during DICTATING state",
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+        )
+        assertTrue(coordinator.debugHudState.value.extSrActive)
+        assertEquals(
+            SpeechRecognitionCoordinator.SpeechLoopUiState.DICTATING,
+            coordinator.debugHudState.value.loopState
+        )
+        assertEquals(
+            "Transitioning PASSIVE_LISTENING -> DICTATING must NOT call destroy() or recreate SpeechRecognizer",
+            recreationCountBeforeDictation,
+            coordinator.recognizerRecreationCount
+        )
+
+        // 4. Only stopListening() or destroy() resets extSrActive to false
+        coordinator.stopListening(markIntentionallyPaused = true)
+        assertFalse(
+            "stopListening() must reset WakeWordVoiceService.isExternalSpeechRecognizerActive to false",
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+        )
+        assertFalse(coordinator.debugHudState.value.extSrActive)
+
+        // Re-arm and verify destroy() also resets extSrActive to false
+        coordinator.startListening(userInitiated = true)
+        assertTrue(WakeWordVoiceService.isExternalSpeechRecognizerActive.value)
+        coordinator.destroy()
+        assertFalse(
+            "destroy() must reset WakeWordVoiceService.isExternalSpeechRecognizerActive to false",
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+        )
+    }
+
+    @Test
+    fun samsungOneUiNavigation_preservesChatDetailAcrossWindowRefocus_andSerializesCopyAllLogsAndContactChats() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val savedStateHandle = androidx.lifecycle.SavedStateHandle()
+        val viewModel = com.example.ui.MainViewModel(app, savedStateHandle)
+        viewModel.setPermissionGrantedOverrideForTest(true)
+
+        try {
+            // 1. Navigate to a chat and verify in-memory Compose navigation + SavedStateHandle persistence
+            viewModel.selectChat(42L)
+            assertEquals(42L, savedStateHandle.get<Long>(com.example.ui.MainViewModel.SAVED_STATE_KEY_ACTIVE_CHAT_ID))
+            assertEquals(com.example.Screen.Chat(42L), viewModel.currentScreen.value)
+
+            // 2. Simulate window focus loss and re-focus (Samsung One UI recents / focus toggle)
+            viewModel.onWindowFocusChanged(false)
+            viewModel.onWindowFocusChanged(true)
+            viewModel.onAppForegrounded()
+            assertEquals(
+                "Regaining window focus must preserve open ChatDetail(42L) and NEVER reset to Screen.Home",
+                com.example.Screen.Chat(42L),
+                viewModel.currentScreen.value
+            )
+
+            // 3. Verify Copy All Logs serializes the 5-entry ArrayDeque ring buffer into human-readable text
+            val coordinator = viewModel.speechRecognitionCoordinator
+            repeat(6) { idx ->
+                coordinator.recordTrace("HUD_COPY_TEST_$idx", "step=$idx")
+            }
+            val serializedLogs = viewModel.serializeDebugHudLogsForClipboard()
+            assertTrue(serializedLogs.contains("=== SpeechRecognition Debug HUD ==="))
+            assertTrue(serializedLogs.contains("--- Last 5 Transition Logs (ArrayDeque) ---"))
+            assertTrue(serializedLogs.contains("HUD_COPY_TEST_1"))
+            assertTrue(serializedLogs.contains("HUD_COPY_TEST_5"))
+            assertFalse(
+                "Ring buffer must drop oldest entry beyond 5 when serializing",
+                serializedLogs.contains("HUD_COPY_TEST_0")
+            )
+
+            // 4. Verify ContactChatManager saves, pins, and sorts device contacts
+            val profile1 = com.example.util.ContactChatManager.upsertContactProfile(
+                context = app,
+                profile = com.example.util.ContactChatProfile(
+                    id = "contact_alice",
+                    displayName = "Alice Johnson",
+                    contactUriString = "content://com.android.contacts/contacts/lookup/1",
+                    chatId = 101L,
+                    customWakeWord = "Hey Alice",
+                    isPinned = false
+                )
+            )
+            val profile2 = com.example.util.ContactChatManager.upsertContactProfile(
+                context = app,
+                profile = com.example.util.ContactChatProfile(
+                    id = "contact_bob",
+                    displayName = "Bob Smith",
+                    contactUriString = "content://com.android.contacts/contacts/lookup/2",
+                    chatId = 102L,
+                    customWakeWord = "Hey Bob",
+                    isPinned = true
+                )
+            )
+            val savedList = com.example.util.ContactChatManager.savedContacts.value
+            assertTrue(savedList.any { it.id == profile1.id && it.displayName == "Alice Johnson" })
+            assertTrue(savedList.any { it.id == profile2.id && it.displayName == "Bob Smith" && it.isPinned })
+            assertEquals(
+                "Pinned contact must appear first in sorted savedContacts list",
+                "Bob Smith",
+                savedList.first().displayName
+            )
+        } finally {
+            viewModel.cleanShutdown(null)
+        }
+    }
+
+    @Test
+    fun uiMicSelfPauseFix_wakeIntentSuppressionInForeground_andSavedStateHandleChatLock() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val shadowApp = org.robolectric.Shadows.shadowOf(app)
+        shadowApp.grantPermissions(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.POST_NOTIFICATIONS
+        )
+        val savedStateHandle = androidx.lifecycle.SavedStateHandle()
+        val viewModel = com.example.ui.MainViewModel(app, savedStateHandle)
+        viewModel.setPermissionGrantedOverrideForTest(true)
+
+        try {
+            // 1. Verify Fix 1: UI Mic never self-pauses even if input focus was previously active
+            viewModel.onTextInputFocusChanged(true)
+            assertTrue(viewModel.speechRecognitionCoordinator.isInputFocusPaused)
+
+            val startedDictation = viewModel.startInternalDictation()
+            assertTrue("startInternalDictation() must synchronously start dictation", startedDictation)
+            assertFalse(
+                "startInternalDictation() must clear SpeechRecognitionCoordinator.isIntentionallyPaused",
+                viewModel.speechRecognitionCoordinator.isIntentionallyPaused
+            )
+            assertFalse(
+                "startInternalDictation() must clear SpeechRecognitionCoordinator.isInputFocusPaused",
+                viewModel.speechRecognitionCoordinator.isInputFocusPaused
+            )
+            assertFalse(
+                "startInternalDictation() must clear WakeWordVoiceService.isIntentionallyPaused",
+                WakeWordVoiceService.isIntentionallyPaused
+            )
+            assertFalse(
+                "startInternalDictation() must clear WakeWordVoiceService.isInputFocusPaused",
+                WakeWordVoiceService.isInputFocusPaused.value
+            )
+            assertTrue(
+                "startInternalDictation() must set extSrActive = true",
+                WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+            )
+            assertFalse(
+                "shouldAbortListening() must not block dictation even when input field is focused",
+                viewModel.speechRecognitionCoordinator.shouldAbortListening()
+            )
+            assertEquals(
+                SpeechRecognitionCoordinator.SpeechLoopUiState.DICTATING,
+                viewModel.speechLoopUiState.value
+            )
+
+            // 2. Verify Fix 2: Wake word detection in foreground NEVER fires an Intent and routes 100% in-memory
+            while (shadowApp.nextStartedActivity != null) {
+                // drain prior started activity records
+            }
+            WakeWordVoiceService.isMainActivityInForeground = true
+            WakeWordVoiceService.isWindowFocusedGlobal = true
+            val sendCountBefore = WakeWordVoiceService.backgroundPendingIntentSendCount
+            val detection = WakeWordDetectionResult(
+                wakeWord = com.example.data.model.WakeWord(
+                    phrase = "Hey Gemini",
+                    triggerType = com.example.data.model.TriggerType.CHAT,
+                    chatId = 314L,
+                    chatTitle = "Foreground Route Chat"
+                ),
+                matchedPhrase = "Hey Gemini",
+                followUpQuery = null,
+                rawTranscript = "Hey Gemini"
+            )
+            WakeWordVoiceService.launchChatActivityFromBackgroundService(app, detection)
+            assertEquals(
+                "launchChatActivityFromBackgroundService must NOT send PendingIntent when MainActivity is in foreground",
+                sendCountBefore,
+                WakeWordVoiceService.backgroundPendingIntentSendCount
+            )
+            org.junit.Assert.assertNull(
+                "WakeWordRoutingEngine.buildChatRoutingIntentIfPermitted must return null when foregrounded",
+                WakeWordRoutingEngine.buildChatRoutingIntentIfPermitted(
+                    context = app,
+                    targetChatId = 314L,
+                    matchedPhrase = "Hey Gemini"
+                )
+            )
+            org.junit.Assert.assertNull(
+                "No external Activity Intent may be started when MainActivity is foregrounded",
+                shadowApp.nextStartedActivity
+            )
+
+            // 3. Verify Fix 3: openChat locks KEY_SAVED_ACTIVE_CHAT_ID and restores Screen.ChatDetail across resume/recreation
+            viewModel.openChat(314L)
+            assertEquals(
+                com.example.Screen.ChatDetail(314L),
+                viewModel.currentScreen.value
+            )
+            assertEquals(
+                314L,
+                savedStateHandle.get<Long>(com.example.ui.MainViewModel.KEY_SAVED_ACTIVE_CHAT_ID)
+            )
+
+            val recreatedViewModel = com.example.ui.MainViewModel(app, savedStateHandle)
+            try {
+                assertTrue(recreatedViewModel.restoreActiveChatFromSavedStateIfPresent())
+                assertEquals(
+                    com.example.Screen.ChatDetail(314L),
+                    recreatedViewModel.currentScreen.value
+                )
+            } finally {
+                recreatedViewModel.cleanShutdown(null)
+            }
+        } finally {
+            viewModel.cleanShutdown(null)
+        }
+    }
+
+    @Test
+    fun samsungNote20EdgeCaseFixes_processingWatchdog_bluetoothScoHandoff_andImeFocusMicTap() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        var currentTime = 1_000L
+        var continuousEnabled = false
+
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = this,
+            mainDispatcher = testDispatcher,
+            clockMs = { currentTime },
+            muteSystemChimeOnStart = false,
+            hasRecordAudioPermission = { true },
+            hasActiveWindowFocus = { true },
+            isContinuousModeEnabled = { continuousEnabled }
+        )
+
+        // 1. Verify 15-second PROCESSING watchdog timeout forces transition to PAUSED_OR_IDLE and resets extSrActive = false
+        WakeWordVoiceService.setExternalSpeechRecognizerActive(true)
+        coordinator.setProcessingState(true)
+        assertTrue(coordinator.isProcessing)
+        assertTrue(coordinator.hasPendingProcessingWatchdog)
+        assertEquals(
+            SpeechRecognitionCoordinator.SpeechLoopUiState.PROCESSING,
+            coordinator.debugHudState.value.loopState
+        )
+
+        advanceTimeBy(SpeechRecognitionCoordinator.PROCESSING_WATCHDOG_TIMEOUT_MS + 100L)
+        runCurrent()
+
+        assertFalse(
+            "15-second watchdog must force isProcessing = false when network stalls",
+            coordinator.isProcessing
+        )
+        assertFalse(
+            "15-second watchdog must reset extSrActive = false when passive mode is off",
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+        )
+        assertEquals(
+            SpeechRecognitionCoordinator.SpeechLoopUiState.PAUSED_OR_IDLE,
+            coordinator.debugHudState.value.loopState
+        )
+        assertTrue(
+            coordinator.traceHistory.value.any { it.contains("PROCESSING_WATCHDOG_TIMEOUT_RECOVERY") }
+        )
+
+        // 2. Verify Bluetooth SCO / Headset handoff & ERROR_AUDIO(3) recovery during dictation
+        currentTime += 5_000L
+        coordinator.startDictation(userInitiated = true)
+        assertTrue(coordinator.isInChatDictationMode)
+        assertTrue(WakeWordVoiceService.isExternalSpeechRecognizerActive.value)
+
+        val recreationsBeforeAudioError = coordinator.recognizerRecreationCount
+        coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_AUDIO)
+        assertTrue(
+            "ERROR_AUDIO(3) during Bluetooth headset switch must recreate SpeechRecognizer instance",
+            coordinator.recognizerRecreationCount > recreationsBeforeAudioError
+        )
+        assertTrue(
+            "ERROR_AUDIO(3) during in-chat dictation must schedule fast 250ms Bluetooth route settle restart",
+            coordinator.hasPendingRestart
+        )
+        assertTrue(
+            "In-chat dictation mode must remain active across single Bluetooth route handoff retry",
+            coordinator.isInChatDictationMode
+        )
+
+        // Verify handleAudioRouteChanged when idle resets extSrActive = false cleanly
+        coordinator.stopListening(markIntentionallyPaused = true)
+        coordinator.handleAudioRouteChanged("ACTION_AUDIO_BECOMING_NOISY")
+        assertFalse(WakeWordVoiceService.isExternalSpeechRecognizerActive.value)
+    }
+
+    @Test
+    fun streamingWatchdogDeferral_andThreadSafeDiagnosticReportSnapshotWith100EntryCap() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        var currentTime = 10_000L
+
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = this,
+            mainDispatcher = testDispatcher,
+            clockMs = { currentTime },
+            muteSystemChimeOnStart = false,
+            hasRecordAudioPermission = { true },
+            hasActiveWindowFocus = { true },
+            isContinuousModeEnabled = { true }
+        )
+
+        // 1. Verify cancelProcessingWatchdog() when first chunk arrives prevents 15s timeout from killing active streaming
+        coordinator.setProcessingState(true)
+        assertTrue(coordinator.isProcessing)
+        assertTrue(coordinator.hasPendingProcessingWatchdog)
+
+        // First token arrives after 2 seconds -> cancel pre-stream watchdog
+        advanceTimeBy(2_000L)
+        runCurrent()
+        coordinator.cancelProcessingWatchdog("first_gemini_chunk_received")
+        assertFalse(
+            "cancelProcessingWatchdog() must disarm the 15s watchdog once tokens start streaming",
+            coordinator.hasPendingProcessingWatchdog
+        )
+
+        // Advance another 30 seconds (total 32s > 15s); coordinator must remain in PROCESSING while streaming continues
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertTrue(
+            "Coordinator must remain in PROCESSING during a 32-second streaming response after first token arrived",
+            coordinator.isProcessing
+        )
+
+        // 2. Verify thread-safe getDiagnosticReportSnapshot() caps at 100 entries (MAX_DIAGNOSTIC_REPORT_ENTRIES)
+        repeat(145) { idx ->
+            coordinator.recordTrace("STRESS_LOG_$idx", "payload_index=$idx")
+        }
+        val snapshot = coordinator.getDiagnosticReportSnapshot()
+        assertEquals(
+            "getDiagnosticReportSnapshot() must cap exported entries to 100 to prevent Binder TransactionTooLargeException",
+            SpeechRecognitionCoordinator.MAX_DIAGNOSTIC_REPORT_ENTRIES,
+            snapshot.size
+        )
+        assertTrue(
+            "Oldest 45 entries must be evicted from 100-entry snapshot",
+            snapshot.none { it.stage == "STRESS_LOG_0" || it.stage == "STRESS_LOG_44" }
+        )
+        assertEquals("STRESS_LOG_45", snapshot.first().stage)
+        assertEquals("STRESS_LOG_144", snapshot.last().stage)
+    }
+
+    @Test
+    fun samsungNote20SilentPcmWake_dictationNoSilenceLoopWhenHandsFreeOff_andColdStartHomeScreen() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val prefs = app.getSharedPreferences("gemini_wake_settings", android.content.Context.MODE_PRIVATE)
+        // Seed a stale disk KEY_PERSISTED_ACTIVE_CHAT_ID as if a previous session crashed inside a chat
+        prefs.edit().putLong(com.example.ui.MainViewModel.KEY_PERSISTED_ACTIVE_CHAT_ID, 888L).commit()
+
+        val coldStartViewModel = com.example.ui.MainViewModel(app, androidx.lifecycle.SavedStateHandle())
+        coldStartViewModel.setPermissionGrantedOverrideForTest(true)
+
+        try {
+            // 1. Cold start after Force Stop must purge stale disk chat ID and stay on Screen.Home
+            assertFalse(
+                "Cold start with empty SavedStateHandle must NOT restore stale disk chat ID",
+                coldStartViewModel.restoreActiveChatFromSavedStateIfPresent()
+            )
+            assertEquals(
+                "Cold start must open Screen.Home",
+                com.example.Screen.Home,
+                coldStartViewModel.currentScreen.value
+            )
+            assertEquals(
+                "Stale KEY_PERSISTED_ACTIVE_CHAT_ID in SharedPreferences must be removed on init",
+                -1L,
+                prefs.getLong(com.example.ui.MainViewModel.KEY_PERSISTED_ACTIVE_CHAT_ID, -1L)
+            )
+
+            // 2. Passive wake-word listening must use silent PCM spotter (not SpeechRecognizer silence_timeout_loop)
+            coldStartViewModel.resetHandsFreeToggleDebounceForTest()
+            coldStartViewModel.toggleHandsFreeVoice(enabled = true)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(
+                "Passive wake-word listening must NOT start SpeechRecognizer in a dinging silence_timeout_loop",
+                coldStartViewModel.speechRecognitionCoordinator.isListening.value
+            )
+            assertFalse(
+                "Passive wake-word listening must keep extSrActive = false so silent PCM spotter runs",
+                WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+            )
+
+            // 3. Turn Hands-Free OFF, then tap in-chat mic button -> single-turn dictation must NOT set isPassiveWakeSessionActive
+            coldStartViewModel.resetHandsFreeToggleDebounceForTest()
+            coldStartViewModel.toggleHandsFreeVoice(enabled = false)
+            assertFalse(coldStartViewModel.isHandsFreeActive.value)
+
+            val startedDictation = coldStartViewModel.startInternalDictation()
+            assertTrue("In-chat mic button must start SpeechRecognizer dictation when Hands-Free is OFF", startedDictation)
+            assertTrue(coldStartViewModel.speechRecognitionCoordinator.isInChatDictationMode)
+            assertFalse(
+                "Single-turn in-chat dictation must NEVER set isPassiveWakeSessionActive = true",
+                coldStartViewModel.speechRecognitionCoordinator.isPassiveWakeSessionActive
+            )
+
+            // When in-chat dictation finishes with ERROR_SPEECH_TIMEOUT or onResults while Hands-Free is OFF,
+            // it must stop cleanly and NEVER schedule a silence_timeout_loop restart
+            coldStartViewModel.speechRecognitionCoordinator.recognitionListener.onError(
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            )
+            assertFalse(
+                "In-chat dictation with Hands-Free OFF must NOT schedule a silence_timeout_loop restart",
+                coldStartViewModel.speechRecognitionCoordinator.hasPendingRestart
+            )
+            assertFalse(
+                "extSrActive must be reset to false after single-turn dictation ends with Hands-Free OFF",
+                WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+            )
+            assertEquals(
+                SpeechRecognitionCoordinator.SpeechLoopUiState.PAUSED_OR_IDLE,
+                coldStartViewModel.speechLoopUiState.value
+            )
+        } finally {
+            coldStartViewModel.cleanShutdown(null)
+        }
+    }
+
+    @Test
+    fun samsungNote20Stabilization_audioFocusAbandonedOnUiMicHandoff_dictationErrorReset_andPartialFinalizeDedup() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.POST_NOTIFICATIONS
+        )
+
+        // 1. Verify FileProcessingService declares dataSync foregroundServiceType and permission in AndroidManifest.xml
+        val manifestFile = listOf(
+            java.io.File("src/main/AndroidManifest.xml"),
+            java.io.File("app/src/main/AndroidManifest.xml")
+        ).firstOrNull { it.exists() }
+        org.junit.Assert.assertNotNull("AndroidManifest.xml must exist", manifestFile)
+        val manifestXml = manifestFile!!.readText()
+        assertTrue(
+            "AndroidManifest.xml must declare FOREGROUND_SERVICE_DATA_SYNC for FileProcessingService",
+            manifestXml.contains("android.permission.FOREGROUND_SERVICE_DATA_SYNC")
+        )
+
+        // 2. Verify WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously abandons exclusive audio focus
+        //    even after setting isExternalSpeechRecognizerActive = true
+        val serviceController = org.robolectric.Robolectric.buildService(WakeWordVoiceService::class.java)
+        val service = serviceController.create().get()
+        try {
+            service.requestExclusiveAudioFocus()
+            assertTrue(
+                "Precondition: WakeWordVoiceService should hold exclusive audio focus before UI mic handoff",
+                WakeWordVoiceService.hasExclusiveAudioFocus.value
+            )
+            WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("ui_mic_dictation_handoff")
+            assertFalse(
+                "WakeWordVoiceService must abandon AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE during UI mic handoff even while extSrActive=true",
+                WakeWordVoiceService.hasExclusiveAudioFocus.value
+            )
+        } finally {
+            WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
+            serviceController.destroy()
+        }
+
+        // 3. Verify partial-silence finalize deduplicates trailing onResults with identical text
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var simulatedClockMs = 50_000L
+        val dispatchedFinals = mutableListOf<String>()
+        var exitedDictationCount = 0
+        val coordinator = SpeechRecognitionCoordinator(
+            context = app,
+            scope = this,
+            mainDispatcher = dispatcher,
+            clockMs = { simulatedClockMs },
+            muteSystemChimeOnStart = false,
+            hasRecordAudioPermission = { true },
+            isContinuousModeEnabled = { false },
+            onFinalTranscripts = { matches ->
+                dispatchedFinals.add(matches.first())
+                true
+            },
+            onDictationModeExited = { exitedDictationCount++ }
+        )
+        coordinator.setWindowFocused(true)
+        coordinator.setInChatDictationMode(true)
+        coordinator.recognitionListener.onReadyForSpeech(Bundle())
+        assertTrue(coordinator.isListening.value)
+
+        val partialBundle = Bundle().apply {
+            putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("hello galaxy note twenty"))
+        }
+        coordinator.recognitionListener.onPartialResults(partialBundle)
+        simulatedClockMs += SpeechRecognitionCoordinator.TRAILING_SILENCE_DEBOUNCE_MS + 50L
+        testScheduler.advanceTimeBy(SpeechRecognitionCoordinator.TRAILING_SILENCE_DEBOUNCE_MS + 50L)
+        testScheduler.runCurrent()
+
+        assertEquals("Partial silence finalize should dispatch once", listOf("hello galaxy note twenty"), dispatchedFinals)
+        assertEquals("onDictationModeExited should fire when dictation finishes", 1, exitedDictationCount)
+
+        // Trailing onResults arriving 200ms later with identical transcript must NOT double-send
+        simulatedClockMs += 200L
+        coordinator.recognitionListener.onResults(partialBundle)
+        assertEquals(
+            "Trailing onResults within 1500ms after PARTIAL_SILENCE_FINALIZE must be deduplicated",
+            1,
+            dispatchedFinals.size
+        )
+        coordinator.destroy()
+
+        // 4. Verify MainViewModel resets isInChatDictationActive on recognizer ERROR_CLIENT(5) and supports setHandsFreeModeEnabled
+        val vm = com.example.ui.MainViewModel(app, androidx.lifecycle.SavedStateHandle())
+        try {
+            vm.onAppForegrounded()
+            vm.onWindowFocusChanged(true)
+            assertTrue("startInternalDictation should activate in-chat dictation", vm.startInternalDictation())
+            assertTrue(vm.isInChatDictationActive.value)
+
+            vm.speechRecognitionCoordinator.recognitionListener.onError(SpeechRecognizer.ERROR_CLIENT)
+            assertFalse(
+                "MainViewModel.isInChatDictationActive must reset to false when SpeechRecognizer aborts with ERROR_CLIENT",
+                vm.isInChatDictationActive.value
+            )
+            assertFalse(
+                "isUserVoiceTurn must reset to false when dictation exits on error",
+                vm.isUserVoiceTurn.value
+            )
+
+            vm.setHandsFreeModeEnabled(true)
+            assertTrue("isHandsFreeModeEnabled must reflect true immediately", vm.isHandsFreeModeEnabled.value)
+            vm.setHandsFreeModeEnabled(false)
+            assertFalse("isHandsFreeModeEnabled must reflect false immediately without debounce lockout", vm.isHandsFreeModeEnabled.value)
+        } finally {
+            vm.cleanShutdown(null)
+        }
+    }
+
+    @Test
+    fun handsFreeRadarFluidRipple_andSettingsVoiceHistoryLast10WakeTriggersAudit() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+
+        // 1. Verify steady + audio-reactive ripple boost calculations
+        val inactiveBoost = com.example.ui.components.calculateNormalizedRadarRmsBoost(
+            audioRmsDb = 30f,
+            isActivelyListening = false
+        )
+        assertEquals(0f, inactiveBoost, 0.0001f)
+
+        val quietActiveBoost = com.example.ui.components.calculateNormalizedRadarRmsBoost(
+            audioRmsDb = -2f,
+            isActivelyListening = true
+        )
+        val loudActiveBoost = com.example.ui.components.calculateNormalizedRadarRmsBoost(
+            audioRmsDb = 32f,
+            isActivelyListening = true
+        )
+        assertTrue(
+            "Loud speech RMS must produce a stronger radar ripple boost than quiet room floor",
+            loudActiveBoost > quietActiveBoost
+        )
+
+        val (quietScaleMid, quietAlphaMid) = com.example.ui.components.calculateRadarRippleRingScaleAndAlpha(
+            waveProgress = 0.5f,
+            rmsBoost = quietActiveBoost
+        )
+        val (loudScaleMid, loudAlphaMid) = com.example.ui.components.calculateRadarRippleRingScaleAndAlpha(
+            waveProgress = 0.5f,
+            rmsBoost = loudActiveBoost
+        )
+        assertTrue("Audio-reactive boost must expand ripple radius", loudScaleMid > quietScaleMid)
+        assertTrue("Audio-reactive boost must intensify ripple glow alpha", loudAlphaMid > quietAlphaMid)
+
+        val (_, endAlpha) = com.example.ui.components.calculateRadarRippleRingScaleAndAlpha(
+            waveProgress = 1.0f,
+            rmsBoost = loudActiveBoost
+        )
+        assertEquals("Ripple alpha must fade smoothly to 0 at end of wave cycle", 0f, endAlpha, 0.0001f)
+
+        // 2. Verify Settings Voice History caps at last 10 wake-word triggers + subsequent intent actions
+        WakeWordRoutingEngine.clearVoiceInteractionHistory(app)
+        for (i in 1..14) {
+            WakeWordRoutingEngine.recordVoiceInteraction(
+                context = app,
+                detectedWakePhrase = "Hey Gemini $i",
+                rawTranscript = "Hey Gemini $i check status",
+                followUpQuery = "check status $i",
+                confidenceScore = 0.91f,
+                acousticRmsDb = 35.0f + i,
+                routingOutcome = VoiceRoutingOutcome.ROUTED_TO_CHAT,
+                targetChatId = i.toLong(),
+                targetChatTitle = "Chat Session $i",
+                routingDetail = "Foreground wake -> Opened chat \"Chat Session $i\" & dispatched spoken prompt",
+                timestampEpochMs = 1_700_000_000_000L + (i * 1_000L)
+            )
+        }
+
+        val lastTen = WakeWordRoutingEngine.getLastTenWakeWordAuditLogs()
+        assertEquals(
+            "Settings Voice History tab must cap at the last 10 detected wake word triggers",
+            10,
+            lastTen.size
+        )
+        assertEquals("Newest wake word trigger must be first (#1)", "Hey Gemini 14", lastTen.first().detectedWakePhrase)
+        assertEquals("10th newest wake word trigger must be last (#10)", "Hey Gemini 5", lastTen.last().detectedWakePhrase)
+
+        val singleClip = WakeWordRoutingEngine.formatSingleVoiceInteractionForClipboard(lastTen.first(), rank = 1)
+        assertTrue(singleClip.contains("Hey Gemini 14"))
+        assertTrue(singleClip.contains("Chat Session 14"))
+        assertTrue(singleClip.contains("check status 14"))
+
+        // 3. Verify .txt export report includes Device & Wake Configuration Header + strictly the last 10 logs
+        val suggestedTxtName = WakeWordRoutingEngine.buildSuggestedLastTenAuditFileName(1_700_000_000_000L)
+        assertTrue(suggestedTxtName.startsWith("wake_word_audit_last10_"))
+        assertTrue(suggestedTxtName.endsWith(".txt"))
+
+        val txtExportReport = WakeWordRoutingEngine.buildLastTenWakeWordAuditTextReport(
+            context = app,
+            wakeWordSensitivity = 0.84f,
+            isHandsFreeActive = true,
+            isSleepMode = false
+        )
+        assertTrue(
+            "Exported .txt report must include the Wake & Audio Configuration Header",
+            txtExportReport.contains("WAKE & AUDIO CONFIGURATION HEADER")
+        )
+        assertTrue(
+            "Exported .txt report must include Device Hardware telemetry",
+            txtExportReport.contains("Device Hardware")
+        )
+        assertTrue(
+            "Exported .txt report must include Wake Sensitivity percentage",
+            txtExportReport.contains("84%")
+        )
+        assertTrue(
+            "Exported .txt report must include newest trigger #1 (Hey Gemini 14)",
+            txtExportReport.contains("Hey Gemini 14")
+        )
+        assertTrue(
+            "Exported .txt report must include 10th newest trigger #10 (Hey Gemini 5)",
+            txtExportReport.contains("Hey Gemini 5")
+        )
+        assertFalse(
+            "Exported .txt report must omit 11th+ older triggers (Hey Gemini 4)",
+            txtExportReport.contains("Hey Gemini 4")
+        )
+
+        val exportedFile = WakeWordRoutingEngine.exportVoiceInteractionLogToFile(
+            context = app,
+            reportText = txtExportReport,
+            fileName = suggestedTxtName
+        )
+        assertTrue("Exported .txt file must exist on disk", exportedFile.exists())
+        assertEquals(txtExportReport, exportedFile.readText(Charsets.UTF_8))
+
+        WakeWordRoutingEngine.clearVoiceInteractionHistory(app)
+        assertTrue(
+            "Clearing voice interaction history must empty the Settings Voice History list",
+            WakeWordRoutingEngine.getLastTenWakeWordAuditLogs().isEmpty()
+        )
+    }
+
+    @Test
+    fun gemiLocalDatabase_andChatDao_insertDeletePaginatedFetch_andMultimodalUriPersistence() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val gemiDb = com.example.data.db.GemiLocalDatabase.buildInMemory(app)
+        val dao = gemiDb.chatDao()
+
+        try {
+            val multimodalEntity1 = com.example.data.model.ChatCacheEntity(
+                id = 101L,
+                chatId = 7L,
+                sender = "user",
+                content = "Analyze this schematic and voice note",
+                timestamp = 1_700_000_001_000L,
+                imageUri = "content://com.example.provider/images/schematic_01.png",
+                audioUri = "file:///data/user/0/com.example/files/voice_note_01.wav",
+                triggeredByWakeWord = true,
+                evictedFromRamAt = 1_700_000_010_000L,
+                isSynced = false
+            )
+            val multimodalEntity2 = com.example.data.model.ChatCacheEntity(
+                id = 102L,
+                chatId = 7L,
+                sender = "gemini",
+                content = "Here is the generated diagram and spoken response",
+                timestamp = 1_700_000_002_000L,
+                imageUri = "file:///data/user/0/com.example/files/gen_diagram_02.png",
+                audioUri = "file:///data/user/0/com.example/files/tts_reply_02.mp3",
+                triggeredByWakeWord = false,
+                evictedFromRamAt = 1_700_000_011_000L,
+                isSynced = false
+            )
+            val entity3 = com.example.data.model.ChatCacheEntity(
+                id = 103L,
+                chatId = 7L,
+                sender = "user",
+                content = "Follow-up question #3",
+                timestamp = 1_700_000_003_000L,
+                evictedFromRamAt = 1_700_000_012_000L,
+                isSynced = false
+            )
+
+            // 1. Insert entities
+            dao.insertCachedMessage(multimodalEntity1)
+            dao.insertCachedMessages(listOf(multimodalEntity2, entity3))
+            assertEquals(3, dao.getCachedMessageCountForChat(7L))
+
+            // 2. Paginated fetch (LIMIT 2 OFFSET 0 -> newest 2 in DESC order: 103, 102)
+            val page0 = dao.getPaginatedCachedMessages(chatId = 7L, limit = 2, offset = 0)
+            assertEquals(2, page0.size)
+            assertEquals(103L, page0[0].id)
+            assertEquals(102L, page0[1].id)
+            assertEquals(
+                "file:///data/user/0/com.example/files/gen_diagram_02.png",
+                page0[1].imageUri
+            )
+            assertEquals(
+                "file:///data/user/0/com.example/files/tts_reply_02.mp3",
+                page0[1].audioUri
+            )
+
+            // Paginated fetch page 1 (LIMIT 2 OFFSET 2 -> oldest item: 101)
+            val page1 = dao.getPaginatedCachedMessages(chatId = 7L, limit = 2, offset = 2)
+            assertEquals(1, page1.size)
+            assertEquals(101L, page1[0].id)
+            assertEquals(
+                "content://com.example.provider/images/schematic_01.png",
+                page1[0].imageUri
+            )
+            assertEquals(
+                "file:///data/user/0/com.example/files/voice_note_01.wav",
+                page1[0].audioUri
+            )
+
+            // Convert back to ChatMessage domain model and verify multimodal URIs survive round-trip
+            val restoredMsg = page1[0].toChatMessage()
+            assertEquals(101L, restoredMsg.id)
+            assertEquals("content://com.example.provider/images/schematic_01.png", restoredMsg.attachmentUri)
+            assertEquals("file:///data/user/0/com.example/files/voice_note_01.wav", restoredMsg.audioTrackUri)
+
+            // 3. Delete single message and clear chat cache
+            dao.deleteCachedMessageById(102L)
+            assertEquals(2, dao.getCachedMessageCountForChat(7L))
+            dao.deleteCachedMessagesForChat(7L)
+            assertEquals(0, dao.getCachedMessageCountForChat(7L))
+        } finally {
+            gemiDb.close()
+        }
+    }
+
+    @Test
+    fun thirtyMessageFifoRamWindow_evictsMessage31PlusToSqlite_andSupportsOfflinePagination() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val gemiDb = com.example.data.db.GemiLocalDatabase.getDatabase(app)
+        gemiDb.chatDao().clearAllCachedMessages()
+
+        val appDb = com.example.data.db.AppDatabase.getDatabase(app)
+        appDb.chatDao().clearAllCachedMessages()
+        val bufferManager = com.example.cache.ChatMemoryBufferManager(
+            context = app,
+            chatDao = appDb.chatDao(),
+            messageDao = appDb.messageDao()
+        )
+
+        val testChatId = 909L
+        bufferManager.detachChat()
+
+        // Append 35 messages sequentially (messages #1 .. #35)
+        val allEvicted = mutableListOf<com.example.data.model.ChatCacheEntity>()
+        for (i in 1..35) {
+            val msg = com.example.data.model.ChatMessage(
+                id = i.toLong(),
+                chatId = testChatId,
+                sender = if (i % 2 == 1) "user" else "gemini",
+                content = "Message payload #$i",
+                timestamp = 1_700_100_000_000L + (i * 1_000L),
+                attachmentUri = if (i == 1) "file:///cache/evicted_img_1.png" else null,
+                attachmentMimeType = if (i == 1) "image/png" else null,
+                audioTrackUri = if (i == 2) "file:///cache/evicted_audio_2.wav" else null
+            )
+            val newlyEvicted = bufferManager.appendMessageWithFifoEviction(msg)
+            allEvicted.addAll(newlyEvicted)
+        }
+
+        // 1. Strict 30-message RAM limit enforced: only messages #6..#35 remain in hotMessages
+        val activeRamMessages = bufferManager.hotMessages.value
+        assertEquals(
+            "Active RAM UI window must strictly cap at 30 messages",
+            30,
+            activeRamMessages.size
+        )
+        assertEquals("Oldest message in active 30-item RAM window must be #6", 6L, activeRamMessages.first().id)
+        assertEquals("Newest message in active 30-item RAM window must be #35", 35L, activeRamMessages.last().id)
+
+        // 2. FIFO eviction: messages #1..#5 were evicted in First-In, First-Out order and persisted to SQLite
+        assertEquals(5, allEvicted.size)
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), allEvicted.map { it.id })
+        assertEquals("file:///cache/evicted_img_1.png", allEvicted[0].imageUri)
+        assertEquals("file:///cache/evicted_audio_2.wav", allEvicted[1].audioUri)
+
+        val cachedInGemiDb = gemiDb.chatDao().getPaginatedCachedMessages(chatId = testChatId, limit = 10, offset = 0)
+        assertEquals(
+            "All 5 FIFO-evicted messages must be persisted in GemiLocalDatabase SQLite cache",
+            5,
+            cachedInGemiDb.size
+        )
+    }
+
+    @Test
+    fun chromeSyncWorker_syncsEvictedSqliteRecordsToBridgeAndMarksIsSyncedRetainingForOfflinePagination() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val gemiDao = com.example.data.db.GemiLocalDatabase.getDatabase(app).chatDao()
+        val appDao = com.example.data.db.AppDatabase.getDatabase(app).chatDao()
+        gemiDao.clearAllCachedMessages()
+        appDao.clearAllCachedMessages()
+
+        // Seed 3 unsynced FIFO-evicted messages in SQLite
+        val unsyncedItems = (1..3).map { idx ->
+            com.example.data.model.ChatCacheEntity(
+                id = (500 + idx).toLong(),
+                chatId = 44L,
+                sender = "user",
+                content = "Evicted message #$idx for Chrome background sync relay",
+                timestamp = 1_700_200_000_000L + (idx * 1_000L),
+                imageUri = "file:///cache/sync_img_$idx.jpg",
+                audioUri = "file:///cache/sync_tts_$idx.mp3",
+                evictedFromRamAt = 1_700_200_050_000L + idx,
+                isSynced = false
+            )
+        }
+        gemiDao.insertCachedMessages(unsyncedItems)
+        appDao.insertCachedMessages(unsyncedItems)
+        assertEquals(3, gemiDao.getUnsyncedCachedMessages(10).size)
+
+        // Execute ChromeSyncWorker via WorkManager testing builder
+        val worker = androidx.work.testing.TestListenableWorkerBuilder<com.example.bridge.ChromeSyncWorker>(app).build()
+        val result = worker.doWork()
+        assertTrue(
+            "ChromeSyncWorker must succeed and return Result.success",
+            result is androidx.work.ListenableWorker.Result.Success
+        )
+
+        // Verify records are marked isSynced = true and RETAINED in SQLite for offline pagination
+        assertEquals(
+            "All unsynced records must be marked synced after ChromeSyncWorker completes",
+            0,
+            gemiDao.getUnsyncedCachedMessages(10).size
+        )
+        val retainedForOfflinePagination = gemiDao.getPaginatedCachedMessages(chatId = 44L, limit = 10, offset = 0)
+        assertEquals(
+            "Synced records must be retained in SQLite for offline pagination",
+            3,
+            retainedForOfflinePagination.size
+        )
+        assertTrue(retainedForOfflinePagination.all { it.isSynced && (it.syncedAt ?: 0L) > 0L })
+    }
+
+    @Test
+    fun voiceHistorySearchBar_filtersByKeywordAndTimestamp_andExportsOnlyFilteredTriggers() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        WakeWordRoutingEngine.clearVoiceInteractionHistory(app)
+
+        // Create deterministic timestamps:
+        // Entry 1: 2 hours ago ("Hey Nebula", "Open Astronomy Chat")
+        // Entry 2: 20 minutes ago ("Hey Gemini", "Summarize sprint backlog")
+        val nowMs = 1_762_950_000_000L // Fixed reference epoch
+        val twoHoursAgoMs = nowMs - (2L * 60L * 60L * 1000L)
+        val twentyMinAgoMs = nowMs - (20L * 60L * 1000L)
+
+        val entries = listOf(
+            VoiceInteractionLogEntry(
+                id = "log_recent",
+                timestampEpochMs = twentyMinAgoMs,
+                detectedWakePhrase = "Hey Gemini",
+                rawTranscript = "Hey Gemini summarize sprint backlog",
+                followUpQuery = "summarize sprint backlog",
+                confidenceScore = 0.95f,
+                acousticRmsDb = 44.0f,
+                routingOutcome = VoiceRoutingOutcome.ROUTED_TO_CHAT,
+                targetChatId = 1L,
+                targetChatTitle = "Engineering Sprint",
+                routingDetail = "Routed to Engineering Sprint"
+            ),
+            VoiceInteractionLogEntry(
+                id = "log_older",
+                timestampEpochMs = twoHoursAgoMs,
+                detectedWakePhrase = "Hey Nebula",
+                rawTranscript = "Hey Nebula open astronomy notes",
+                followUpQuery = "open astronomy notes",
+                confidenceScore = 0.89f,
+                acousticRmsDb = 41.5f,
+                routingOutcome = VoiceRoutingOutcome.ROUTED_TO_CHAT,
+                targetChatId = 2L,
+                targetChatTitle = "Astronomy Research",
+                routingDetail = "Routed to Astronomy Research"
+            )
+        )
+
+        // 1. Filter by keyword ("Nebula")
+        val keywordFiltered = WakeWordRoutingEngine.filterWakeWordAuditLogsByKeywordOrTimestamp(
+            entries = entries,
+            searchQuery = "Nebula",
+            timeFilter = VoiceHistoryQuickTimeFilter.ALL,
+            nowEpochMs = nowMs
+        )
+        assertEquals(1, keywordFiltered.size)
+        assertEquals("Hey Nebula", keywordFiltered.first().detectedWakePhrase)
+
+        // 2. Filter by formatted timestamp text (HH:mm of twentyMinAgoMs)
+        val formattedTimeToken = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+            .format(java.util.Date(twentyMinAgoMs))
+        val timestampFiltered = WakeWordRoutingEngine.filterWakeWordAuditLogsByKeywordOrTimestamp(
+            entries = entries,
+            searchQuery = formattedTimeToken,
+            timeFilter = VoiceHistoryQuickTimeFilter.ALL,
+            nowEpochMs = nowMs
+        )
+        assertEquals(
+            "Searching by formatted HH:mm:ss timestamp must match the corresponding wake trigger",
+            1,
+            timestampFiltered.size
+        )
+        assertEquals("Hey Gemini", timestampFiltered.first().detectedWakePhrase)
+
+        // 3. Filter by Quick Time Chip (LAST_1H) -> only twentyMinAgoMs matches
+        val lastHourFiltered = WakeWordRoutingEngine.filterWakeWordAuditLogsByKeywordOrTimestamp(
+            entries = entries,
+            searchQuery = "",
+            timeFilter = VoiceHistoryQuickTimeFilter.LAST_1H,
+            nowEpochMs = nowMs
+        )
+        assertEquals(1, lastHourFiltered.size)
+        assertEquals("log_recent", lastHourFiltered.first().id)
+
+        // 4. Verify Export .txt / Copy Log includes ONLY the currently filtered triggers when a filter is active
+        val filteredExportTxt = WakeWordRoutingEngine.buildLastTenWakeWordAuditTextReport(
+            context = app,
+            interactionEntries = entries,
+            activeSearchQuery = "Nebula",
+            activeTimeFilter = VoiceHistoryQuickTimeFilter.ALL,
+            exportedAtEpochMs = nowMs
+        )
+        assertTrue(filteredExportTxt.contains("Active Filter        : Query=\"Nebula\""))
+        assertTrue(filteredExportTxt.contains("Hey Nebula"))
+        assertFalse(
+            "Filtered .txt export must exclude triggers that do not match the active search filter",
+            filteredExportTxt.contains("summarize sprint backlog")
+        )
+    }
+
+    @Test
+    fun chromeSyncWorker_networkConstraintSetting_togglesBetweenWifiOnlyUnmeteredAndAnyNetworkConnected() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+
+        // 1. Toggle to 'Sync on Wi-Fi only' -> NetworkType.UNMETERED
+        val wifiOnlyMode = com.example.util.AppSettingsManager.setChromeSyncWifiOnly(app, true)
+        assertEquals(com.example.bridge.ChromeSyncNetworkMode.WIFI_ONLY, wifiOnlyMode)
+        assertEquals("Sync on Wi-Fi only", wifiOnlyMode.displayLabel)
+        assertTrue(com.example.util.AppSettingsManager.isChromeSyncWifiOnly(app))
+        assertTrue(com.example.bridge.ChromeSyncWorker.isWifiOnlySyncEnabled.value)
+        assertEquals(
+            androidx.work.NetworkType.UNMETERED,
+            com.example.bridge.ChromeSyncWorker.buildSyncConstraints().requiredNetworkType
+        )
+        assertEquals(
+            androidx.work.NetworkType.UNMETERED,
+            com.example.bridge.ChromeSyncWorker.buildPeriodicSyncRequest().workSpec.constraints.requiredNetworkType
+        )
+        assertEquals(
+            androidx.work.NetworkType.UNMETERED,
+            com.example.bridge.ChromeSyncWorker.buildOpportunisticEvictionSyncRequest(42L).workSpec.constraints.requiredNetworkType
+        )
+
+        // 2. Toggle to 'Sync on any network' -> NetworkType.CONNECTED
+        val anyNetworkMode = com.example.util.AppSettingsManager.setChromeSyncWifiOnly(app, false)
+        assertEquals(com.example.bridge.ChromeSyncNetworkMode.ANY_NETWORK, anyNetworkMode)
+        assertEquals("Sync on any network", anyNetworkMode.displayLabel)
+        assertFalse(com.example.util.AppSettingsManager.isChromeSyncWifiOnly(app))
+        assertFalse(com.example.bridge.ChromeSyncWorker.isWifiOnlySyncEnabled.value)
+        assertEquals(
+            androidx.work.NetworkType.CONNECTED,
+            com.example.bridge.ChromeSyncWorker.buildSyncConstraints().requiredNetworkType
+        )
+        assertEquals(
+            androidx.work.NetworkType.CONNECTED,
+            com.example.bridge.ChromeSyncWorker.buildPeriodicSyncRequest().workSpec.constraints.requiredNetworkType
+        )
+    }
+
+    @Test
+    fun diagnosticLogFixes_errorClientDictationRecovery_dictationSilenceGracePeriod_wakeDedup_andSettingsNavigationPersistence() = runTest {
+        var currentTimeMs = 50_000L
+        var pcmSpotterFallbackCount = 0
+        var stagedPartialFromErrorClient: String? = null
+        val traces = mutableListOf<Pair<String, String>>()
+
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = this,
+            mainDispatcher = StandardTestDispatcher(testScheduler),
+            clockMs = { currentTimeMs },
+            hasRecordAudioPermission = { true },
+            hasActiveWindowFocus = { true },
+            isContinuousModeEnabled = { true },
+            isPassiveWakeListeningEnabled = { true },
+            autoStartOnWindowFocus = false,
+            onFallbackToPcmRequested = { pcmSpotterFallbackCount++ },
+            onDictationErrorClientPartialStaged = { partial -> stagedPartialFromErrorClient = partial },
+            onDiagnosticTrace = { stage, details -> traces.add(stage to details) }
+        )
+
+        // 1. Verify Dictation Silence Grace Period (4500L / 6500L in dictation mode vs 3000L / 5000L in passive mode)
+        val passiveIntent = coordinator.createRecognizerIntent(forDictation = false)
+        assertEquals(
+            3000L,
+            passiveIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
+        )
+        assertEquals(
+            5000L,
+            passiveIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
+        )
+
+        coordinator.setInChatDictationMode(true)
+        val dictationIntent = coordinator.createRecognizerIntent()
+        assertEquals(
+            5500L,
+            dictationIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
+        )
+        assertEquals(
+            6500L,
+            dictationIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
+        )
+
+        // 2. Verify In-Chat Dictation ERROR_CLIENT(5) recovery:
+        // Simulate partial transcript followed by onEndOfSpeech() and processing=true, then ERROR_CLIENT(5)
+        val partialBundle = Bundle().apply {
+            putStringArrayList(
+                SpeechRecognizer.RESULTS_RECOGNITION,
+                arrayListOf("Drafting architecture review notes")
+            )
+        }
+        coordinator.recognitionListener.onPartialResults(partialBundle)
+        currentTimeMs += 400L
+        coordinator.recognitionListener.onEndOfSpeech()
+        coordinator.setProcessingState(true)
+        assertTrue(coordinator.isProcessing)
+        assertTrue(coordinator.isInChatDictationMode)
+
+        val recreationBefore = coordinator.recognizerRecreationCount
+        coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_CLIENT)
+
+        assertFalse("processing must be reset to false on ERROR_CLIENT during dictation", coordinator.isProcessing)
+        assertFalse("dictating must be reset to false on ERROR_CLIENT during dictation", coordinator.isInChatDictationMode)
+        assertEquals(
+            "Partial transcript must be staged for manual review on ERROR_CLIENT during dictation",
+            "Drafting architecture review notes",
+            stagedPartialFromErrorClient
+        )
+        assertEquals(
+            "Stale SpeechRecognizer must be destroyed/recreated cleanly",
+            recreationBefore + 1,
+            coordinator.recognizerRecreationCount
+        )
+        assertFalse(
+            "Must NOT log CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP during dictation ERROR_CLIENT recovery",
+            traces.any { it.first == "CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP" }
+        )
+        assertTrue(
+            "Must log CB_ON_ERROR_CLIENT_DICTATION_RECOVERY",
+            traces.any { it.first == "CB_ON_ERROR_CLIENT_DICTATION_RECOVERY" }
+        )
+        assertEquals("PCM spotter handoff should wait for 500ms cooldown", 0, pcmSpotterFallbackCount)
+
+        // Advance 500ms cooldown and verify handoff to passive PCM spotter monitoring
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals("PCM spotter handoff must fire once after 500ms cooldown", 1, pcmSpotterFallbackCount)
+
+        // 3. Verify CUSTOM_WAKE_WORD_CONFIGURED deduplication across repeated calls
+        WakeWordVoiceService.resetCustomWakeWordDedupCache()
+        val customWakeTraces = mutableListOf<String>()
+        val prevCallback = WakeWordVoiceService.onDiagnosticTraceCallback
+        try {
+            WakeWordVoiceService.onDiagnosticTraceCallback = { stage, details ->
+                if (stage == "CUSTOM_WAKE_WORD_CONFIGURED") {
+                    customWakeTraces.add(details)
+                }
+            }
+            repeat(6) {
+                WakeWordVoiceService.setCustomWakeWord(
+                    phrase = "Hey Gemini",
+                    chatId = -1L,
+                    sensitivity = 0.78f,
+                    context = context
+                )
+            }
+            assertEquals(
+                "Identical CUSTOM_WAKE_WORD_CONFIGURED emissions across 6 calls must be deduplicated to 1",
+                1,
+                customWakeTraces.size
+            )
+        } finally {
+            WakeWordVoiceService.onDiagnosticTraceCallback = prevCallback
+        }
+
+        // 4. Verify Settings Screen never closes immediately on window focus restore and returns to previous screen on back
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val viewModel = com.example.ui.MainViewModel(app)
+        try {
+            viewModel.openChat(42L)
+            assertEquals(com.example.Screen.ChatDetail(42L), viewModel.currentScreen.value)
+
+            // Navigate to Settings from active chat
+            viewModel.navigateToScreen(com.example.Screen.Settings)
+            assertEquals(com.example.Screen.Settings, viewModel.currentScreen.value)
+
+            // Simulate window focus regained after dismissing ModalBottomSheet
+            val restoredWhileInSettings = viewModel.restoreActiveChatFromSavedStateIfPresent()
+            assertFalse("restoreActiveChatFromSavedStateIfPresent must return false while on Screen.Settings", restoredWhileInSettings)
+            assertEquals(
+                "Screen.Settings must remain open and never immediately close back to ChatDetail",
+                com.example.Screen.Settings,
+                viewModel.currentScreen.value
+            )
+
+            // Closing Settings returns to the previously open screen (ChatDetail(42L))
+            val backTarget = viewModel.navigateBackFromSettings()
+            assertEquals(com.example.Screen.ChatDetail(42L), backTarget)
+            assertEquals(com.example.Screen.ChatDetail(42L), viewModel.currentScreen.value)
+        } finally {
+            viewModel.cleanShutdown(null)
+        }
+    }
+
+    @Test
+    fun inChatWakeHandoff_multiSegmentDictationSilence3800ms_andRollingUserTurnBufferLimit() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.POST_NOTIFICATIONS
+        )
+
+        // 1. Verify Multi-Segment In-Chat Dictation Accumulation across early breathing/thinking pauses
+        //    until the full 3.8-second (3800ms) true-silence timeout completes
+        var simulatedClockMs = 100_000L
+        val partialPreviews = mutableListOf<String>()
+        val finalSubmittedMessages = mutableListOf<String>()
+        val coordinator = SpeechRecognitionCoordinator(
+            context = app,
+            scope = this,
+            mainDispatcher = StandardTestDispatcher(testScheduler),
+            clockMs = { simulatedClockMs },
+            muteSystemChimeOnStart = false,
+            hasRecordAudioPermission = { true },
+            isContinuousModeEnabled = { true },
+            onPartialTranscripts = { partials -> partialPreviews.add(partials.first()) },
+            onFinalTranscripts = { finals ->
+                finalSubmittedMessages.add(finals.first())
+                true
+            }
+        )
+
+        coordinator.startDictation(userInitiated = false)
+        assertTrue(coordinator.isInChatDictationMode)
+
+        // User speaks first phrase, then pauses 1.2s to breathe -> Android SpeechRecognizer fires onResults early
+        val firstPhraseBundle = Bundle().apply {
+            putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("Please analyze the Note 20 thermal profile"))
+        }
+        coordinator.recognitionListener.onResults(firstPhraseBundle)
+
+        // Must NOT cut off early or submit yet; dictation remains active and schedules continuation restart
+        assertTrue(
+            "In-chat dictation must stay active after an early mid-sentence pause",
+            coordinator.isInChatDictationMode
+        )
+        assertTrue(
+            "First phrase must not be finalized/sent before the 3.8s true-silence window",
+            finalSubmittedMessages.isEmpty()
+        )
+        assertEquals(listOf("Please analyze the Note 20 thermal profile"), coordinator.getAccumulatedDictationSegments())
+
+        // 1.2 seconds later (< 3.8s), user speaks the second phrase
+        simulatedClockMs += 1_200L
+        advanceTimeBy(1_200L)
+        runCurrent()
+        coordinator.recognitionListener.onBeginningOfSpeech()
+
+        val secondPartialBundle = Bundle().apply {
+            putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("and compare it with the 5G modem load"))
+        }
+        coordinator.recognitionListener.onPartialResults(secondPartialBundle)
+        assertEquals(
+            "Live partial preview must combine first phrase + second partial phrase",
+            "Please analyze the Note 20 thermal profile and compare it with the 5G modem load",
+            partialPreviews.last()
+        )
+
+        val secondPhraseBundle = Bundle().apply {
+            putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("and compare it with the 5G modem load"))
+        }
+        coordinator.recognitionListener.onResults(secondPhraseBundle)
+        assertTrue("Still waiting for 3.8s of true silence after second phrase", finalSubmittedMessages.isEmpty())
+
+        // Now user finishes speaking and stays silent for the full 3.8-second (3800ms) true-silence window
+        simulatedClockMs += SpeechRecognitionCoordinator.DICTATION_TRUE_SILENCE_TIMEOUT_MS + 50L
+        advanceTimeBy(SpeechRecognitionCoordinator.DICTATION_TRUE_SILENCE_TIMEOUT_MS + 50L)
+        runCurrent()
+
+        assertFalse("Dictation mode must exit once 3.8s of true silence completes", coordinator.isInChatDictationMode)
+        assertEquals(
+            "Full multi-phrase message must be auto-submitted after 3.8s of true silence",
+            listOf("Please analyze the Note 20 thermal profile and compare it with the 5G modem load"),
+            finalSubmittedMessages
+        )
+        coordinator.destroy()
+
+        // 2. Verify Seamless In-Chat "Hey Gemini" Handoff inside an open chat stays in the open chat
+        //    and activates pulsing in-chat dictation immediately
+        val db = com.example.data.db.AppDatabase.getDatabase(app)
+        val chatAId = db.chatDao().insertChat(
+            com.example.data.model.ChatSession(title = "Default Chat A", wakeWord = "Hey Gemini", isDefaultWakeChat = true)
+        )
+        val chatBId = db.chatDao().insertChat(
+            com.example.data.model.ChatSession(title = "Open Active Chat B", wakeWord = "Hey Gemini", isDefaultWakeChat = false)
+        )
+        val viewModel = com.example.ui.MainViewModel(app)
+        viewModel.setPermissionGrantedOverrideForTest(true)
+        try {
+            viewModel.openChat(chatBId)
+            assertEquals(com.example.Screen.ChatDetail(chatBId), viewModel.currentScreen.value)
+
+            val matchedInOpenChat = viewModel.processSpeechRecognizerResults(
+                candidates = listOf("Hey Gemini"),
+                isFinal = true
+            )
+            assertTrue("Saying 'Hey Gemini' inside an open chat must match", matchedInOpenChat)
+            assertEquals(
+                "Saying 'Hey Gemini' while Chat B is open must keep Chat B open on screen",
+                com.example.Screen.ChatDetail(chatBId),
+                viewModel.currentScreen.value
+            )
+            assertTrue(
+                "Saying 'Hey Gemini' inside an open chat must immediately activate pulsing in-chat dictation",
+                viewModel.isInChatDictationActive.value
+            )
+            assertEquals(
+                "Input box draft text must remain empty during hands-free in-chat dictation",
+                "",
+                viewModel.currentDraftText.value
+            )
+        } finally {
+            viewModel.cleanShutdown(null)
+        }
+
+        // 3. Verify Rolling User-Side Text Buffer Turn Limit (default 5 turns) does not wipe after each turn
+        //    and drops oldest turn when turn count or character cap is reached
+        com.example.util.AppSettingsManager.setUserTurnBufferLimit(app, 5)
+        val bufferManager = com.example.cache.ChatMemoryBufferManager(
+            context = app,
+            chatDao = db.chatDao(),
+            messageDao = db.messageDao()
+        )
+        bufferManager.detachChat()
+        assertEquals(5, bufferManager.getUserTurnBufferLimit())
+
+        // Append 7 user turns interspersed with AI replies
+        for (turn in 1..7) {
+            bufferManager.appendMessage(
+                com.example.data.model.ChatMessage(
+                    id = (turn * 10L) + 1L,
+                    chatId = chatBId,
+                    sender = "user",
+                    content = "User turn #$turn",
+                    timestamp = 1_700_500_000_000L + (turn * 2_000L)
+                )
+            )
+            bufferManager.appendMessage(
+                com.example.data.model.ChatMessage(
+                    id = (turn * 10L) + 2L,
+                    chatId = chatBId,
+                    sender = "gemini",
+                    content = "Gemini reply #$turn",
+                    timestamp = 1_700_500_000_000L + (turn * 2_000L) + 500L
+                )
+            )
+        }
+
+        val rollingAfter7 = bufferManager.getRollingUserTurns()
+        assertEquals(
+            "Rolling user turn buffer must retain the most recent 5 user turns without wiping after every turn",
+            5,
+            rollingAfter7.size
+        )
+        assertEquals(
+            "Oldest 2 user turns (#1 and #2) must be dropped once the 5-turn limit is exceeded",
+            listOf("User turn #3", "User turn #4", "User turn #5", "User turn #6", "User turn #7"),
+            rollingAfter7.map { it.content }
+        )
+        assertEquals(5, bufferManager.bufferMetrics.value.bufferedUserTurnsCount)
+
+        // Dynamically adjust limit to 3 turns and verify immediate eviction of oldest turns
+        bufferManager.setUserTurnBufferLimit(3)
+        val rollingAfter3 = bufferManager.getRollingUserTurns()
+        assertEquals(3, rollingAfter3.size)
+        assertEquals(
+            listOf("User turn #5", "User turn #6", "User turn #7"),
+            rollingAfter3.map { it.content }
+        )
+        com.example.util.AppSettingsManager.setUserTurnBufferLimit(app, 5)
+    }
 }
+
 
 
 

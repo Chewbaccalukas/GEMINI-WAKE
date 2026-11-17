@@ -60,23 +60,42 @@ data class ExtractedChatLink(
  * Manages persistent Web Search, Chat Link History, and Voice Command Transcripts,
  * and handles opening URLs in the device's external default browser without triggering self-intent loops.
  */
-class WebLinkHistoryManager(context: Context) {
+class WebLinkHistoryManager(
+    context: Context,
+    private val asyncInitialLoad: Boolean = false
+) {
 
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
     private val ioScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
 
-    private val _historyEntries = MutableStateFlow<List<WebLinkHistoryEntry>>(loadFromPrefs())
+    private val _historyEntries = MutableStateFlow<List<WebLinkHistoryEntry>>(
+        if (asyncInitialLoad) emptyList() else loadFromPrefs()
+    )
     val historyEntries: StateFlow<List<WebLinkHistoryEntry>> = _historyEntries.asStateFlow()
 
-    private val _voiceCommandEntries = MutableStateFlow<List<VoiceCommandHistoryEntry>>(loadVoiceCommandsFromPrefs())
+    private val _voiceCommandEntries = MutableStateFlow<List<VoiceCommandHistoryEntry>>(
+        if (asyncInitialLoad) emptyList() else loadVoiceCommandsFromPrefs()
+    )
     val voiceCommandEntries: StateFlow<List<VoiceCommandHistoryEntry>> = _voiceCommandEntries.asStateFlow()
 
     init {
         ioScope.launch {
             try {
+                if (asyncInitialLoad) {
+                    val loadedWeb = loadFromPrefs()
+                    if (_historyEntries.value.isEmpty() && loadedWeb.isNotEmpty()) {
+                        _historyEntries.value = loadedWeb
+                    }
+                    val loadedVoice = loadVoiceCommandsFromPrefs()
+                    if (_voiceCommandEntries.value.isEmpty() && loadedVoice.isNotEmpty()) {
+                        _voiceCommandEntries.value = loadedVoice
+                    }
+                }
                 val db = com.example.data.db.AppDatabase.getDatabase(appContext)
                 val initialPrefs = _voiceCommandEntries.value
                 if (initialPrefs.isNotEmpty()) {

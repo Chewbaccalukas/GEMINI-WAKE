@@ -7,6 +7,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import com.example.data.model.ChatCacheEntity
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
 import com.example.data.model.SyncStatus
@@ -154,6 +155,8 @@ interface ChatDao {
                 greetingMessage = remoteChat.greetingMessage.ifBlank { existing.greetingMessage },
                 iconName = remoteChat.iconName,
                 themeColorHex = remoteChat.themeColorHex,
+                category = remoteChat.category.ifBlank { existing.category.ifBlank { "General" } },
+                summary = remoteChat.summary?.takeIf { it.isNotBlank() } ?: existing.summary,
                 lastUpdatedAt = maxOf(remoteChat.lastUpdatedAt, existing.lastUpdatedAt),
                 remoteId = resolvedRemoteId,
                 userId = remoteChat.userId ?: existing.userId,
@@ -200,6 +203,40 @@ interface ChatDao {
     @Query("SELECT * FROM chat_messages WHERE isDeleted = 0 ORDER BY timestamp DESC LIMIT :limit")
     fun getRecentMessages(limit: Int = 100): Flow<List<ChatMessage>>
 
+    @Query("SELECT DISTINCT chatId FROM chat_messages WHERE isDeleted = 0 AND content LIKE '%' || :escapedQuery || '%' ESCAPE '\\' COLLATE NOCASE LIMIT 100")
+    suspend fun searchChatIdsByMessageContent(escapedQuery: String): List<Long>
+
+    @Query("SELECT * FROM chat_messages WHERE isDeleted = 0 AND content LIKE '%' || :escapedQuery || '%' ESCAPE '\\' COLLATE NOCASE ORDER BY timestamp DESC LIMIT 50")
+    suspend fun searchMessagesByContent(escapedQuery: String): List<ChatMessage>
+
+    @Query(
+        """
+        SELECT m.* FROM chat_messages m
+        INNER JOIN chat_sessions c ON c.id = m.chatId
+        WHERE m.isDeleted = 0
+          AND c.isDeleted = 0
+          AND (
+              :escapedQuery = ''
+              OR m.content LIKE '%' || :escapedQuery || '%' ESCAPE '\' COLLATE NOCASE
+              OR COALESCE(m.attachmentName, '') LIKE '%' || :escapedQuery || '%' ESCAPE '\' COLLATE NOCASE
+              OR c.title LIKE '%' || :escapedQuery || '%' ESCAPE '\' COLLATE NOCASE
+              OR c.category LIKE '%' || :escapedQuery || '%' ESCAPE '\' COLLATE NOCASE
+          )
+          AND (
+              :senderFilter = 'ALL'
+              OR (:senderFilter = 'USER' AND LOWER(m.sender) = 'user')
+              OR (:senderFilter = 'GEMINI' AND LOWER(m.sender) != 'user')
+          )
+        ORDER BY m.timestamp DESC, m.id DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchHistoryMessagesEscaped(
+        escapedQuery: String,
+        senderFilter: String = "ALL",
+        limit: Int = 150
+    ): List<ChatMessage>
+
     @Query("SELECT * FROM chat_sessions WHERE isDeleted = 0 AND id != :excludeChatId AND TRIM(wakeWord) = TRIM(:wakeWord) COLLATE NOCASE LIMIT 1")
     suspend fun findChatByWakeWordSync(wakeWord: String, excludeChatId: Long = -1L): ChatSession?
 
@@ -214,6 +251,9 @@ interface ChatDao {
 
     @Query("SELECT * FROM chat_messages WHERE chatId = :chatId AND isDeleted = 0 AND timestamp < :beforeTimestamp ORDER BY timestamp DESC, id DESC LIMIT :limit")
     suspend fun getMessagesBefore(chatId: Long, beforeTimestamp: Long, limit: Int = 30): List<ChatMessage>
+
+    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId AND isDeleted = 0 AND timestamp >= :fromTimestamp ORDER BY timestamp ASC, id ASC")
+    suspend fun getMessagesFromTimestampOnward(chatId: Long, fromTimestamp: Long): List<ChatMessage>
 
     @Query("SELECT COUNT(*) FROM chat_messages WHERE chatId = :chatId AND isDeleted = 0")
     suspend fun getMessageCountForChatSync(chatId: Long): Int
@@ -257,8 +297,14 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMessage(message: ChatMessage): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrReplaceMessage(message: ChatMessage): Long
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMessages(messages: List<ChatMessage>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrReplaceMessages(messages: List<ChatMessage>): List<Long>
 
     @Update
     suspend fun updateMessage(message: ChatMessage)
@@ -273,7 +319,11 @@ interface ChatDao {
         val sanitized = message.sanitizeForPersistence()
         if (!sanitized.hasPersistableContent) return -1L
         val parent = getChatByIdSync(sanitized.chatId) ?: return -1L
-        val id = insertMessage(sanitized)
+        val id = try {
+            insertMessage(sanitized)
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            -1L
+        }
         if (id <= 0L) return -1L
         if (sanitized.triggeredByWakeWord) {
             incrementChatVoiceCommands(parent.id, sanitized.timestamp)
@@ -305,7 +355,12 @@ interface ChatDao {
                 lastSyncedAt = if (sanitizedRemote.lastSyncedAt > 0L) sanitizedRemote.lastSyncedAt else now,
                 isDeleted = false
             )
-            val id = insertMessage(toInsert)
+            val id = try {
+                val insertedId = insertMessage(toInsert)
+                if (insertedId > 0L) insertedId else insertOrReplaceMessage(toInsert.copy(id = 0L))
+            } catch (_: android.database.sqlite.SQLiteConstraintException) {
+                runCatching { insertOrReplaceMessage(toInsert.copy(id = 0L)) }.getOrDefault(-1L)
+            }
             if (id > 0L && sanitizedRemote.timestamp > parent.lastUpdatedAt) {
                 updateChatTimestamp(sanitizedRemote.chatId, sanitizedRemote.timestamp)
             }
@@ -341,10 +396,25 @@ interface ChatDao {
         val chatId = messages.first().chatId
         val parent = getChatByIdSync(chatId) ?: return emptyList()
         val validMessages = messages
-            .map { it.sanitizeForPersistence() }
+            .mapIndexed { idx, msg ->
+                val clean = msg.sanitizeForPersistence()
+                clean.copy(
+                    id = 0L,
+                    timestamp = if (clean.timestamp > 0L) clean.timestamp + idx else System.currentTimeMillis() + idx
+                )
+            }
             .filter { it.chatId == chatId && it.hasPersistableContent }
         if (validMessages.isEmpty()) return emptyList()
-        val ids = insertMessages(validMessages)
+        val ids = try {
+            val ignoredIds = insertMessages(validMessages)
+            if (ignoredIds.any { it <= 0L }) {
+                insertOrReplaceMessages(validMessages)
+            } else {
+                ignoredIds
+            }
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            runCatching { insertOrReplaceMessages(validMessages) }.getOrDefault(emptyList())
+        }
         val insertedMessages = validMessages.zip(ids).filter { (_, id) -> id > 0L }.map { it.first }
         if (insertedMessages.isNotEmpty()) {
             val maxTimestamp = insertedMessages.maxOfOrNull { it.timestamp } ?: System.currentTimeMillis()
@@ -375,6 +445,12 @@ interface ChatDao {
 
     @Query("UPDATE chat_sessions SET isPinned = :isPinned, syncStatus = CASE WHEN syncStatus = 'SYNCED' THEN 'DIRTY' ELSE syncStatus END WHERE id = :chatId")
     suspend fun updateChatPinned(chatId: Long, isPinned: Boolean)
+
+    @Query("UPDATE chat_sessions SET category = :category, lastUpdatedAt = :updatedAt, syncStatus = CASE WHEN syncStatus = 'SYNCED' THEN 'DIRTY' ELSE syncStatus END WHERE id = :chatId")
+    suspend fun updateChatCategory(chatId: Long, category: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE chat_sessions SET summary = :summary, lastUpdatedAt = :updatedAt, syncStatus = CASE WHEN syncStatus = 'SYNCED' THEN 'DIRTY' ELSE syncStatus END WHERE id = :chatId")
+    suspend fun updateChatSummary(chatId: Long, summary: String?, updatedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE chat_sessions SET colorPaletteId = :colorPaletteId, backgroundStyle = :backgroundStyle, themeColorHex = :themeColorHex, syncStatus = CASE WHEN syncStatus = 'SYNCED' THEN 'DIRTY' ELSE syncStatus END WHERE id = :chatId")
     suspend fun updateChatAppearance(
@@ -499,4 +575,89 @@ interface ChatDao {
 
     @Query("DELETE FROM wake_word_samples WHERE id = :sampleId")
     suspend fun deleteSampleById(sampleId: Long)
+
+    // =========================================================================
+    // SQLite Disk Cache (`ChatCacheEntity` — `chat_cache_messages` table)
+    // =========================================================================
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCachedMessage(entity: ChatCacheEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCachedMessages(entities: List<ChatCacheEntity>): List<Long>
+
+    @Delete
+    suspend fun deleteCachedMessage(entity: ChatCacheEntity)
+
+    @Query("DELETE FROM chat_cache_messages WHERE id = :id")
+    suspend fun deleteCachedMessageById(id: Long)
+
+    @Query("DELETE FROM chat_cache_messages WHERE chatId = :chatId")
+    suspend fun deleteCachedMessagesForChat(chatId: Long)
+
+    @Query("DELETE FROM chat_cache_messages")
+    suspend fun clearAllCachedMessages()
+
+    @Query(
+        """
+        SELECT * FROM chat_cache_messages
+        WHERE chatId = :chatId
+        ORDER BY timestamp DESC, id DESC
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun getPaginatedCachedMessages(
+        chatId: Long,
+        limit: Int = 30,
+        offset: Int = 0
+    ): List<ChatCacheEntity>
+
+    @Query(
+        """
+        SELECT * FROM chat_cache_messages
+        WHERE chatId = :chatId AND timestamp < :beforeTimestamp
+        ORDER BY timestamp DESC, id DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getCachedMessagesBeforeTimestamp(
+        chatId: Long,
+        beforeTimestamp: Long,
+        limit: Int = 30
+    ): List<ChatCacheEntity>
+
+    @Query(
+        """
+        SELECT * FROM chat_cache_messages
+        WHERE chatId = :chatId
+        ORDER BY timestamp ASC, id ASC
+        """
+    )
+    fun observeCachedMessagesForChat(chatId: Long): Flow<List<ChatCacheEntity>>
+
+    @Query(
+        """
+        SELECT * FROM chat_cache_messages
+        WHERE isSynced = 0
+        ORDER BY timestamp ASC, id ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUnsyncedCachedMessages(limit: Int = 50): List<ChatCacheEntity>
+
+    @Query(
+        """
+        UPDATE chat_cache_messages
+        SET isSynced = 1, syncedAt = :syncedAt, relayAttemptCount = relayAttemptCount + 1
+        WHERE id IN (:ids)
+        """
+    )
+    suspend fun markCachedMessagesSynced(
+        ids: List<Long>,
+        syncedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("SELECT COUNT(*) FROM chat_cache_messages WHERE chatId = :chatId")
+    suspend fun getCachedMessageCountForChat(chatId: Long): Int
 }
+
