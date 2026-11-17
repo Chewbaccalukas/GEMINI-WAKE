@@ -303,8 +303,8 @@ class NexusQuickAccessBottomBarTest {
             composeRule.onNodeWithTag("nexus_quick_bar_container").assertDoesNotExist()
 
             // Version invariants remain strictly intact
-            assertEquals(46, BuildConfig.VERSION_CODE)
-            assertEquals("46.0", BuildConfig.VERSION_NAME)
+            assertEquals(47, BuildConfig.VERSION_CODE)
+            assertEquals("47.0", BuildConfig.VERSION_NAME)
         } finally {
             controller.pause().stop().destroy()
             db.close()

@@ -12,6 +12,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Device Hardware, Coarse Location Context & Wake Lock -->
@@ -117,10 +118,30 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <activity
+            android:name=".voxbridge.ChatWindowActivity"
+            android:exported="false"
+            android:label="@string/voxbridge_popout_window_label"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.MyApplication"
+            android:windowSoftInputMode="adjustResize">
+            <layout
+                android:defaultHeight="680dp"
+                android:defaultWidth="420dp"
+                android:minHeight="360dp"
+                android:minWidth="300dp" />
+        </activity>
+
         <service
             android:name=".importer.FileProcessingService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".voxbridge.bridge.VoxWebSocketBridgeService"
+            android:exported="false"
+            android:foregroundServiceType="remoteMessaging" />
 
         <activity
             android:name="androidx.activity.ComponentActivity"

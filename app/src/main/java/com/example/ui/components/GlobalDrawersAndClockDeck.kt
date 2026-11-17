@@ -405,6 +405,16 @@ fun MainLeftNavigationSidePanel(
                             )
                         }
                         SidePanelNavButton(
+                            label = stringResource(R.string.voxbridge_studio_title),
+                            icon = Icons.Default.RecordVoiceOver,
+                            selected = currentScreen is Screen.VoxBridgeStudio,
+                            testTag = "side_nav_voxbridge_studio",
+                            onClick = {
+                                onDismiss()
+                                onNavigate(Screen.VoxBridgeStudio)
+                            }
+                        )
+                        SidePanelNavButton(
                             label = "Wake & Speech Settings",
                             icon = Icons.Default.Settings,
                             selected = currentScreen is Screen.Settings,

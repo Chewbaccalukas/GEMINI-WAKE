@@ -485,8 +485,8 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
 
     @Test
     fun invariants_version34PackageRoomSchema29AndZeroProhibitedPermissionsIntact() {
-        assertEquals(46, BuildConfig.VERSION_CODE)
-        assertEquals("46.0", BuildConfig.VERSION_NAME)
+        assertEquals(47, BuildConfig.VERSION_CODE)
+        assertEquals("47.0", BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
 
         val memDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)

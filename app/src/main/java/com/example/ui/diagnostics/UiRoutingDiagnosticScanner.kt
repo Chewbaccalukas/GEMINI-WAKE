@@ -299,7 +299,8 @@ object UiRoutingDiagnosticScanner {
             "route_history" to (Screen.History to "Screen.History"),
             "route_voice_history" to (Screen.VoiceInteractionHistory to "Screen.VoiceInteractionHistory"),
             "route_diagnostics_log" to (Screen.DiagnosticLog to "Screen.DiagnosticLog"),
-            "route_cloud_vault" to (Screen.CloudBackupVault to "Screen.CloudBackupVault")
+            "route_cloud_vault" to (Screen.CloudBackupVault to "Screen.CloudBackupVault"),
+            "route_voxbridge_studio" to (Screen.VoxBridgeStudio to "Screen.VoxBridgeStudio")
         )
         for ((id, pair) in coreRoutes) {
             val (screenInstance, label) = pair

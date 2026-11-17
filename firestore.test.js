@@ -343,4 +343,101 @@ test("3D Adventure World Deltas & Co-Op Party Realms: enforces solo owner isolat
   );
 });
 
+test("VoxBridge v1.3: enforces owner-only CRUD and schema limits on VXB_E2EE_V1 messages, voxbridge_vault, voxbridge_channels, and chunks", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const createdTime = new Date(Date.now() - 4000);
+  const updatedTime = new Date(Date.now() - 500);
 
+  // 1. 65,536-char VXB_E2EE_V1 envelope succeeds on ChatMessageDoc; >65,536 rejected
+  const maxEnvelope = "VXB_E2EE_V1|aXYxMjM0NTY3ODkw|" + "A".repeat(65536 - 29);
+  const msgE2eeRef = aliceDb.collection("users").doc(ALICE_UID).collection("messages").doc("msg_e2ee_99");
+  await assertSucceeds(
+    msgE2eeRef.set({
+      ...buildValidMessagePayload(ALICE_UID, createdTime),
+      localMessageId: 99,
+      content: maxEnvelope,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("messages").doc("msg_e2ee_oversized").set({
+      ...buildValidMessagePayload(ALICE_UID, createdTime),
+      localMessageId: 100,
+      content: maxEnvelope + "X",
+    })
+  );
+
+  // 2. VoxBridgeVaultDoc lifecycle + cross-user / unauth / shadow-field denial
+  const vaultRef = aliceDb.collection("users").doc(ALICE_UID).collection("voxbridge_vault").doc("master_dek_wrap");
+  const validVault = {
+    userId: ALICE_UID,
+    docId: "master_dek_wrap",
+    saltB64: "c2FsdDEyMzQ1Njc4OTA=",
+    ivB64: "aXYxMjM0NTY3ODkw",
+    wrappedDekB64: "d3JhcHBlZERlazI1NkJpdA==",
+    dekFingerprintHex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    iterations: 210000,
+    chatId: 0,
+    createdAt: createdTime,
+    updatedAt: createdTime,
+  };
+  await assertSucceeds(vaultRef.set(validVault));
+  await assertSucceeds(vaultRef.get());
+  await assertSucceeds(vaultRef.update({ updatedAt: updatedTime, iterations: 210000 }));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("voxbridge_vault").doc("master_dek_wrap").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("voxbridge_vault").doc("master_dek_wrap").get());
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("voxbridge_vault").doc("shadow_vault").set({
+      ...validVault,
+      docId: "shadow_vault",
+      extraShadowKey: true,
+    })
+  );
+
+  // 3. VoxBridgeChannelDoc + VoxBridgeChunkDoc lifecycle
+  const channelId = "chan_en_us_01";
+  const channelRef = aliceDb.collection("users").doc(ALICE_UID).collection("voxbridge_channels").doc(channelId);
+  await assertSucceeds(
+    channelRef.set({
+      userId: ALICE_UID,
+      channelId,
+      title: "Primary Ops Channel",
+      languageTag: "en-US",
+      pitch: 1.05,
+      speechRate: 1.15,
+      isEncrypted: true,
+      chunkCount: 1,
+      createdAt: createdTime,
+      updatedAt: createdTime,
+    })
+  );
+  await assertSucceeds(channelRef.update({ speechRate: 1.25, updatedAt: updatedTime }));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("voxbridge_channels").doc(channelId).get());
+
+  const chunkId = "chunk_0001";
+  const chunkRef = channelRef.collection("chunks").doc(chunkId);
+  await assertSucceeds(
+    chunkRef.set({
+      userId: ALICE_UID,
+      channelId,
+      chunkId,
+      sequenceIndex: 0,
+      ivB64: "Y2h1bmtJdjEyMzQ1Ng==",
+      compressedCipherB64: "H4sIAAAAAAAA_encrypted_gzip_payload==",
+      rawByteCount: 1024,
+      compressedByteCount: 412,
+      languageTag: "en-US",
+      createdAt: createdTime,
+      updatedAt: createdTime,
+    })
+  );
+  await assertSucceeds(chunkRef.get());
+  await assertSucceeds(channelRef.collection("chunks").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("voxbridge_channels").doc(channelId).collection("chunks").doc(chunkId).get()
+  );
+  await assertSucceeds(chunkRef.delete());
+  await assertSucceeds(channelRef.delete());
+  await assertSucceeds(vaultRef.delete());
+});

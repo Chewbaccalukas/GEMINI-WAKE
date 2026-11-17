@@ -103,8 +103,8 @@ class CrashlyticsAndWakeHandoffOverlayTest {
     @Test
     fun version34AndManifestHygiene_areConfiguredForPlayPublishing() {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(46, BuildConfig.VERSION_CODE)
-        assertEquals("46.0", BuildConfig.VERSION_NAME)
+        assertEquals(47, BuildConfig.VERSION_CODE)
+        assertEquals("47.0", BuildConfig.VERSION_NAME)
 
         val pkgInfo = context.packageManager.getPackageInfo(
             context.packageName,
@@ -130,8 +130,8 @@ class CrashlyticsAndWakeHandoffOverlayTest {
     fun voiceCrashlyticsMonitor_capturesCoordinatorAnomalies_dispatcherExceptions_andRespectsSettingsToggles() {
         VoiceCrashlyticsMonitor.initialize(context)
         val initialSnapshot = VoiceCrashlyticsMonitor.telemetrySnapshot.value
-        assertEquals("46", initialSnapshot.customKeys["app_version_code"])
-        assertEquals("46.0", initialSnapshot.customKeys["app_version_name"])
+        assertEquals("47", initialSnapshot.customKeys["app_version_code"])
+        assertEquals("47.0", initialSnapshot.customKeys["app_version_name"])
 
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val coordinator = SpeechRecognitionCoordinator(

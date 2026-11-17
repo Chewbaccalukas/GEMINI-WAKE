@@ -141,7 +141,7 @@ data class FirestoreMessageDoc(
                 localChatId = msg.chatId.coerceAtLeast(0L),
                 localMessageId = msg.id.coerceAtLeast(0L),
                 sender = if (msg.sender == "user") "user" else "gemini",
-                content = msg.content.take(19999).ifBlank { "(empty)" },
+                content = msg.content.take(65536).ifBlank { "(empty)" },
                 triggeredByWakeWord = msg.triggeredByWakeWord,
                 messageTimestamp = msg.timestamp.coerceAtLeast(0L)
             )

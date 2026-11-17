@@ -98,7 +98,7 @@
         },
         "content": {
           "type": "string",
-          "description": "Transcribed spoken text or typed message content."
+          "description": "Transcribed spoken text, typed message content, or VXB_E2EE_V1 AES-256-GCM encrypted envelope (up to 65,536 chars)."
         },
         "triggeredByWakeWord": {
           "type": "boolean",
@@ -371,6 +371,71 @@
         "deltaId", "realmId", "chatId", "authorUid", "memberUids", "deltaType",
         "x", "y", "z", "biomeSeed", "payloadJson", "createdAt", "updatedAt"
       ]
+    },
+    "VoxBridgeVaultDoc": {
+      "title": "VoxBridgeVaultDoc",
+      "description": "PBKDF2-wrapped AES-256-GCM Data Encryption Key (DEK) envelope for cross-device VoxBridge session & channel sync.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "docId": { "type": "string" },
+        "saltB64": { "type": "string" },
+        "ivB64": { "type": "string" },
+        "wrappedDekB64": { "type": "string" },
+        "dekFingerprintHex": { "type": "string" },
+        "iterations": { "type": "integer" },
+        "chatId": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "docId", "saltB64", "ivB64", "wrappedDekB64",
+        "dekFingerprintHex", "iterations", "chatId", "createdAt", "updatedAt"
+      ]
+    },
+    "VoxBridgeChannelDoc": {
+      "title": "VoxBridgeChannelDoc",
+      "description": "Per-user VoxBridge Studio neural voice channel with BCP-47 locale, TTS pitch/rate, and E2EE chunk metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "channelId": { "type": "string" },
+        "title": { "type": "string" },
+        "languageTag": { "type": "string" },
+        "pitch": { "type": "number" },
+        "speechRate": { "type": "number" },
+        "isEncrypted": { "type": "boolean" },
+        "chunkCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "channelId", "title", "languageTag", "pitch", "speechRate",
+        "isEncrypted", "chunkCount", "createdAt", "updatedAt"
+      ]
+    },
+    "VoxBridgeChunkDoc": {
+      "title": "VoxBridgeChunkDoc",
+      "description": "GZIP-compressed + AES-256-GCM encrypted VoxBridge voice/transcript chunk synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "channelId": { "type": "string" },
+        "chunkId": { "type": "string" },
+        "sequenceIndex": { "type": "integer" },
+        "ivB64": { "type": "string" },
+        "compressedCipherB64": { "type": "string" },
+        "rawByteCount": { "type": "integer" },
+        "compressedByteCount": { "type": "integer" },
+        "languageTag": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "channelId", "chunkId", "sequenceIndex", "ivB64",
+        "compressedCipherB64", "rawByteCount", "compressedByteCount",
+        "languageTag", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -427,6 +492,24 @@
         "$ref": "#/entities/RealmWorldDeltaDoc"
       },
       "description": "Shared multiplayer co-op 3D terrain and loot deltas."
+    },
+    "/users/{userId}/voxbridge_vault/{docId}": {
+      "schema": {
+        "$ref": "#/entities/VoxBridgeVaultDoc"
+      },
+      "description": "PBKDF2-wrapped AES-256-GCM DEK envelopes for multi-device E2EE key sync."
+    },
+    "/users/{userId}/voxbridge_channels/{channelId}": {
+      "schema": {
+        "$ref": "#/entities/VoxBridgeChannelDoc"
+      },
+      "description": "Per-user VoxBridge Studio neural voice channels."
+    },
+    "/users/{userId}/voxbridge_channels/{channelId}/chunks/{chunkId}": {
+      "schema": {
+        "$ref": "#/entities/VoxBridgeChunkDoc"
+      },
+      "description": "GZIP + AES-256-GCM encrypted VoxBridge channel chunks."
     }
   }
 }

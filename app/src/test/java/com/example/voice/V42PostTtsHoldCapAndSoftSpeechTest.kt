@@ -88,8 +88,8 @@ class V42PostTtsHoldCapAndSoftSpeechTest {
 
     @Test
     fun testVersion42AndSoftSpeech6500msAnd20ContinuationCapConstants() {
-        assertEquals(46, BuildConfig.VERSION_CODE)
-        assertEquals("46.0", BuildConfig.VERSION_NAME)
+        assertEquals(47, BuildConfig.VERSION_CODE)
+        assertEquals("47.0", BuildConfig.VERSION_NAME)
         assertEquals(2500L, SpeechRecognitionCoordinator.MIN_PARTIAL_SILENCE_FINALIZE_MS)
 
         assertEquals(20, SpeechRecognitionCoordinator.MAX_DICTATION_CONTINUATION_BYPASSES)

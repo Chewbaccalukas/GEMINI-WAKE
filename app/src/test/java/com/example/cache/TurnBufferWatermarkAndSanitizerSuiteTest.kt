@@ -115,8 +115,8 @@ class TurnBufferWatermarkAndSanitizerSuiteTest {
     @Test
     fun invariants_version34_package_roomSchema29_zeroProhibitedPermissions_and100TurnDefaults() = runBlocking {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(46, BuildConfig.VERSION_CODE)
-        assertEquals("46.0", BuildConfig.VERSION_NAME)
+        assertEquals(47, BuildConfig.VERSION_CODE)
+        assertEquals("47.0", BuildConfig.VERSION_NAME)
 
         assertEquals(100, ChatMemoryBufferManager.MAX_BUFFER_TURNS)
         assertEquals(15, ChatMemoryBufferManager.MIN_BUFFER_TURNS)

@@ -3,6 +3,10 @@ package com.example.bridge
 import android.util.Log
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
+import com.example.voxbridge.bridge.VoxBridgeRelayBus
+import com.example.voxbridge.bridge.VoxIncomingWsFrame
+import com.example.voxbridge.bridge.VoxWebSocketProtocol
+import com.example.voxbridge.crypto.VoxCryptoVaultManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,25 +47,23 @@ data class RelayServerState(
 )
 
 /**
- * Pillar 3 — Embedded Local Loopback HTTP/SSE Relay Server:
- * - Binds strictly to `127.0.0.1:8765` ([InetAddress.getByName]("127.0.0.1")) so only local
- *   loopback clients on the device can connect.
- * - Guards all incoming HTTP & SSE endpoints (`/sync`, `/events`, `/status`) with a
- *   runtime-generated ephemeral session token (`X-Session-Token` header, `Authorization: Bearer`,
- *   or `?token=` query parameter).
- * - Deduplicates incoming and outgoing turns using a thread-safe [ConcurrentHashMap] timestamp
- *   cache (`turnDeduplicationCache`) to prevent echo loops between Chrome and Android.
- * - Passively stages chat sessions, messages, and URL payloads in memory so Chrome clients
- *   can query `127.0.0.1:8765/sync` on demand without the app ever launching Chrome externally.
+ * Unified Embedded HTTP / SSE / RFC-6455 WebSocket Relay Server on port `8765`:
+ * - Defaults strictly to loopback `127.0.0.1:8765`, with an explicit opt-in tokenized LAN
+ *   (`0.0.0.0:8765`) toggle controlled from VoxBridge Studio.
+ * - Guards all HTTP, SSE, and WebSocket endpoints (`/`, `/console`, `/ws`, `/sync`, `/events`, `/status`)
+ *   with constant-time (`MessageDigest.isEqual`) ephemeral session token verification (`HTTP 401` on mismatch).
+ * - Cleanly decrypts unlocked `VXB_E2EE_V1` chat envelopes before relaying to authorized clients,
+ *   while masking locked sessions as `[Encrypted Session]`.
  */
 class LocalSyncRelayServer(
     private val scope: CoroutineScope,
     private val onMessageReceivedFromChrome: suspend (ChatMessage) -> Unit
 ) {
     companion object {
-        const val LOOPBACK_HOST = "127.0.0.1"
+        const val LOOPBACK_HOST = VoxWebSocketProtocol.LOOPBACK_HOST
+        const val LAN_HOST = VoxWebSocketProtocol.LAN_HOST
         const val DEFAULT_PORT = 8765
-        const val DEDUP_WINDOW_MS = 60_000L // 60-second deduplication window for identical turn payloads
+        const val DEDUP_WINDOW_MS = 60_000L
         private const val MAX_DEDUP_ENTRIES = 512
 
         fun generateEphemeralToken(): String {
@@ -75,16 +77,16 @@ class LocalSyncRelayServer(
     private var serverJob: Job? = null
 
     @Volatile
+    private var desiredBindHost: String = LOOPBACK_HOST
+
+    @Volatile
     var sessionToken: String = generateEphemeralToken()
         private set
 
-    /**
-     * Thread-safe deduplication cache mapping a canonical turn key (`chatId|sender|normalizedContent`)
-     * to its most recent epoch millisecond timestamp.
-     */
     val turnDeduplicationCache: ConcurrentHashMap<String, Long> = ConcurrentHashMap()
 
     private val sseClientStreams = CopyOnWriteArrayList<OutputStream>()
+    private val wsClientStreams = CopyOnWriteArrayList<OutputStream>()
 
     private val _serverState = MutableStateFlow(
         RelayServerState(
@@ -113,15 +115,42 @@ class LocalSyncRelayServer(
     var stagedTimestampMs: Long = 0L
         private set
 
+    init {
+        VoxBridgeRelayBus.attachServer(this)
+    }
+
+    private fun updateState(next: RelayServerState) {
+        _serverState.value = next
+        VoxBridgeRelayBus.updateSnapshot(next)
+    }
+
+    private fun totalConnectedClients(): Int = sseClientStreams.size + wsClientStreams.size
+
     fun setChatDataProvider(provider: () -> Pair<ChatSession?, List<ChatMessage>>) {
         this.activeChatProvider = provider
     }
 
     /**
-     * Passively stages chat data and URL payload inside the local relay buffer on `127.0.0.1:8765`.
-     * When the user manually opens Chrome later, the Chrome extension/client queries `/sync` or `/staged`
-     * and hydrates the page on demand.
+     * Switches between loopback (`127.0.0.1`) and opt-in tokenized LAN (`0.0.0.0`) binding.
+     * If the server is currently running on the opposite bind host, restarts cleanly on the same port.
      */
+    @Synchronized
+    fun setLanModeEnabled(enabled: Boolean) {
+        val targetHost = if (enabled) LAN_HOST else LOOPBACK_HOST
+        if (desiredBindHost == targetHost && (!_serverState.value.isRunning || _serverState.value.bindHost == targetHost)) {
+            updateState(_serverState.value.copy(bindHost = targetHost))
+            return
+        }
+        desiredBindHost = targetHost
+        if (_serverState.value.isRunning) {
+            val activePort = _serverState.value.port.takeIf { it > 0 } ?: DEFAULT_PORT
+            stop()
+            start(activePort)
+        } else {
+            updateState(_serverState.value.copy(bindHost = targetHost))
+        }
+    }
+
     fun stageChatAndUrlPayload(
         chat: ChatSession?,
         messages: List<ChatMessage> = emptyList(),
@@ -144,11 +173,13 @@ class LocalSyncRelayServer(
         stagedUrlPayload = resolvedUrl
         stagedTimestampMs = System.currentTimeMillis()
 
-        _serverState.value = _serverState.value.copy(
-            stagedChatId = activeChat?.id ?: 0L,
-            stagedChatTitle = activeChat?.title ?: "",
-            stagedUrlPayload = resolvedUrl,
-            stagedMessageCount = activeMessages.size
+        updateState(
+            _serverState.value.copy(
+                stagedChatId = activeChat?.id ?: 0L,
+                stagedChatTitle = activeChat?.title ?: "",
+                stagedUrlPayload = resolvedUrl,
+                stagedMessageCount = activeMessages.size
+            )
         )
 
         if (sseClientStreams.isNotEmpty()) {
@@ -171,37 +202,28 @@ class LocalSyncRelayServer(
         }
     }
 
-    /**
-     * Rotates the ephemeral session token at runtime and updates [serverState].
-     */
     fun regenerateSessionToken(): String {
         val newToken = generateEphemeralToken()
         sessionToken = newToken
-        _serverState.value = _serverState.value.copy(
-            sessionToken = newToken,
-            statusText = if (_serverState.value.isRunning) {
-                "Token Rotated (${LOOPBACK_HOST}:${_serverState.value.port})"
-            } else {
-                "Stopped (New Token Ready)"
-            }
+        val currentHost = _serverState.value.bindHost
+        updateState(
+            _serverState.value.copy(
+                sessionToken = newToken,
+                statusText = if (_serverState.value.isRunning) {
+                    "Token Rotated ($currentHost:${_serverState.value.port})"
+                } else {
+                    "Stopped (New Token Ready)"
+                }
+            )
         )
         return newToken
     }
 
-    /**
-     * Clears the [ConcurrentHashMap] turn deduplication cache.
-     */
     fun clearTurnDeduplicationCache() {
         turnDeduplicationCache.clear()
-        _serverState.value = _serverState.value.copy(deduplicatedTurnCount = 0)
+        updateState(_serverState.value.copy(deduplicatedTurnCount = 0))
     }
 
-    /**
-     * Computes a canonical deduplication key for a message turn and checks whether an identical
-     * turn was already processed within [dedupWindowMs].
-     *
-     * @return `true` if this turn is unique and was recorded; `false` if it is a duplicate within the window.
-     */
     fun recordTurnIfUnique(
         chatId: Long,
         sender: String,
@@ -216,8 +238,10 @@ class LocalSyncRelayServer(
         val key = "$chatId|$normalizedSender|${normalizedContent.hashCode()}"
         val previousTs = turnDeduplicationCache[key]
         if (previousTs != null && kotlin.math.abs(timestampMs - previousTs) <= dedupWindowMs) {
-            _serverState.value = _serverState.value.copy(
-                deduplicatedTurnCount = _serverState.value.deduplicatedTurnCount + 1
+            updateState(
+                _serverState.value.copy(
+                    deduplicatedTurnCount = _serverState.value.deduplicatedTurnCount + 1
+                )
             )
             return false
         }
@@ -238,44 +262,78 @@ class LocalSyncRelayServer(
         }
     }
 
-    /**
-     * Broadcasts an outgoing or newly committed [ChatMessage] to any connected SSE clients
-     * on `127.0.0.1:8765/events` if it passes the [ConcurrentHashMap] deduplication check.
-     */
-    fun publishOutgoingTurnToSse(message: ChatMessage) {
-        val isUnique = recordTurnIfUnique(
-            chatId = message.chatId,
-            sender = message.sender,
-            content = message.content,
-            timestampMs = message.timestamp
-        )
-        if (!isUnique || sseClientStreams.isEmpty()) return
-
-        val payload = JSONObject().apply {
-            put("id", message.id)
-            put("chatId", message.chatId)
-            put("sender", message.sender)
-            put("content", message.content)
-            put("timestamp", message.timestamp)
-            put("triggeredByWakeWord", message.triggeredByWakeWord)
-        }.toString()
-
-        val sseFrame = "event: message\ndata: $payload\n\n".toByteArray(Charsets.UTF_8)
-        for (stream in sseClientStreams) {
+    fun broadcastWebSocketJson(jsonString: String) {
+        if (wsClientStreams.isEmpty()) return
+        for (stream in wsClientStreams) {
             try {
-                stream.write(sseFrame)
-                stream.flush()
+                VoxWebSocketProtocol.writeTextFrame(stream, jsonString)
             } catch (_: Exception) {
-                sseClientStreams.remove(stream)
+                wsClientStreams.remove(stream)
             }
         }
-        _serverState.value = _serverState.value.copy(
-            connectedClientsCount = sseClientStreams.size
-        )
+        updateState(_serverState.value.copy(connectedClientsCount = totalConnectedClients()))
     }
 
     /**
-     * Validates whether a request's headers or query string carry the active [sessionToken].
+     * Broadcasts an outgoing or newly committed [ChatMessage] to connected SSE (`/events`) and
+     * RFC-6455 WebSocket (`/ws`) clients. Unlocked `VXB_E2EE_V1` envelopes are decrypted cleanly
+     * before relay; locked sessions transmit `[Encrypted Session]`.
+     */
+    fun publishOutgoingTurnToSse(message: ChatMessage) {
+        val (relayContent, wasEncrypted) = VoxCryptoVaultManager.resolveRelayText(
+            context = null,
+            chatId = message.chatId,
+            content = message.content
+        )
+        val isUnique = recordTurnIfUnique(
+            chatId = message.chatId,
+            sender = message.sender,
+            content = relayContent,
+            timestampMs = message.timestamp
+        )
+        if (!isUnique || (sseClientStreams.isEmpty() && wsClientStreams.isEmpty())) return
+
+        if (sseClientStreams.isNotEmpty()) {
+            val payload = JSONObject().apply {
+                put("id", message.id)
+                put("chatId", message.chatId)
+                put("sender", message.sender)
+                put("content", relayContent)
+                put("encrypted", wasEncrypted)
+                put("timestamp", message.timestamp)
+                put("triggeredByWakeWord", message.triggeredByWakeWord)
+            }.toString()
+
+            val sseFrame = "event: message\ndata: $payload\n\n".toByteArray(Charsets.UTF_8)
+            for (stream in sseClientStreams) {
+                try {
+                    stream.write(sseFrame)
+                    stream.flush()
+                } catch (_: Exception) {
+                    sseClientStreams.remove(stream)
+                }
+            }
+        }
+
+        if (wsClientStreams.isNotEmpty()) {
+            val wsPayload = JSONObject().apply {
+                put("type", "hybrid_chat_message")
+                put("streamType", "hybrid-chat")
+                put("id", message.id)
+                put("chatId", message.chatId)
+                put("sender", message.sender)
+                put("content", relayContent)
+                put("encrypted", wasEncrypted)
+                put("timestamp", message.timestamp)
+            }.toString()
+            broadcastWebSocketJson(wsPayload)
+        }
+
+        updateState(_serverState.value.copy(connectedClientsCount = totalConnectedClients()))
+    }
+
+    /**
+     * Constant-time (`MessageDigest.isEqual`) ephemeral token verification across headers and query params.
      */
     fun isAuthorizedRequest(
         pathAndQuery: String,
@@ -288,7 +346,7 @@ class LocalSyncRelayServer(
             ?: headers["x-gemini-wake-token"]
             ?: headers["authorization"]?.removePrefix("Bearer ")?.removePrefix("bearer ")?.trim()
 
-        if (headerToken == expected) return true
+        if (VoxWebSocketProtocol.constantTimeTokenEquals(headerToken, expected)) return true
 
         val queryPart = pathAndQuery.substringAfter("?", "")
         if (queryPart.isNotEmpty()) {
@@ -301,7 +359,7 @@ class LocalSyncRelayServer(
                     } catch (_: Exception) {
                         kv[1]
                     }
-                    if (decoded == expected) return true
+                    if (VoxWebSocketProtocol.constantTimeTokenEquals(decoded, expected)) return true
                 }
             }
         }
@@ -313,35 +371,38 @@ class LocalSyncRelayServer(
         if (sessionToken.isBlank()) {
             sessionToken = generateEphemeralToken()
         }
+        VoxBridgeRelayBus.attachServer(this)
+        val bindTargetHost = desiredBindHost
 
         serverJob = scope.launch(Dispatchers.IO) {
             try {
-                val loopbackAddress = InetAddress.getByName(LOOPBACK_HOST)
-                serverSocket = ServerSocket(port, 50, loopbackAddress).apply {
+                val bindAddress = InetAddress.getByName(bindTargetHost)
+                serverSocket = ServerSocket(port, 50, bindAddress).apply {
                     reuseAddress = true
                 }
                 val boundPort = serverSocket?.localPort?.takeIf { it > 0 } ?: port
                 val prev = _serverState.value
-                _serverState.value = RelayServerState(
-                    isRunning = true,
-                    bindHost = LOOPBACK_HOST,
-                    port = boundPort,
-                    sessionToken = sessionToken,
-                    deduplicatedTurnCount = prev.deduplicatedTurnCount,
-                    statusText = "Relay Active ($LOOPBACK_HOST:$boundPort)",
-                    stagedChatId = prev.stagedChatId,
-                    stagedChatTitle = prev.stagedChatTitle,
-                    stagedUrlPayload = prev.stagedUrlPayload,
-                    stagedMessageCount = prev.stagedMessageCount
+                updateState(
+                    RelayServerState(
+                        isRunning = true,
+                        bindHost = bindTargetHost,
+                        port = boundPort,
+                        sessionToken = sessionToken,
+                        deduplicatedTurnCount = prev.deduplicatedTurnCount,
+                        statusText = "Relay Active ($bindTargetHost:$boundPort)",
+                        stagedChatId = prev.stagedChatId,
+                        stagedChatTitle = prev.stagedChatTitle,
+                        stagedUrlPayload = prev.stagedUrlPayload,
+                        stagedMessageCount = prev.stagedMessageCount
+                    )
                 )
-                Log.d(TAG, "LocalSyncRelayServer started strictly on $LOOPBACK_HOST:$boundPort")
+                Log.d(TAG, "LocalSyncRelayServer started on $bindTargetHost:$boundPort")
 
                 while (isActive && serverSocket != null && !serverSocket!!.isClosed) {
                     try {
                         val client = serverSocket!!.accept()
-                        // Enforce loopback client verification
                         val remoteAddr = client.inetAddress
-                        if (remoteAddr != null && !remoteAddr.isLoopbackAddress) {
+                        if (bindTargetHost == LOOPBACK_HOST && remoteAddr != null && !remoteAddr.isLoopbackAddress) {
                             Log.w(TAG, "Rejected non-loopback connection from ${remoteAddr.hostAddress}")
                             client.close()
                             continue
@@ -354,13 +415,15 @@ class LocalSyncRelayServer(
                     }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to start LocalSyncRelayServer on $LOOPBACK_HOST:$port", e)
-                _serverState.value = _serverState.value.copy(
-                    isRunning = false,
-                    bindHost = LOOPBACK_HOST,
-                    port = port,
-                    sessionToken = sessionToken,
-                    statusText = "Server Error: ${e.localizedMessage}"
+                Log.e(TAG, "Failed to start LocalSyncRelayServer on $bindTargetHost:$port", e)
+                updateState(
+                    _serverState.value.copy(
+                        isRunning = false,
+                        bindHost = bindTargetHost,
+                        port = port,
+                        sessionToken = sessionToken,
+                        statusText = "Server Error: ${e.localizedMessage}"
+                    )
                 )
             }
         }
@@ -369,20 +432,23 @@ class LocalSyncRelayServer(
     fun stop() {
         try {
             for (stream in sseClientStreams) {
-                try {
-                    stream.close()
-                } catch (_: Exception) {
-                }
+                runCatching { stream.close() }
             }
             sseClientStreams.clear()
+            for (stream in wsClientStreams) {
+                runCatching { stream.close() }
+            }
+            wsClientStreams.clear()
             serverSocket?.close()
             serverSocket = null
             serverJob?.cancel()
             serverJob = null
-            _serverState.value = _serverState.value.copy(
-                isRunning = false,
-                connectedClientsCount = 0,
-                statusText = "Stopped"
+            updateState(
+                _serverState.value.copy(
+                    isRunning = false,
+                    connectedClientsCount = 0,
+                    statusText = "Stopped"
+                )
             )
             Log.d(TAG, "LocalSyncRelayServer stopped")
         } catch (e: Exception) {
@@ -401,7 +467,6 @@ class LocalSyncRelayServer(
                     val fullPath = if (parts.size > 1) parts[1] else "/"
                     val pathOnly = fullPath.substringBefore("?")
 
-                    // Read HTTP headers
                     val headers = mutableMapOf<String, String>()
                     var contentLength = 0
                     var headerLine = reader.readLine()
@@ -423,7 +488,7 @@ class LocalSyncRelayServer(
                         return@use
                     }
 
-                    // Enforce Ephemeral Session Token Authentication on all non-OPTIONS requests
+                    // Enforce constant-time ephemeral session token auth on all endpoints (HTTP 401 on mismatch)
                     if (!isAuthorizedRequest(fullPath, headers)) {
                         sendResponse(
                             client.getOutputStream(),
@@ -435,7 +500,28 @@ class LocalSyncRelayServer(
                         return@use
                     }
 
+                    val wsKey = headers["sec-websocket-key"]
+                    val isWebSocketUpgrade = method == "GET" &&
+                        !wsKey.isNullOrBlank() &&
+                        (headers["upgrade"]?.equals("websocket", ignoreCase = true) == true || pathOnly.startsWith("/ws"))
+
                     when {
+                        isWebSocketUpgrade -> {
+                            handleWebSocketStream(client, wsKey!!)
+                        }
+                        method == "GET" && (
+                            pathOnly == "/console" ||
+                                (pathOnly == "/" && headers["accept"]?.contains("text/html", ignoreCase = true) == true)
+                            ) -> {
+                            val activeHost = _serverState.value.bindHost
+                            val html = VoxWebSocketProtocol.buildConsoleHtml(
+                                bindHost = activeHost,
+                                port = _serverState.value.port,
+                                sessionToken = sessionToken,
+                                embedToken = activeHost == LOOPBACK_HOST
+                            )
+                            sendResponse(client.getOutputStream(), 200, "OK", "text/html", html)
+                        }
                         method == "GET" && pathOnly.startsWith("/events") -> {
                             handleSseStream(client)
                         }
@@ -448,7 +534,6 @@ class LocalSyncRelayServer(
                                 stagedMessages
                             }
 
-                            // Deduplicate outgoing messages using ConcurrentHashMap timestamp cache
                             val seenTurnSignatures = HashSet<String>(rawMessages.size * 2)
                             val deduplicatedMessages = rawMessages.filter { msg ->
                                 val sig = "${msg.chatId}|${msg.sender.lowercase(Locale.ROOT)}|${msg.content.trim().hashCode()}"
@@ -457,7 +542,7 @@ class LocalSyncRelayServer(
                             }
 
                             val root = JSONObject().apply {
-                                put("bindHost", LOOPBACK_HOST)
+                                put("bindHost", _serverState.value.bindHost)
                                 put("port", _serverState.value.port)
                                 put("chatId", chat?.id ?: _serverState.value.stagedChatId)
                                 put("chatTitle", chat?.title ?: _serverState.value.stagedChatTitle.ifBlank { "Gemini Chat" })
@@ -468,10 +553,16 @@ class LocalSyncRelayServer(
 
                                 val msgArray = JSONArray()
                                 deduplicatedMessages.forEach { msg ->
+                                    val (relayContent, wasEncrypted) = VoxCryptoVaultManager.resolveRelayText(
+                                        context = null,
+                                        chatId = msg.chatId,
+                                        content = msg.content
+                                    )
                                     val obj = JSONObject().apply {
                                         put("id", msg.id)
                                         put("sender", msg.sender)
-                                        put("content", msg.content)
+                                        put("content", relayContent)
+                                        put("encrypted", wasEncrypted)
                                         put("timestamp", msg.timestamp)
                                         put("triggeredByWakeWord", msg.triggeredByWakeWord)
                                     }
@@ -480,9 +571,11 @@ class LocalSyncRelayServer(
                                 put("messages", msgArray)
                             }
 
-                            _serverState.value = _serverState.value.copy(
-                                lastSyncTimestamp = System.currentTimeMillis(),
-                                statusText = "Synced with Chrome (${deduplicatedMessages.size} msgs)"
+                            updateState(
+                                _serverState.value.copy(
+                                    lastSyncTimestamp = System.currentTimeMillis(),
+                                    statusText = "Synced with Bridge (${deduplicatedMessages.size} msgs)"
+                                )
                             )
 
                             sendResponse(
@@ -527,9 +620,11 @@ class LocalSyncRelayServer(
                                             triggeredByWakeWord = false
                                         )
                                         onMessageReceivedFromChrome(newMsg)
-                                        _serverState.value = _serverState.value.copy(
-                                            lastSyncTimestamp = System.currentTimeMillis(),
-                                            statusText = "Received message from Chrome"
+                                        updateState(
+                                            _serverState.value.copy(
+                                                lastSyncTimestamp = System.currentTimeMillis(),
+                                                statusText = "Received message from Bridge"
+                                            )
                                         )
                                         sendResponse(
                                             client.getOutputStream(),
@@ -556,7 +651,7 @@ class LocalSyncRelayServer(
                                         "{\"error\":\"empty_content\"}"
                                     )
                                 }
-                            } catch (e: Exception) {
+                            } catch (_: Exception) {
                                 sendResponse(
                                     client.getOutputStream(),
                                     400,
@@ -572,7 +667,7 @@ class LocalSyncRelayServer(
                                 200,
                                 "OK",
                                 "application/json",
-                                "{\"status\":\"running\",\"host\":\"$LOOPBACK_HOST\",\"port\":${_serverState.value.port}}"
+                                "{\"status\":\"running\",\"host\":\"${_serverState.value.bindHost}\",\"port\":${_serverState.value.port}}"
                             )
                         }
                     }
@@ -580,6 +675,130 @@ class LocalSyncRelayServer(
             } catch (e: Exception) {
                 Log.w(TAG, "Error handling client request", e)
             }
+        }
+    }
+
+    private suspend fun handleWebSocketStream(client: Socket, secWebSocketKey: String) {
+        val out = client.getOutputStream()
+        VoxWebSocketProtocol.writeHandshakeResponse(out, secWebSocketKey)
+        wsClientStreams.add(out)
+        updateState(
+            _serverState.value.copy(
+                connectedClientsCount = totalConnectedClients(),
+                statusText = "RFC-6455 WS Active (${totalConnectedClients()} client)"
+            )
+        )
+
+        try {
+            val data = activeChatProvider?.invoke()
+            val activeChat = data?.first ?: stagedChatSession
+            val historyMessages = if (data?.second?.isNotEmpty() == true) data.second else stagedMessages
+
+            val readyJson = JSONObject().apply {
+                put("type", "bridge_ready")
+                put("bindHost", _serverState.value.bindHost)
+                put("port", _serverState.value.port)
+                put("languageTag", VoxBridgeRelayBus.activeLocaleTag)
+                put("chatId", activeChat?.id ?: 0L)
+            }.toString()
+            VoxWebSocketProtocol.writeTextFrame(out, readyJson)
+
+            val historyArray = JSONArray()
+            historyMessages.takeLast(50).forEach { msg ->
+                val (relayContent, wasEncrypted) = VoxCryptoVaultManager.resolveRelayText(
+                    context = null,
+                    chatId = msg.chatId,
+                    content = msg.content
+                )
+                historyArray.put(
+                    JSONObject().apply {
+                        put("id", msg.id)
+                        put("chatId", msg.chatId)
+                        put("sender", msg.sender)
+                        put("content", relayContent)
+                        put("encrypted", wasEncrypted)
+                        put("timestamp", msg.timestamp)
+                    }
+                )
+            }
+            val historySyncJson = JSONObject().apply {
+                put("type", "history_sync")
+                put("chatId", activeChat?.id ?: 0L)
+                put("chatTitle", activeChat?.title ?: "Gemini Chat")
+                put("messages", historyArray)
+            }.toString()
+            VoxWebSocketProtocol.writeTextFrame(out, historySyncJson)
+
+            val input = client.getInputStream()
+            while (true) {
+                val packet = VoxWebSocketProtocol.readClientFrame(input) ?: break
+                when (packet) {
+                    is VoxWebSocketProtocol.DecodedWsPacket.Close -> break
+                    is VoxWebSocketProtocol.DecodedWsPacket.Ping -> {
+                        VoxWebSocketProtocol.writePongFrame(out, packet.data)
+                    }
+                    is VoxWebSocketProtocol.DecodedWsPacket.Text -> {
+                        val parsed = runCatching { JSONObject(packet.value) }.getOrNull()
+                        val streamType = parsed?.optString("streamType", "hybrid-chat") ?: "hybrid-chat"
+                        val channelId = parsed?.optString("channelId", "chan_primary") ?: "chan_primary"
+                        val speak = parsed?.optBoolean("speak", streamType == "channel") ?: false
+                        val chatId = parsed?.optLong("chatId", activeChat?.id ?: 0L) ?: (activeChat?.id ?: 0L)
+                        val text = (parsed?.optString("text")
+                            ?.takeIf { it.isNotBlank() }
+                            ?: parsed?.optString("content")?.takeIf { it.isNotBlank() }
+                            ?: packet.value).trim()
+
+                        if (text.isNotEmpty()) {
+                            if (streamType.equals("channel", ignoreCase = true)) {
+                                VoxBridgeRelayBus.emitIncomingChannelFrame(
+                                    VoxIncomingWsFrame(
+                                        streamType = "channel",
+                                        channelId = channelId,
+                                        text = text,
+                                        speak = speak,
+                                        chatId = chatId
+                                    )
+                                )
+                                val ackJson = JSONObject().apply {
+                                    put("type", "channel_chunk")
+                                    put("streamType", "channel")
+                                    put("channelId", channelId)
+                                    put("languageTag", VoxBridgeRelayBus.activeLocaleTag)
+                                    put("text", text)
+                                    put("timestamp", System.currentTimeMillis())
+                                }.toString()
+                                broadcastWebSocketJson(ackJson)
+                            } else {
+                                val now = System.currentTimeMillis()
+                                if (recordTurnIfUnique(chatId, "user", text, now)) {
+                                    val incomingMsg = ChatMessage(
+                                        chatId = chatId,
+                                        sender = "user",
+                                        content = text,
+                                        timestamp = now,
+                                        triggeredByWakeWord = false
+                                    )
+                                    onMessageReceivedFromChrome(incomingMsg)
+                                    val wsEcho = JSONObject().apply {
+                                        put("type", "hybrid_chat_message")
+                                        put("streamType", "hybrid-chat")
+                                        put("chatId", chatId)
+                                        put("sender", "user")
+                                        put("content", text)
+                                        put("timestamp", now)
+                                    }.toString()
+                                    broadcastWebSocketJson(wsEcho)
+                                }
+                            }
+                        }
+                    }
+                    VoxWebSocketProtocol.DecodedWsPacket.Ignore -> Unit
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            wsClientStreams.remove(out)
+            updateState(_serverState.value.copy(connectedClientsCount = totalConnectedClients()))
         }
     }
 
@@ -592,27 +811,26 @@ class LocalSyncRelayServer(
             "Access-Control-Allow-Origin: *\r\n" +
             "Access-Control-Allow-Headers: Content-Type, X-Session-Token, Authorization\r\n\r\n"
         out.write(headers.toByteArray(Charsets.UTF_8))
-        out.write("event: connected\ndata: {\"host\":\"$LOOPBACK_HOST\",\"port\":${_serverState.value.port}}\n\n".toByteArray(Charsets.UTF_8))
+        out.write("event: connected\ndata: {\"host\":\"${_serverState.value.bindHost}\",\"port\":${_serverState.value.port}}\n\n".toByteArray(Charsets.UTF_8))
         out.flush()
 
         sseClientStreams.add(out)
-        _serverState.value = _serverState.value.copy(
-            connectedClientsCount = sseClientStreams.size,
-            statusText = "SSE Stream Active (${sseClientStreams.size} client)"
+        updateState(
+            _serverState.value.copy(
+                connectedClientsCount = totalConnectedClients(),
+                statusText = "SSE Stream Active (${totalConnectedClients()} client)"
+            )
         )
         try {
-            // Keep socket open while client is connected
             val input = client.getInputStream()
             val buf = ByteArray(16)
             while (input.read(buf) != -1) {
-                // Wait until client disconnects
+                // Keep socket open until client disconnects
             }
         } catch (_: Exception) {
         } finally {
             sseClientStreams.remove(out)
-            _serverState.value = _serverState.value.copy(
-                connectedClientsCount = sseClientStreams.size
-            )
+            updateState(_serverState.value.copy(connectedClientsCount = totalConnectedClients()))
         }
     }
 

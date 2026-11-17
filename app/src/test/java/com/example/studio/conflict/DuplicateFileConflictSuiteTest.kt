@@ -380,9 +380,9 @@ class DuplicateFileConflictSuiteTest {
 
     @Test
     fun nexusWorkspaceIntegration_interceptsDuplicates_supportsAiAndOfflineMerge_andKeepsVersion30() = runBlocking {
-        // Verify versionCode 46 / versionName "46.0" invariant
-        assertEquals(46, BuildConfig.VERSION_CODE)
-        assertEquals("46.0", BuildConfig.VERSION_NAME)
+        // Verify versionCode 47 / versionName "47.0" invariant
+        assertEquals(47, BuildConfig.VERSION_CODE)
+        assertEquals("47.0", BuildConfig.VERSION_NAME)
 
         val application = ApplicationProvider.getApplicationContext<Application>()
         val repo = NexusWorkspaceRepository(context, inMemoryDb.nexusWorkspaceDao())

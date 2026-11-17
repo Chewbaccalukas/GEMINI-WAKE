@@ -120,8 +120,8 @@ class PlayStoreCompactTabsAndStorageSuiteTest {
     @Test
     fun playStoreUpdateReadiness_verifiesVersionCode30_manifestHygiene_andDiagnosticsCard() {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(46, BuildConfig.VERSION_CODE)
-        assertEquals("46.0", BuildConfig.VERSION_NAME)
+        assertEquals(47, BuildConfig.VERSION_CODE)
+        assertEquals("47.0", BuildConfig.VERSION_NAME)
 
         // Adaptive launcher icons must exist and never regress
         assertTrue(R.mipmap.ic_launcher != 0)
@@ -161,7 +161,7 @@ class PlayStoreCompactTabsAndStorageSuiteTest {
 
             composeTestRule.onNodeWithTag("settings_diagnostics_play_store_card").assertIsDisplayed()
             composeTestRule.onNodeWithTag("diagnostics_play_store_version_text")
-                .assertTextContains("Version: 46.0 (versionCode 46)", substring = true)
+                .assertTextContains("Version: 47.0 (versionCode 47)", substring = true)
         } finally {
             activityController.pause().stop().destroy()
             Shadows.shadowOf(Looper.getMainLooper()).idle()

@@ -286,6 +286,7 @@ fun HomeScreen(
     onOpenBufferBridgeDialog: () -> Unit = {},
     onOpenSyncCompanionRelay: () -> Unit = {},
     onOpenCloudBackupVault: () -> Unit = {},
+    onOpenVoxBridgeStudio: () -> Unit = {},
     onClearChatThread: (Long) -> Unit = {},
     externalSelectedCategoryFilter: String? = null,
     onSelectCategoryFilter: ((String?) -> Unit)? = null,
@@ -654,6 +655,13 @@ fun HomeScreen(
                         }
                     },
                     actions = {
+                        com.example.voxbridge.ui.LiveGeminiRoutePill(
+                            networkState = networkState,
+                            compact = true,
+                            testTag = "home_top_gemini_route_pill",
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+
                         // Prominent Hands-Free Radar Toggle Pill bound directly to audioRmsDb
                         com.example.ui.components.TopBarHandsFreeRadarPill(
                             isActive = (isHandsFreeActive || isListening) && !isSleepMode,
@@ -1932,6 +1940,7 @@ fun HomeScreen(
                         (onNavigateToVoiceInteractionHistory ?: onNavigateToHistory).invoke()
                     is com.example.Screen.DiagnosticLog -> onNavigateToDiagnostics()
                     is com.example.Screen.CloudBackupVault -> onOpenCloudBackupVault()
+                    is com.example.Screen.VoxBridgeStudio -> onOpenVoxBridgeStudio()
                     is com.example.Screen.Chat -> onSelectChat(targetScreen.chatId)
                 }
             },

@@ -90,6 +90,7 @@ sealed class Screen {
     object WakeWordStudio : Screen()
     object DiagnosticLog : Screen()
     object CloudBackupVault : Screen()
+    object VoxBridgeStudio : Screen()
     data class Chat(val chatId: Long) : Screen()
 
     companion object {
@@ -218,49 +219,69 @@ class MainActivity : FragmentActivity() {
                                 }
                             )
                         } else {
-                            androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
-                                MainApp(
-                                    viewModel = viewModel,
-                                    authViewModel = authViewModel,
-                                    wakeWordViewModelProvider = { wakeWordViewModel },
-                                    sessionStatisticsViewModel = if (isFirstFrameRendered) sessionStatisticsViewModel else null,
-                                    isFirstFrameRendered = isFirstFrameRendered,
-                                    currentScreen = currentScreen,
-                                    onNavigate = { target ->
-                                        viewModel.navigateToScreen(target)
-                                    },
-                                    incomingSharedText = incomingSharedText.value,
-                                    incomingExternalWebUrl = incomingExternalWebUrl.value,
-                                    incomingOpenBackupExport = incomingOpenBackupExport.value,
-                                    onClearIncomingSharedText = { incomingSharedText.value = null },
-                                    onClearIncomingExternalWebUrl = { incomingExternalWebUrl.value = null },
-                                    onClearIncomingOpenBackupExport = { incomingOpenBackupExport.value = false },
-                                    renderGlobalOverlaysInMainApp = false,
-                                    externalPowerExitRequest = requestPowerExitFromSidePanel,
-                                    onConsumeExternalPowerExitRequest = { requestPowerExitFromSidePanel = false }
-                                )
+                            androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                val useTabletNavigationRail = maxWidth >= 600.dp
+                                androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
+                                    androidx.compose.foundation.layout.Row(modifier = Modifier.fillMaxSize()) {
+                                        if (useTabletNavigationRail) {
+                                            com.example.voxbridge.ui.AdaptiveMainNavigationRail(
+                                                currentScreen = currentScreen,
+                                                activeChatId = currentChat?.id,
+                                                onNavigate = { target ->
+                                                    viewModel.navigateToScreen(target)
+                                                }
+                                            )
+                                        }
+                                        androidx.compose.foundation.layout.Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxSize()
+                                        ) {
+                                            MainApp(
+                                                viewModel = viewModel,
+                                                authViewModel = authViewModel,
+                                                wakeWordViewModelProvider = { wakeWordViewModel },
+                                                sessionStatisticsViewModel = if (isFirstFrameRendered) sessionStatisticsViewModel else null,
+                                                isFirstFrameRendered = isFirstFrameRendered,
+                                                currentScreen = currentScreen,
+                                                onNavigate = { target ->
+                                                    viewModel.navigateToScreen(target)
+                                                },
+                                                incomingSharedText = incomingSharedText.value,
+                                                incomingExternalWebUrl = incomingExternalWebUrl.value,
+                                                incomingOpenBackupExport = incomingOpenBackupExport.value,
+                                                onClearIncomingSharedText = { incomingSharedText.value = null },
+                                                onClearIncomingExternalWebUrl = { incomingExternalWebUrl.value = null },
+                                                onClearIncomingOpenBackupExport = { incomingOpenBackupExport.value = false },
+                                                renderGlobalOverlaysInMainApp = false,
+                                                externalPowerExitRequest = requestPowerExitFromSidePanel,
+                                                onConsumeExternalPowerExitRequest = { requestPowerExitFromSidePanel = false }
+                                            )
 
-                                if (isFirstFrameRendered && (currentScreen is Screen.Home || currentScreen is Screen.Chat)) {
-                                    com.example.nexus.ui.NexusQuickAccessBarHost(
-                                        mainViewModel = viewModel,
-                                        nexusViewModel = nexusWorkspaceViewModel,
-                                        currentScreen = currentScreen,
-                                        effectiveTheme = effectiveTheme
-                                    )
-                                    com.example.nexus.ui.NexusWorkspaceOverlay(
-                                        nexusViewModel = nexusWorkspaceViewModel,
-                                        speechCoordinator = viewModel.speechRecognitionCoordinator
-                                    )
-                                }
+                                            if (isFirstFrameRendered && (currentScreen is Screen.Home || currentScreen is Screen.Chat)) {
+                                                com.example.nexus.ui.NexusQuickAccessBarHost(
+                                                    mainViewModel = viewModel,
+                                                    nexusViewModel = nexusWorkspaceViewModel,
+                                                    currentScreen = currentScreen,
+                                                    effectiveTheme = effectiveTheme
+                                                )
+                                                com.example.nexus.ui.NexusWorkspaceOverlay(
+                                                    nexusViewModel = nexusWorkspaceViewModel,
+                                                    speechCoordinator = viewModel.speechRecognitionCoordinator
+                                                )
+                                            }
+                                        }
+                                    }
 
-                                if (isFirstFrameRendered || isLeftNavDrawerOpen || isRightQuickActionDrawerOpen) {
-                                    MainGlobalDrawersAndAlertsLayer(
-                                        viewModel = viewModel,
-                                        authViewModel = authViewModel,
-                                        currentScreen = currentScreen,
-                                        onNavigate = { target -> viewModel.navigateToScreen(target) },
-                                        onQuitExit = { requestPowerExitFromSidePanel = true }
-                                    )
+                                    if (isFirstFrameRendered || isLeftNavDrawerOpen || isRightQuickActionDrawerOpen) {
+                                        MainGlobalDrawersAndAlertsLayer(
+                                            viewModel = viewModel,
+                                            authViewModel = authViewModel,
+                                            currentScreen = currentScreen,
+                                            onNavigate = { target -> viewModel.navigateToScreen(target) },
+                                            onQuitExit = { requestPowerExitFromSidePanel = true }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1184,7 +1205,8 @@ fun MainApp(
                 clean == "settings/voice_history" ||
                 clean == "studio" ||
                 clean == "diagnostics" ||
-                clean == "cloud_vault" -> true
+                clean == "cloud_vault" ||
+                clean == "voxbridge_studio" -> true
             clean.startsWith("chat/") -> {
                 val id = clean.removePrefix("chat/").toLongOrNull()
                 id != null && id > 0L
@@ -1216,6 +1238,7 @@ fun MainApp(
             is Screen.WakeWordStudio -> "studio"
             is Screen.DiagnosticLog -> "diagnostics"
             is Screen.CloudBackupVault -> "cloud_vault"
+            is Screen.VoxBridgeStudio -> "voxbridge_studio"
             is Screen.Chat -> "chat/${targetScreen.chatId}"
         }
         navigateNavControllerSafely(targetRoute)
@@ -1230,6 +1253,7 @@ fun MainApp(
             is Screen.WakeWordStudio -> "studio"
             is Screen.DiagnosticLog -> "diagnostics"
             is Screen.CloudBackupVault -> "cloud_vault"
+            is Screen.VoxBridgeStudio -> "voxbridge_studio"
             is Screen.Chat -> "chat/${s.chatId}"
         }
         navigateNavControllerSafely(targetRoute)
@@ -1361,7 +1385,8 @@ fun MainApp(
             !isWakeHandoffInProgress &&
             !isTtsSpeaking &&
             !viewModel.textToSpeechManager.hasPendingSettlingDelay &&
-            !viewModel.wakeWordManager.isTransitioningAudioState
+            !viewModel.wakeWordManager.isTransitioningAudioState &&
+            !com.example.voxbridge.voice.VoxNeuralVoiceController.composerState.value.isPassiveWakePausedByComposer
         ) {
             // Bare foreground Screen.Home passively observes telemetry while MainViewModel owns
             // the single passive wake loop — never spawn a competing background AudioRecord simultaneously.
@@ -1381,7 +1406,9 @@ fun MainApp(
             lastHandledWakeRetriggerId = wakeRetriggerEventId
         }
         val canNavigateFromCurrentScreen =
-            currentScreen !is Screen.Settings && currentScreen !is Screen.WakeWordStudio
+            currentScreen !is Screen.Settings &&
+                currentScreen !is Screen.WakeWordStudio &&
+                currentScreen !is Screen.VoxBridgeStudio
         if (!isNavigatingViaVoiceCommand &&
             canNavigateFromCurrentScreen &&
             (triggerBanner != null || !pendingWakeQuery.isNullOrBlank() || isNewWakeRetrigger) &&
@@ -1582,6 +1609,10 @@ fun MainApp(
             authViewModel = authViewModel,
             chats = chats,
             onNavigate = navigateInApp
+        )
+    } else if (currentScreen is Screen.VoxBridgeStudio) {
+        com.example.voxbridge.ui.VoxBridgeStudioScreen(
+            onBack = { navigateInApp(Screen.Home) }
         )
     } else {
         val isServiceSpeechRecognizerListening by com.example.voice.WakeWordVoiceService.isServiceSpeechRecognizerListening.collectAsStateWithLifecycle()
@@ -2909,6 +2940,7 @@ private fun MainHomeSection(
         onOpenBufferBridgeDialog = onOpenBufferBridgeDialog,
         onOpenSyncCompanionRelay = onOpenBufferBridgeDialog,
         onOpenCloudBackupVault = { onNavigate(Screen.CloudBackupVault) },
+        onOpenVoxBridgeStudio = { onNavigate(Screen.VoxBridgeStudio) },
         onClearChatThread = { chatId -> viewModel.clearChatHistory(chatId) },
         externalSelectedCategoryFilter = selectedCategoryFilter,
         onSelectCategoryFilter = { category -> viewModel.setSelectedCategoryFilter(category) },

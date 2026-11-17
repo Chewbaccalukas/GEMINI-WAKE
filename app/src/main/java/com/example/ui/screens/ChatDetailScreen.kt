@@ -1364,6 +1364,30 @@ fun ChatDetailScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 )
             )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                                    .testTag("chat_voxbridge_header_bar"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                com.example.voxbridge.ui.LiveGeminiRoutePill(
+                                    networkState = networkState,
+                                    compact = true,
+                                    testTag = "chat_header_gemini_route_pill"
+                                )
+                                com.example.voxbridge.ui.SessionE2eeLockChip(
+                                    chatId = chat.id,
+                                    testTag = "chat_session_e2ee_lock_chip"
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                                com.example.voxbridge.ui.OpenInSeparateWindowButton(
+                                    chatId = chat.id,
+                                    chatTitle = chat.title,
+                                    testTag = "chat_open_separate_window_button"
+                                )
+                            }
                             ChatSecondaryControlsStrip(
                                 chat = chat,
                                 accentColor = accentColor,
@@ -2512,19 +2536,29 @@ fun ChatMessageBubble(
 
 
     val isUser = message.sender == "user"
-    val parsedAdventure = remember(message.content) {
-        com.example.game.AdventureEngine.parseInlineMarkers(message.content)
+    val bubbleContext = LocalContext.current
+    val vaultRevision by com.example.voxbridge.crypto.VoxCryptoVaultManager.vaultRevision.collectAsState()
+    val isVxbEnvelope = com.example.voxbridge.crypto.VoxCryptoVaultManager.isEncryptedEnvelope(message.content)
+    val resolvedPlainContent = remember(message.content, message.chatId, vaultRevision) {
+        com.example.voxbridge.crypto.VoxCryptoVaultManager.resolveDisplayText(
+            context = bubbleContext,
+            chatId = message.chatId,
+            content = message.content
+        )
     }
-    val extractedLinks = remember(message.content) {
-        WebLinkHistoryManager.extractLinksFromText(message.content)
+    val parsedAdventure = remember(resolvedPlainContent) {
+        com.example.game.AdventureEngine.parseInlineMarkers(resolvedPlainContent)
+    }
+    val extractedLinks = remember(resolvedPlainContent) {
+        WebLinkHistoryManager.extractLinksFromText(resolvedPlainContent)
     }
     val timeFormatted = remember(message.timestamp) {
         val sdf = SimpleDateFormat("h:mm a", Locale.getDefault())
         sdf.format(Date(message.timestamp))
     }
 
-    val derivedTrackTitle = remember(message.content) {
-        val firstLine = message.content.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    val derivedTrackTitle = remember(resolvedPlainContent) {
+        val firstLine = resolvedPlainContent.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
         val clean = firstLine.replace(Regex("[#*`_]"), "").trim()
         if (clean.length > 45) {
             clean.take(45) + "…"
@@ -2550,7 +2584,7 @@ fun ChatMessageBubble(
 
     if (isUser) {
         val context = LocalContext.current
-        val rawTranscribedText = message.sanitizedTextContent
+        val rawTranscribedText = if (isVxbEnvelope) resolvedPlainContent else message.sanitizedTextContent
         val hasVisibleAttachment = message.hasVisibleNonAudioAttachment
         val isPdfAttachment = com.example.cache.ChatMemoryBufferManager.isPdfAttachment(
             fileName = message.attachmentName,
@@ -2711,7 +2745,7 @@ fun ChatMessageBubble(
                                         .clip(RoundedCornerShape(5.dp))
                                         .clickable {
                                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            val rawText = message.content.ifBlank { transcribedText }
+                                            val rawText = resolvedPlainContent.ifBlank { transcribedText }
                                             clipboard.setPrimaryClip(ClipData.newPlainText("Chat Message", rawText))
                                             userMessageCopied = true
                                         }
@@ -3088,7 +3122,7 @@ fun ChatMessageBubble(
                                         .clip(RoundedCornerShape(5.dp))
                                         .clickable {
                                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            clipboard.setPrimaryClip(ClipData.newPlainText("Gemini Message", message.content))
+                                            clipboard.setPrimaryClip(ClipData.newPlainText("Gemini Message", resolvedPlainContent))
                                             copied = true
                                             onCopy()
                                         }
@@ -3558,6 +3592,11 @@ fun ChatBottomInputBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    com.example.voxbridge.ui.ContinuousHandsFreeComposerChip(
+                        onToggleContinuous = { wantEnabled ->
+                            viewModel?.setContinuousComposerAutoSend(wantEnabled)
+                        }
+                    )
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),

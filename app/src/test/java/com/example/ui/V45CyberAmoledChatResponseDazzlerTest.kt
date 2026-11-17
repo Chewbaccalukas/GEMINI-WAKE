@@ -129,8 +129,8 @@ class V45CyberAmoledChatResponseDazzlerTest {
     @Test
     fun v45ReleaseInvariants_cyberAmoledPalette_roomSchema29_andDiagnosticScannerPass() {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(46, BuildConfig.VERSION_CODE)
-        assertEquals("46.0", BuildConfig.VERSION_NAME)
+        assertEquals(47, BuildConfig.VERSION_CODE)
+        assertEquals("47.0", BuildConfig.VERSION_NAME)
 
         // Exact Cyber-AMOLED Specular color stops
         assertEquals(Color(0xFF000000), CyberAmoledBlack)

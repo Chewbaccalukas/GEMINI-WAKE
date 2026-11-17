@@ -63,6 +63,9 @@ object GoogleAuthManager {
     const val SCOPE_DOCS_READONLY = "https://www.googleapis.com/auth/documents.readonly"
     const val SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
     const val SCOPE_DOCS = "https://www.googleapis.com/auth/documents"
+    const val SCOPE_TASKS = "https://www.googleapis.com/auth/tasks"
+    const val SCOPE_CALENDAR_EVENTS = "https://www.googleapis.com/auth/calendar.events"
+    const val SCOPE_DRIVE_APPDATA = "https://www.googleapis.com/auth/drive.appdata"
 
     val WORKSPACE_READONLY_SCOPES = listOf(
         SCOPE_DRIVE_READONLY,
@@ -74,6 +77,12 @@ object GoogleAuthManager {
         SCOPE_DOCS_READONLY,
         SCOPE_DRIVE_FILE,
         SCOPE_DOCS
+    )
+
+    val VOXBRIDGE_WORKSPACE_SCOPES = listOf(
+        SCOPE_TASKS,
+        SCOPE_CALENDAR_EVENTS,
+        SCOPE_DRIVE_APPDATA
     )
 
     private val _workspaceAccessToken = MutableStateFlow<String?>(null)
@@ -111,6 +120,16 @@ object GoogleAuthManager {
         context: Context
     ): com.google.android.gms.auth.api.identity.AuthorizationResult? {
         return requestScopesInternal(context, WORKSPACE_READWRITE_SCOPES)
+    }
+
+    /**
+     * Requests incremental OAuth 2.0 scopes for VoxBridge Studio (`tasks`, `calendar.events`,
+     * and `drive.appdata`) via `Identity.getAuthorizationClient(context)`.
+     */
+    suspend fun requestVoxBridgeWorkspaceAuthorization(
+        context: Context
+    ): com.google.android.gms.auth.api.identity.AuthorizationResult? {
+        return requestScopesInternal(context, VOXBRIDGE_WORKSPACE_SCOPES)
     }
 
     private suspend fun requestScopesInternal(
@@ -245,6 +264,16 @@ object GoogleAuthManager {
                 it.copy(currentUser = currentUser, isAutoSigningIn = false, errorMessage = null)
             }
             return AuthResult.Success(currentUser)
+        }
+
+        // Zero-popup silent startup fallback when device is offline
+        val isOnline = runCatching {
+            com.example.util.NetworkStatusTracker.resolveCurrentState(activityContext).isConnected
+        }.getOrDefault(true)
+        if (!isOnline) {
+            Log.d(TAG, "Device offline on startup; skipping CredentialManager popup for zero-popup fallback")
+            _authUiState.update { it.copy(isAutoSigningIn = false) }
+            return AuthResult.Cancelled
         }
 
         val webClientId = resolveWebClientId(activityContext)

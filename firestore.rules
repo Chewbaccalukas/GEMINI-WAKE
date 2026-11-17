@@ -58,7 +58,7 @@ service cloud.firestore {
              data.localChatId is int && data.localChatId >= 0 &&
              data.localMessageId is int && data.localMessageId >= 0 &&
              data.sender is string && (data.sender == 'user' || data.sender == 'gemini') &&
-             data.content is string && data.content.size() >= 1 && data.content.size() <= 20000 &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 65536 &&
              data.triggeredByWakeWord is bool &&
              data.messageTimestamp is int && data.messageTimestamp >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -461,6 +461,167 @@ service cloud.firestore {
                          isValidId(realmId) &&
                          isValidId(deltaId) &&
                          existing().authorUid == request.auth.uid;
+      }
+    }
+
+    // Validation Blueprint 9: VoxBridgeVaultDoc (/users/{userId}/voxbridge_vault/{docId})
+    function isValidVoxBridgeVaultDoc(data, userId, docId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.docId is string &&
+             data.docId == docId &&
+             data.docId.size() >= 1 && data.docId.size() <= 128 &&
+             data.saltB64 is string && data.saltB64.size() >= 1 && data.saltB64.size() <= 128 &&
+             data.ivB64 is string && data.ivB64.size() >= 1 && data.ivB64.size() <= 64 &&
+             data.wrappedDekB64 is string && data.wrappedDekB64.size() >= 1 && data.wrappedDekB64.size() <= 1024 &&
+             data.dekFingerprintHex is string && data.dekFingerprintHex.size() >= 16 && data.dekFingerprintHex.size() <= 128 &&
+             data.iterations is int && data.iterations >= 100000 && data.iterations <= 1000000 &&
+             data.chatId is int && data.chatId >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Validation Blueprint 10: VoxBridgeChannelDoc (/users/{userId}/voxbridge_channels/{channelId})
+    function isValidVoxBridgeChannelDoc(data, userId, channelId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.channelId is string &&
+             data.channelId == channelId &&
+             data.channelId.size() >= 1 && data.channelId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.languageTag is string && data.languageTag.size() >= 2 && data.languageTag.size() <= 32 &&
+             (data.pitch is float || data.pitch is int) && data.pitch >= 0.5 && data.pitch <= 2.0 &&
+             (data.speechRate is float || data.speechRate is int) && data.speechRate >= 0.5 && data.speechRate <= 2.0 &&
+             data.isEncrypted is bool &&
+             data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 100000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Validation Blueprint 11: VoxBridgeChunkDoc (/users/{userId}/voxbridge_channels/{channelId}/chunks/{chunkId})
+    function isValidVoxBridgeChunkDoc(data, userId, channelId, chunkId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.channelId is string &&
+             data.channelId == channelId &&
+             data.chunkId is string &&
+             data.chunkId == chunkId &&
+             data.sequenceIndex is int && data.sequenceIndex >= 0 &&
+             data.ivB64 is string && data.ivB64.size() >= 1 && data.ivB64.size() <= 64 &&
+             data.compressedCipherB64 is string && data.compressedCipherB64.size() >= 1 && data.compressedCipherB64.size() <= 262144 &&
+             data.rawByteCount is int && data.rawByteCount >= 0 && data.rawByteCount <= 1048576 &&
+             data.compressedByteCount is int && data.compressedByteCount >= 0 && data.compressedByteCount <= 1048576 &&
+             data.languageTag is string && data.languageTag.size() >= 2 && data.languageTag.size() <= 32 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 8. VoxBridge Multi-Device Wrapped DEK Vault
+    match /users/{userId}/voxbridge_vault/{docId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(docId);
+      allow list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(docId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'docId', 'saltB64', 'ivB64', 'wrappedDekB64',
+                         'dekFingerprintHex', 'iterations', 'chatId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'docId', 'saltB64', 'ivB64', 'wrappedDekB64',
+                         'dekFingerprintHex', 'iterations', 'chatId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidVoxBridgeVaultDoc(incoming(), userId, docId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(docId) &&
+                       isValidVoxBridgeVaultDoc(incoming(), userId, docId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().docId == existing().docId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'saltB64', 'ivB64', 'wrappedDekB64', 'dekFingerprintHex',
+                         'iterations', 'chatId', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(docId);
+    }
+
+    // 9. VoxBridge Studio Neural Voice Channels & Encrypted GZIP Chunks
+    match /users/{userId}/voxbridge_channels/{channelId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(channelId);
+      allow list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(channelId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'channelId', 'title', 'languageTag', 'pitch',
+                         'speechRate', 'isEncrypted', 'chunkCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'channelId', 'title', 'languageTag', 'pitch',
+                         'speechRate', 'isEncrypted', 'chunkCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidVoxBridgeChannelDoc(incoming(), userId, channelId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(channelId) &&
+                       isValidVoxBridgeChannelDoc(incoming(), userId, channelId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().channelId == existing().channelId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'languageTag', 'pitch', 'speechRate',
+                         'isEncrypted', 'chunkCount', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(channelId);
+
+      match /chunks/{chunkId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(channelId) && isValidId(chunkId);
+        allow list: if isOwner(userId) && isValidId(userId) && isValidId(channelId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(channelId) &&
+                         isValidId(chunkId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'channelId', 'chunkId', 'sequenceIndex', 'ivB64',
+                           'compressedCipherB64', 'rawByteCount', 'compressedByteCount',
+                           'languageTag', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'channelId', 'chunkId', 'sequenceIndex', 'ivB64',
+                           'compressedCipherB64', 'rawByteCount', 'compressedByteCount',
+                           'languageTag', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidVoxBridgeChunkDoc(incoming(), userId, channelId, chunkId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(channelId) &&
+                         isValidId(chunkId) &&
+                         isValidVoxBridgeChunkDoc(incoming(), userId, channelId, chunkId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().channelId == existing().channelId &&
+                         incoming().chunkId == existing().chunkId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'sequenceIndex', 'ivB64', 'compressedCipherB64',
+                           'rawByteCount', 'compressedByteCount', 'languageTag', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(channelId) && isValidId(chunkId);
       }
     }
   }

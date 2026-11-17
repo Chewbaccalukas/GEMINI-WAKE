@@ -309,6 +309,19 @@
     <string name="settings_wake_action_starter_prompt_title">Starter Prompt (optional)</string>
     <string name="history_tab_conversations">Conversations</string>
     <string name="history_tab_messages">Messages</string>
+
+    <!-- v47.0 VoxBridge Studio Unified Workspace, E2EE, Multi-Window & Hybrid Route Pill -->
+    <string name="voxbridge_studio_title">VoxBridge Studio</string>
+    <string name="voxbridge_studio_subtitle">Neural Voice Channels, Productivity &amp; RFC-6455 WebSocket Bridge</string>
+    <string name="voxbridge_tab_voice_channels">Voice &amp; Channels</string>
+    <string name="voxbridge_tab_tasks_productivity">Tasks &amp; Productivity</string>
+    <string name="voxbridge_tab_websocket_bridge">WebSocket Bridge</string>
+    <string name="voxbridge_popout_window_label">Gemi Chat Window</string>
+    <string name="voxbridge_open_separate_window_desc">Open chat in separate multi-window</string>
+    <string name="voxbridge_e2ee_verify_title">Verify Session AES-256-GCM E2EE</string>
+    <string name="voxbridge_route_cloud_gemini">CLOUD GEMINI</string>
+    <string name="voxbridge_route_on_device_nano">ON-DEVICE NANO</string>
+    <string name="voxbridge_route_local_assist">LOCAL ASSIST</string>
 </resources>
 
 

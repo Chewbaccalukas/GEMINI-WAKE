@@ -238,6 +238,20 @@ class MainViewModel(
             val wasProcessing = speechRecognitionCoordinator.isProcessing
             _isWakeHandoffInProgress.value = false
             speechRecognitionCoordinator.setProcessingState(false)
+            if (com.example.voxbridge.voice.VoxNeuralVoiceController.composerState.value.isContinuousAutoSendEnabled) {
+                com.example.voxbridge.voice.VoxNeuralVoiceController.schedulePostTtsRearmIfContinuousActive(
+                    scope = viewModelScope,
+                    settleDelayMs = com.example.voxbridge.voice.VoxNeuralVoiceController.POST_TTS_SETTLE_BUFFER_MS
+                ) {
+                    if (_currentScreen.value is com.example.Screen.Chat &&
+                        !_isGenerating.value &&
+                        !_isInChatDictationActive.value
+                    ) {
+                        onUserTappedInChatMicButton()
+                    }
+                }
+                return
+            }
             val isPipelineIdle = !_isGenerating.value &&
                 !_isInChatDictationActive.value &&
                 !speechRecognitionCoordinator.isInChatDictationMode &&
@@ -5489,6 +5503,16 @@ class MainViewModel(
 
     fun navigateToScreen(screen: com.example.Screen) {
         val previous = _currentScreen.value
+        if (previous != screen && screen !is com.example.Screen.Chat) {
+            com.example.voxbridge.voice.VoxNeuralVoiceController.onScreenOrTabSwitched(
+                reason = "Paused on screen switch"
+            ) {
+                stopSpeechRecognizerInternal()
+                _isInChatDictationActive.value = false
+                speechRecognitionCoordinator.setInChatDictationMode(false)
+                wakeWordManager.setIntentionallyPaused(false)
+            }
+        }
         if (screen is com.example.Screen.Settings && previous !is com.example.Screen.Settings) {
             previousScreenBeforeSettings = previous
             _triggerBanner.value = null
@@ -7296,7 +7320,44 @@ class MainViewModel(
         return bufferSize
     }
 
+    fun setContinuousComposerAutoSend(enabled: Boolean) {
+        com.example.voxbridge.voice.VoxNeuralVoiceController.setContinuousAutoSendEnabled(
+            enabled = enabled,
+            onPausePassiveWakeListener = {
+                com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("continuous_composer_dictation")
+                wakeWordManager.setIntentionallyPaused(true)
+                wakeWordManager.releaseHardwareForExternalRecognizer()
+                com.example.util.AppSettingsManager.setAutoSendAfterManualMicDictationEnabled(getApplication(), true)
+            },
+            onStartComposerMic = {
+                if (!_isInChatDictationActive.value) {
+                    onUserTappedInChatMicButton()
+                }
+            },
+            onStopComposerMicAndResumeWake = {
+                stopSpeechRecognizerInternal()
+                _isInChatDictationActive.value = false
+                speechRecognitionCoordinator.setInChatDictationMode(false)
+                wakeWordManager.setIntentionallyPaused(false)
+                if (_isHandsFreeActive.value && !lowPowerModeEnabled.value && !_isSleepMode.value) {
+                    rearmHandsFreeListeningIfEligible(reason = "continuous_composer_stopped")
+                }
+            }
+        )
+    }
+
     fun onTextInputFocusChanged(focused: Boolean) {
+        if (focused && com.example.voxbridge.voice.VoxNeuralVoiceController.composerState.value.isContinuousAutoSendEnabled) {
+            com.example.voxbridge.voice.VoxNeuralVoiceController.onComposerTextFocusChanged(
+                focused = true,
+                onStopComposerMic = {
+                    stopSpeechRecognizerInternal()
+                    _isInChatDictationActive.value = false
+                    speechRecognitionCoordinator.setInChatDictationMode(false)
+                    wakeWordManager.setIntentionallyPaused(false)
+                }
+            )
+        }
         if (!focused && !wakeWordManager.isTextInputFocused.value) {
             speechRecognitionCoordinator.setInputFocusPaused(false)
             return
@@ -8521,10 +8582,21 @@ class MainViewModel(
                     _lastDispatchedVoicePrompt.value = resolvedUserText
                 }
 
+                val encryptSession = com.example.voxbridge.crypto.VoxCryptoVaultManager.isSessionEncrypted(resolvedChatId)
+                val storedUserContent = if (encryptSession) {
+                    com.example.voxbridge.crypto.VoxCryptoVaultManager.encryptForSession(
+                        context = getApplication(),
+                        chatId = resolvedChatId,
+                        plaintext = persistedUserContent
+                    )
+                } else {
+                    persistedUserContent
+                }
+
                 val userMsg = ChatMessage(
                     chatId = resolvedChatId,
                     sender = "user",
-                    content = persistedUserContent,
+                    content = storedUserContent,
                     timestamp = now,
                     triggeredByWakeWord = effectiveTriggeredByWakeWord,
                     attachmentUri = attachment?.uri?.toString(),
@@ -8610,7 +8682,7 @@ class MainViewModel(
                 val requestAudio = _voiceEngineMode.value == com.example.voice.VoiceEngineMode.GEMINI_ORION && _isAutoSpeakEnabled.value
                 // Never forward raw PCM/WAV audio bytes to text-only Gemini generateContent endpoints
                 // or when the speech transcript is blank.
-                val outboundAudioBytes = if (requestAudio && savedUserMsg.sanitizedTextContent.isNotBlank()) {
+                val outboundAudioBytes = if (requestAudio && persistedUserContent.isNotBlank()) {
                     validAudioBytes
                 } else {
                     null
@@ -8619,10 +8691,21 @@ class MainViewModel(
                     chatId = resolvedChatId,
                     fallbackMessages = fullDbHistory,
                     excludeMessageId = userMsgId
-                )
+                ).map { historyMsg ->
+                    if (com.example.voxbridge.crypto.VoxCryptoVaultManager.isEncryptedEnvelope(historyMsg.content)) {
+                        val plain = com.example.voxbridge.crypto.VoxCryptoVaultManager.decryptForSession(
+                            context = getApplication(),
+                            chatId = historyMsg.chatId,
+                            content = historyMsg.content
+                        )
+                        if (plain != null) historyMsg.copy(content = plain) else historyMsg
+                    } else {
+                        historyMsg
+                    }
+                }
                 val initialSanitizedRequest = ChatMemoryBufferManager.prepareSanitizedGeminiRequest(
                     history = activeOutboundHistory,
-                    rawUserPrompt = savedUserMsg.sanitizedTextContent,
+                    rawUserPrompt = persistedUserContent,
                     attachmentFileName = attachment?.fileName,
                     attachmentMimeType = effectiveAttachmentMimeType,
                     attachmentBytes = effectiveAttachmentBytes,
@@ -8676,22 +8759,27 @@ class MainViewModel(
                             }
 
                             try {
-                                geminiService.streamChatResponse(
+                                com.example.voxbridge.ai.HybridGeminiRouter.wrapStreamWithFailover(
                                     context = getApplication(),
-                                    systemInstruction = systemPrompt,
-                                    history = requestSpec.history,
-                                    userPrompt = requestSpec.userPrompt,
-                                    userAudioBytes = outboundAudioBytes,
-                                    attachmentBytes = requestSpec.attachmentBytes,
-                                    attachmentMimeType = requestSpec.attachmentMimeType,
-                                    requestAudio = requestAudio,
-                                    onAudioChunk = { pcm ->
-                                        onChunkArrived()
-                                        if (_voiceEngineMode.value == com.example.voice.VoiceEngineMode.GEMINI_ORION && _isAutoSpeakEnabled.value) {
-                                            streamingVoicePlayer.feedPcmChunk(pcm, System.currentTimeMillis())
+                                    userPrompt = requestSpec.userPrompt
+                                ) {
+                                    geminiService.streamChatResponse(
+                                        context = getApplication(),
+                                        systemInstruction = systemPrompt,
+                                        history = requestSpec.history,
+                                        userPrompt = requestSpec.userPrompt,
+                                        userAudioBytes = outboundAudioBytes,
+                                        attachmentBytes = requestSpec.attachmentBytes,
+                                        attachmentMimeType = requestSpec.attachmentMimeType,
+                                        requestAudio = requestAudio,
+                                        onAudioChunk = { pcm ->
+                                            onChunkArrived()
+                                            if (_voiceEngineMode.value == com.example.voice.VoiceEngineMode.GEMINI_ORION && _isAutoSpeakEnabled.value) {
+                                                streamingVoicePlayer.feedPcmChunk(pcm, System.currentTimeMillis())
+                                            }
                                         }
-                                    }
-                                ).collect { chunk ->
+                                    )
+                                }.collect { chunk ->
                                     if (chunk.isNotEmpty()) {
                                         onChunkArrived()
                                     }
@@ -8725,10 +8813,21 @@ class MainViewModel(
                             chatId = resolvedChatId,
                             fallbackMessages = emptyList(),
                             excludeMessageId = userMsgId
-                        )
+                        ).map { historyMsg ->
+                            if (com.example.voxbridge.crypto.VoxCryptoVaultManager.isEncryptedEnvelope(historyMsg.content)) {
+                                val plain = com.example.voxbridge.crypto.VoxCryptoVaultManager.decryptForSession(
+                                    context = getApplication(),
+                                    chatId = historyMsg.chatId,
+                                    content = historyMsg.content
+                                )
+                                if (plain != null) historyMsg.copy(content = plain) else historyMsg
+                            } else {
+                                historyMsg
+                            }
+                        }
                         val retryRequest = ChatMemoryBufferManager.prepareSanitizedGeminiRequest(
                             history = trimmedHistory,
-                            rawUserPrompt = savedUserMsg.sanitizedTextContent,
+                            rawUserPrompt = persistedUserContent,
                             attachmentFileName = attachment?.fileName,
                             attachmentMimeType = effectiveAttachmentMimeType,
                             attachmentBytes = effectiveAttachmentBytes,
@@ -8746,10 +8845,19 @@ class MainViewModel(
                         if (parsedAdventure.events.isNotEmpty()) {
                             applyInlineAdventureEvents(parsedAdventure.events)
                         }
+                        val storedAiContent = if (encryptSession) {
+                            com.example.voxbridge.crypto.VoxCryptoVaultManager.encryptForSession(
+                                context = getApplication(),
+                                chatId = resolvedChatId,
+                                plaintext = finalAnswer
+                            )
+                        } else {
+                            finalAnswer
+                        }
                         val aiMsg = ChatMessage(
                             chatId = resolvedChatId,
                             sender = "gemini",
-                            content = finalAnswer,
+                            content = storedAiContent,
                             timestamp = WakeWordManager.resolvePresentationTimestamp(System.currentTimeMillis())
                         )
                         val aiMsgId = repository.insertMessage(aiMsg)
@@ -8821,10 +8929,19 @@ class MainViewModel(
                             "$accumulatedText\n\n[Completed/Interrupted]"
                         }
                         if (targetErrorChatId > 0L) {
+                            val storedPartial = if (com.example.voxbridge.crypto.VoxCryptoVaultManager.isSessionEncrypted(targetErrorChatId)) {
+                                com.example.voxbridge.crypto.VoxCryptoVaultManager.encryptForSession(
+                                    context = getApplication(),
+                                    chatId = targetErrorChatId,
+                                    plaintext = preservedText
+                                )
+                            } else {
+                                preservedText
+                            }
                             val partialMsg = ChatMessage(
                                 chatId = targetErrorChatId,
                                 sender = "gemini",
-                                content = preservedText,
+                                content = storedPartial,
                                 timestamp = WakeWordManager.resolvePresentationTimestamp(System.currentTimeMillis())
                             )
                             val insertedId = runCatching { repository.insertMessage(partialMsg) }.getOrDefault(0L)
