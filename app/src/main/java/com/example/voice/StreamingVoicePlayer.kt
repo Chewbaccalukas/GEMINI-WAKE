@@ -121,6 +121,7 @@ class StreamingVoicePlayer(
     }
 
     private fun notifyPlaybackCompletedOnMain() {
+        MessageSentimentHapticEngine.markNeuralTtsPlaybackIdle()
         val cb = onPlaybackCompleted ?: return
         scope.launch(mainDispatcher) {
             cb.invoke()
@@ -217,6 +218,23 @@ class StreamingVoicePlayer(
     }
 
     /**
+     * Triggers sentiment-scaled haptic feedback for an incoming chat message spoken by Orion Neural Voice.
+     */
+    fun triggerOrionSentimentHaptic(
+        context: Context,
+        text: String,
+        messageId: Long? = null
+    ): MessageSentimentScore? {
+        return MessageSentimentHapticEngine.triggerNeuralTtsSentimentHaptic(
+            context = context,
+            text = text,
+            engineSource = "Orion Neural TTS",
+            messageId = messageId,
+            chunkIndex = 0
+        )
+    }
+
+    /**
      * Forcefully stops and purges any currently active speech stream.
      * Used for barge-in interruptions when the user begins speaking.
      */
@@ -226,6 +244,7 @@ class StreamingVoicePlayer(
             audioQueue.tryReceive()
         }
         _isPlaying.value = false
+        MessageSentimentHapticEngine.markNeuralTtsPlaybackIdle()
 
         try {
             audioTrack?.apply {

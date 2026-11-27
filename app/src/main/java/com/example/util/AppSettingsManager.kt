@@ -90,6 +90,7 @@ object AppSettingsManager {
     const val KEY_PINNED_FRIEND_UIDS = "adventure_pinned_friend_uids_csv"
     const val KEY_LOCAL_ADVENTURER_UID = "adventure_local_adventurer_uid"
     const val KEY_GEMINI_MODEL_TIER = "gemini_model_tier"
+    const val KEY_GEMINI_PROCESSING_MODE = "gemini_processing_mode"
     const val KEY_USE_GOOGLE_SEARCH = "use_google_search"
     const val KEY_USE_GOOGLE_MAPS = "use_google_maps"
     const val KEY_ASSISTANT_VOICE_ENABLED = "assistant_voice_enabled"
@@ -116,6 +117,7 @@ object AppSettingsManager {
     const val KEY_CHAT_PROFILE_TAB_PINNED = "chat_profile_tab_pinned"
     const val KEY_CHAT_PROFILE_AUTO_HIDE_ENABLED = "chat_profile_auto_hide_enabled"
     const val KEY_NOTIFICATION_DELIVERY_MODE = "notification_delivery_mode"
+    const val KEY_KEYWORD_DICTIONARY_RULES = "keyword_dictionary_rules_json_v1"
     const val STUDIO_SETTINGS_DATASTORE_NAME = "gemi_studio_settings"
     const val KEY_LOCAL_STUDIO_STORAGE_LIMIT_MB = "local_studio_storage_limit_mb"
     const val DEFAULT_LOCAL_STUDIO_STORAGE_LIMIT_MB = 1536L
@@ -142,6 +144,14 @@ object AppSettingsManager {
     const val MAX_WAKE_WORD_SENSITIVITY_THRESHOLD = 0.95f
     const val DEFAULT_WAKE_WORD_SENSITIVITY_THRESHOLD = 0.60f
     const val KEY_WAKE_WORD_ENVIRONMENT_PRESET = "wake_word_environment_preset_v34"
+    const val KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB = "ambient_noise_floor_offset_db_v55"
+    const val MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB = 0f
+    const val MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB = 24f
+    const val DEFAULT_AMBIENT_NOISE_FLOOR_OFFSET_DB = 0f
+    const val KEY_MANUAL_VAD_OFFSET_ENABLED = "manual_vad_offset_enabled_v55"
+    const val DEFAULT_MANUAL_VAD_OFFSET_ENABLED = false
+    const val KEY_MANUAL_VAD_OFFSET_TARGET_DB = "manual_vad_offset_target_db_v55"
+    const val DEFAULT_MANUAL_VAD_OFFSET_TARGET_DB = 6f
     const val KEY_CUSTOM_WAKE_ALIASES = "custom_wake_aliases_csv_v34"
     const val KEY_DICTATION_SILENCE_THRESHOLD_SEC = "dictation_silence_threshold_sec_v41"
     const val MIN_DICTATION_SILENCE_THRESHOLD_SEC = 0
@@ -150,6 +160,8 @@ object AppSettingsManager {
     val PRESET_DICTATION_SILENCE_THRESHOLDS_SEC = listOf(0, 3, 5, 8, 10, 15)
     const val KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION = "auto_send_after_manual_mic_dictation"
     const val DEFAULT_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION = false
+    const val KEY_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED = "custom_dictation_pattern_adaptation_enabled"
+    const val DEFAULT_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED = true
     const val KEY_CHAT_RESPONSE_DAZZLER_ENABLED = "chat_response_dazzler_enabled"
     const val DEFAULT_CHAT_RESPONSE_DAZZLER_ENABLED = true
     const val KEY_CHAT_RESPONSE_DAZZLER_INTENSITY = "chat_response_dazzler_intensity"
@@ -168,6 +180,50 @@ object AppSettingsManager {
     const val DEFAULT_SILENT_DEBUG_HUD_NORM_Y = 0.08f
     const val KEY_WAKE_WORD_STARTER_PROMPT_MAP = "wake_word_starter_prompt_map_v46"
     const val KEY_WAKE_WORD_NEW_CHAT_TITLE_MAP = "wake_word_new_chat_title_map_v46"
+    const val KEY_APP_COLOR_PALETTE = "app_color_palette_v50"
+    const val KEY_APP_THEME_MODE = "app_theme_mode_v50"
+    const val KEY_HAS_REQUESTED_RECORD_AUDIO_BEFORE = "has_requested_record_audio_before_v50"
+    const val KEY_HANDS_FREE_PILL_NORM_X = "hands_free_pill_norm_x_v52"
+    const val KEY_HANDS_FREE_PILL_NORM_Y = "hands_free_pill_norm_y_v52"
+    const val DEFAULT_HANDS_FREE_PILL_NORM_X = 0.50f
+    const val DEFAULT_HANDS_FREE_PILL_NORM_Y = 0.25f
+    const val KEY_SYNC_STATUS_PILL_NORM_X = "sync_status_pill_norm_x_v56"
+    const val KEY_SYNC_STATUS_PILL_NORM_Y = "sync_status_pill_norm_y_v56"
+    const val DEFAULT_SYNC_STATUS_PILL_NORM_X = 0.50f
+    const val DEFAULT_SYNC_STATUS_PILL_NORM_Y = 0.06f
+    const val KEY_WS_BRIDGE_PILL_NORM_X = "ws_bridge_pill_norm_x_v56"
+    const val KEY_WS_BRIDGE_PILL_NORM_Y = "ws_bridge_pill_norm_y_v56"
+    const val DEFAULT_WS_BRIDGE_PILL_NORM_X = 0.14f
+    const val DEFAULT_WS_BRIDGE_PILL_NORM_Y = 0.90f
+    const val KEY_PREFER_BUILT_IN_MIC = "prefer_built_in_mic_v52"
+    const val DEFAULT_PREFER_BUILT_IN_MIC = true
+    const val KEY_SELECTED_TTS_ENGINE = "selected_tts_engine_v52"
+    const val DEFAULT_SELECTED_TTS_ENGINE = "com.google.android.tts"
+    const val KEY_SELECTED_TTS_VOICE_NAME = "selected_tts_voice_name_v52"
+    const val DEFAULT_SELECTED_TTS_VOICE_NAME = ""
+    const val KEY_WAKE_WORD_DETECTED_HAPTIC_ENABLED = "wake_word_detected_haptic_enabled_v53"
+    const val DEFAULT_WAKE_WORD_DETECTED_HAPTIC_ENABLED = true
+    const val KEY_TTS_ENGINE_SWITCH_HAPTIC_ENABLED = "tts_engine_switch_haptic_enabled_v53"
+    const val DEFAULT_TTS_ENGINE_SWITCH_HAPTIC_ENABLED = true
+    const val KEY_SELECTED_ORION_VOICE_PERSONA = "selected_orion_voice_persona_v53"
+    const val DEFAULT_SELECTED_ORION_VOICE_PERSONA = "Fenrir"
+    const val KEY_TTS_SENTIMENT_HAPTIC_ENABLED = "tts_sentiment_haptic_enabled_v54"
+    const val DEFAULT_TTS_SENTIMENT_HAPTIC_ENABLED = true
+    const val KEY_TTS_SENTIMENT_HAPTIC_SCALE = "tts_sentiment_haptic_scale_v54"
+    const val DEFAULT_TTS_SENTIMENT_HAPTIC_SCALE = 1.0f
+    const val KEY_TTS_SPEECH_RATE = "tts_speech_rate_v55"
+    const val DEFAULT_TTS_SPEECH_RATE = 1.02f
+    const val MIN_TTS_SPEECH_RATE = 0.50f
+    const val MAX_TTS_SPEECH_RATE = 2.00f
+    const val KEY_TTS_SPEECH_PITCH = "tts_speech_pitch_v55"
+    const val DEFAULT_TTS_SPEECH_PITCH = 1.00f
+    const val MIN_TTS_SPEECH_PITCH = 0.50f
+    const val MAX_TTS_SPEECH_PITCH = 2.00f
+    const val KEY_DOWNLOADED_TTS_VOICE_PACKS = "downloaded_tts_voice_packs_v55"
+    const val KEY_OFFLINE_VOICE_SYNTHESIS_MODE = "offline_voice_synthesis_mode_v55"
+    const val DEFAULT_OFFLINE_VOICE_SYNTHESIS_MODE = false
+    const val KEY_BACKUP_RETENTION_DAYS = "backup_retention_days_v56"
+    const val DEFAULT_BACKUP_RETENTION_DAYS = 30
 
     const val DEFAULT_BATTERY_CAPACITY_MAH = 4300f
     const val BASE_IDLE_APP_DRAIN_MA = 145f
@@ -268,6 +324,9 @@ object AppSettingsManager {
     private val _geminiModelTier = MutableStateFlow(GeminiModelTier.STANDARD)
     val geminiModelTier: StateFlow<GeminiModelTier> = _geminiModelTier.asStateFlow()
 
+    private val _geminiProcessingMode = MutableStateFlow(GeminiProcessingMode.ONLINE)
+    val geminiProcessingMode: StateFlow<GeminiProcessingMode> = _geminiProcessingMode.asStateFlow()
+
     private val _useGoogleSearch = MutableStateFlow(false)
     val useGoogleSearch: StateFlow<Boolean> = _useGoogleSearch.asStateFlow()
 
@@ -350,15 +409,28 @@ object AppSettingsManager {
     private val PINNED_MESSAGE_IDS_PREF = stringPreferencesKey(KEY_PINNED_MESSAGE_IDS)
     private val WAKE_SENSITIVITY_THRESHOLD_PREF = floatPreferencesKey(KEY_WAKE_WORD_SENSITIVITY_THRESHOLD)
     private val WAKE_ENV_PRESET_PREF = stringPreferencesKey(KEY_WAKE_WORD_ENVIRONMENT_PRESET)
+    private val AMBIENT_NOISE_FLOOR_OFFSET_DB_PREF = floatPreferencesKey(KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB)
+    private val MANUAL_VAD_OFFSET_ENABLED_PREF = booleanPreferencesKey(KEY_MANUAL_VAD_OFFSET_ENABLED)
+    private val MANUAL_VAD_OFFSET_TARGET_DB_PREF = floatPreferencesKey(KEY_MANUAL_VAD_OFFSET_TARGET_DB)
     private val CUSTOM_WAKE_ALIASES_PREF = stringPreferencesKey(KEY_CUSTOM_WAKE_ALIASES)
     private val DICTATION_SILENCE_THRESHOLD_SEC_PREF = intPreferencesKey(KEY_DICTATION_SILENCE_THRESHOLD_SEC)
     private val AUTO_SEND_AFTER_MANUAL_MIC_DICTATION_PREF = booleanPreferencesKey(KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION)
+    private val CUSTOM_DICTATION_PATTERN_ADAPTATION_PREF = booleanPreferencesKey(KEY_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED)
 
     private val _wakeWordSensitivityThresholdState = MutableStateFlow(DEFAULT_WAKE_WORD_SENSITIVITY_THRESHOLD)
     val wakeWordSensitivityThresholdState: StateFlow<Float> = _wakeWordSensitivityThresholdState.asStateFlow()
 
     private val _wakeWordEnvironmentPresetState = MutableStateFlow(WakeWordEnvironmentPreset.RELAXED_FAR_FIELD)
     val wakeWordEnvironmentPresetState: StateFlow<WakeWordEnvironmentPreset> = _wakeWordEnvironmentPresetState.asStateFlow()
+
+    private val _ambientNoiseFloorOffsetDbState = MutableStateFlow(DEFAULT_AMBIENT_NOISE_FLOOR_OFFSET_DB)
+    val ambientNoiseFloorOffsetDbState: StateFlow<Float> = _ambientNoiseFloorOffsetDbState.asStateFlow()
+
+    private val _manualVadOffsetEnabledState = MutableStateFlow(DEFAULT_MANUAL_VAD_OFFSET_ENABLED)
+    val manualVadOffsetEnabledState: StateFlow<Boolean> = _manualVadOffsetEnabledState.asStateFlow()
+
+    private val _manualVadOffsetTargetDbState = MutableStateFlow(DEFAULT_MANUAL_VAD_OFFSET_TARGET_DB)
+    val manualVadOffsetTargetDbState: StateFlow<Float> = _manualVadOffsetTargetDbState.asStateFlow()
 
     private val _customWakeAliasesState = MutableStateFlow<Set<String>>(emptySet())
     val customWakeAliasesState: StateFlow<Set<String>> = _customWakeAliasesState.asStateFlow()
@@ -367,6 +439,8 @@ object AppSettingsManager {
     val dictationSilenceThresholdSecState: StateFlow<Int> = _dictationSilenceThresholdSecState.asStateFlow()
 
     private val _autoSendAfterManualMicDictationState = MutableStateFlow(DEFAULT_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION)
+    private val _customDictationPatternAdaptationState = MutableStateFlow(DEFAULT_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED)
+    val customDictationPatternAdaptationState: StateFlow<Boolean> = _customDictationPatternAdaptationState.asStateFlow()
     val autoSendAfterManualMicDictationState: StateFlow<Boolean> = _autoSendAfterManualMicDictationState.asStateFlow()
 
     private val _chatResponseDazzlerEnabled = MutableStateFlow(DEFAULT_CHAT_RESPONSE_DAZZLER_ENABLED)
@@ -401,6 +475,82 @@ object AppSettingsManager {
     private val CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED_PREF = booleanPreferencesKey(KEY_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED)
     private val VOICE_RESPONSE_DELAY_MS_PREF = longPreferencesKey(KEY_VOICE_RESPONSE_DELAY_MS)
     private val SILENT_DEBUG_OVERLAY_ENABLED_PREF = booleanPreferencesKey(KEY_SILENT_DEBUG_OVERLAY_ENABLED)
+    private val HANDS_FREE_PILL_NORM_X_PREF = floatPreferencesKey(KEY_HANDS_FREE_PILL_NORM_X)
+    private val HANDS_FREE_PILL_NORM_Y_PREF = floatPreferencesKey(KEY_HANDS_FREE_PILL_NORM_Y)
+    private val SYNC_STATUS_PILL_NORM_X_PREF = floatPreferencesKey(KEY_SYNC_STATUS_PILL_NORM_X)
+    private val SYNC_STATUS_PILL_NORM_Y_PREF = floatPreferencesKey(KEY_SYNC_STATUS_PILL_NORM_Y)
+    private val WS_BRIDGE_PILL_NORM_X_PREF = floatPreferencesKey(KEY_WS_BRIDGE_PILL_NORM_X)
+    private val WS_BRIDGE_PILL_NORM_Y_PREF = floatPreferencesKey(KEY_WS_BRIDGE_PILL_NORM_Y)
+    private val PREFER_BUILT_IN_MIC_PREF = booleanPreferencesKey(KEY_PREFER_BUILT_IN_MIC)
+    private val SELECTED_TTS_ENGINE_PREF = stringPreferencesKey(KEY_SELECTED_TTS_ENGINE)
+    private val SELECTED_TTS_VOICE_NAME_PREF = stringPreferencesKey(KEY_SELECTED_TTS_VOICE_NAME)
+    private val WAKE_WORD_DETECTED_HAPTIC_ENABLED_PREF = booleanPreferencesKey(KEY_WAKE_WORD_DETECTED_HAPTIC_ENABLED)
+    private val TTS_ENGINE_SWITCH_HAPTIC_ENABLED_PREF = booleanPreferencesKey(KEY_TTS_ENGINE_SWITCH_HAPTIC_ENABLED)
+    private val SELECTED_ORION_VOICE_PERSONA_PREF = stringPreferencesKey(KEY_SELECTED_ORION_VOICE_PERSONA)
+    private val TTS_SENTIMENT_HAPTIC_ENABLED_PREF = booleanPreferencesKey(KEY_TTS_SENTIMENT_HAPTIC_ENABLED)
+    private val TTS_SENTIMENT_HAPTIC_SCALE_PREF = floatPreferencesKey(KEY_TTS_SENTIMENT_HAPTIC_SCALE)
+    private val TTS_SPEECH_RATE_PREF = floatPreferencesKey(KEY_TTS_SPEECH_RATE)
+    private val TTS_SPEECH_PITCH_PREF = floatPreferencesKey(KEY_TTS_SPEECH_PITCH)
+    private val DOWNLOADED_TTS_VOICE_PACKS_PREF = stringPreferencesKey(KEY_DOWNLOADED_TTS_VOICE_PACKS)
+    private val OFFLINE_VOICE_SYNTHESIS_MODE_PREF = booleanPreferencesKey(KEY_OFFLINE_VOICE_SYNTHESIS_MODE)
+    private val KEYWORD_DICTIONARY_RULES_PREF = stringPreferencesKey(KEY_KEYWORD_DICTIONARY_RULES)
+
+    private val _handsFreePillNormX = MutableStateFlow(DEFAULT_HANDS_FREE_PILL_NORM_X)
+    val handsFreePillNormX: StateFlow<Float> = _handsFreePillNormX.asStateFlow()
+
+    private val _handsFreePillNormY = MutableStateFlow(DEFAULT_HANDS_FREE_PILL_NORM_Y)
+    val handsFreePillNormY: StateFlow<Float> = _handsFreePillNormY.asStateFlow()
+
+    private val _syncStatusPillNormX = MutableStateFlow(DEFAULT_SYNC_STATUS_PILL_NORM_X)
+    val syncStatusPillNormX: StateFlow<Float> = _syncStatusPillNormX.asStateFlow()
+
+    private val _syncStatusPillNormY = MutableStateFlow(DEFAULT_SYNC_STATUS_PILL_NORM_Y)
+    val syncStatusPillNormY: StateFlow<Float> = _syncStatusPillNormY.asStateFlow()
+
+    private val _wsBridgePillNormX = MutableStateFlow(DEFAULT_WS_BRIDGE_PILL_NORM_X)
+    val wsBridgePillNormX: StateFlow<Float> = _wsBridgePillNormX.asStateFlow()
+
+    private val _wsBridgePillNormY = MutableStateFlow(DEFAULT_WS_BRIDGE_PILL_NORM_Y)
+    val wsBridgePillNormY: StateFlow<Float> = _wsBridgePillNormY.asStateFlow()
+
+    private val _preferBuiltInMic = MutableStateFlow(DEFAULT_PREFER_BUILT_IN_MIC)
+    val preferBuiltInMic: StateFlow<Boolean> = _preferBuiltInMic.asStateFlow()
+
+    private val _selectedTtsEngine = MutableStateFlow(DEFAULT_SELECTED_TTS_ENGINE)
+    val selectedTtsEngine: StateFlow<String> = _selectedTtsEngine.asStateFlow()
+
+    private val _selectedTtsVoiceName = MutableStateFlow(DEFAULT_SELECTED_TTS_VOICE_NAME)
+    val selectedTtsVoiceName: StateFlow<String> = _selectedTtsVoiceName.asStateFlow()
+
+    private val _ttsSpeechRate = MutableStateFlow(DEFAULT_TTS_SPEECH_RATE)
+    val ttsSpeechRate: StateFlow<Float> = _ttsSpeechRate.asStateFlow()
+
+    private val _ttsSpeechPitch = MutableStateFlow(DEFAULT_TTS_SPEECH_PITCH)
+    val ttsSpeechPitch: StateFlow<Float> = _ttsSpeechPitch.asStateFlow()
+
+    private val _downloadedTtsVoicePacks = MutableStateFlow<Set<String>>(emptySet())
+    val downloadedTtsVoicePacks: StateFlow<Set<String>> = _downloadedTtsVoicePacks.asStateFlow()
+
+    private val _offlineVoiceSynthesisModeEnabled = MutableStateFlow(DEFAULT_OFFLINE_VOICE_SYNTHESIS_MODE)
+    val offlineVoiceSynthesisModeEnabled: StateFlow<Boolean> = _offlineVoiceSynthesisModeEnabled.asStateFlow()
+
+    private val _wakeWordDetectedHapticEnabled = MutableStateFlow(DEFAULT_WAKE_WORD_DETECTED_HAPTIC_ENABLED)
+    val wakeWordDetectedHapticEnabled: StateFlow<Boolean> = _wakeWordDetectedHapticEnabled.asStateFlow()
+
+    private val _ttsSentimentHapticEnabled = MutableStateFlow(DEFAULT_TTS_SENTIMENT_HAPTIC_ENABLED)
+    val ttsSentimentHapticEnabled: StateFlow<Boolean> = _ttsSentimentHapticEnabled.asStateFlow()
+
+    private val _ttsSentimentHapticScale = MutableStateFlow(DEFAULT_TTS_SENTIMENT_HAPTIC_SCALE)
+    val ttsSentimentHapticScale: StateFlow<Float> = _ttsSentimentHapticScale.asStateFlow()
+
+    private val _ttsEngineSwitchHapticEnabled = MutableStateFlow(DEFAULT_TTS_ENGINE_SWITCH_HAPTIC_ENABLED)
+    val ttsEngineSwitchHapticEnabled: StateFlow<Boolean> = _ttsEngineSwitchHapticEnabled.asStateFlow()
+
+    private val _selectedOrionVoicePersona = MutableStateFlow(DEFAULT_SELECTED_ORION_VOICE_PERSONA)
+    val selectedOrionVoicePersona: StateFlow<String> = _selectedOrionVoicePersona.asStateFlow()
+
+    private val _keywordDictionaryRules = MutableStateFlow<List<com.example.voice.KeywordDictionaryRule>>(emptyList())
+    val keywordDictionaryRules: StateFlow<List<com.example.voice.KeywordDictionaryRule>> = _keywordDictionaryRules.asStateFlow()
 
     private val settingsIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -609,6 +759,38 @@ object AppSettingsManager {
             .distinctUntilChanged()
     }
 
+    fun observeAmbientNoiseFloorOffsetDb(context: Context): Flow<Float> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val raw = preferences[AMBIENT_NOISE_FLOOR_OFFSET_DB_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB) }
+                        ?.getFloat(KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB, DEFAULT_AMBIENT_NOISE_FLOOR_OFFSET_DB)
+                    ?: DEFAULT_AMBIENT_NOISE_FLOOR_OFFSET_DB
+                val clamped = raw.coerceIn(MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB, MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB)
+                _ambientNoiseFloorOffsetDbState.value = clamped
+                clamped
+            }
+            .distinctUntilChanged()
+    }
+
+    fun observeManualVadOffsetEnabled(context: Context): Flow<Boolean> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val sp = prefs(context)
+                val resolved = preferences[MANUAL_VAD_OFFSET_ENABLED_PREF]
+                    ?: sp.takeIf { it.contains(KEY_MANUAL_VAD_OFFSET_ENABLED) }
+                        ?.getBoolean(KEY_MANUAL_VAD_OFFSET_ENABLED, DEFAULT_MANUAL_VAD_OFFSET_ENABLED)
+                    ?: (sp.getFloat(KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB, 0f) > 0f)
+                _manualVadOffsetEnabledState.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
     fun observeCustomWakeAliases(context: Context): Flow<Set<String>> {
         val dataStore = bindStudioDataStore(context)
         return dataStore.data
@@ -772,6 +954,604 @@ object AppSettingsManager {
         return com.example.bridge.ChromeSyncWorker.loadSavedNetworkMode(context).isWifiOnly
     }
 
+    private val STUDIO_APP_COLOR_PALETTE_PREF = stringPreferencesKey(KEY_APP_COLOR_PALETTE)
+    private val STUDIO_APP_THEME_MODE_PREF = stringPreferencesKey(KEY_APP_THEME_MODE)
+
+    private val _appColorPaletteState = MutableStateFlow(com.example.ui.theme.AppColorPalette.HUNTER_GREEN_YELLOW_BLUE)
+    val appColorPalette: StateFlow<com.example.ui.theme.AppColorPalette> = _appColorPaletteState.asStateFlow()
+
+    private val _globalAppThemeState = MutableStateFlow(com.example.ui.theme.AppTheme.SYSTEM)
+    val globalAppTheme: StateFlow<com.example.ui.theme.AppTheme> = _globalAppThemeState.asStateFlow()
+
+    private val _hasRequestedRecordAudioBeforeState = MutableStateFlow(false)
+    val hasRequestedRecordAudioBefore: StateFlow<Boolean> = _hasRequestedRecordAudioBeforeState.asStateFlow()
+
+    fun getAppColorPalette(context: Context): com.example.ui.theme.AppColorPalette {
+        ensureInitialized(context)
+        val raw = prefs(context).getString(
+            KEY_APP_COLOR_PALETTE,
+            com.example.ui.theme.AppColorPalette.HUNTER_GREEN_YELLOW_BLUE.name
+        )
+        val resolved = com.example.ui.theme.AppColorPalette.fromName(raw)
+        _appColorPaletteState.value = resolved
+        return resolved
+    }
+
+    fun setAppColorPalette(context: Context, palette: com.example.ui.theme.AppColorPalette) {
+        ensureInitialized(context)
+        _appColorPaletteState.value = palette
+        prefs(context).edit().putString(KEY_APP_COLOR_PALETTE, palette.name).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[STUDIO_APP_COLOR_PALETTE_PREF] = palette.name
+                }
+            }
+        }
+    }
+
+    fun getGlobalAppTheme(context: Context): com.example.ui.theme.AppTheme {
+        ensureInitialized(context)
+        val raw = prefs(context).getString(KEY_APP_THEME_MODE, null)
+            ?: context.getSharedPreferences("gemini_wake_prefs", Context.MODE_PRIVATE)
+                .getString("app_theme", com.example.ui.theme.AppTheme.SYSTEM.name)
+        val resolved = runCatching {
+            com.example.ui.theme.AppTheme.valueOf(raw ?: com.example.ui.theme.AppTheme.SYSTEM.name)
+        }.getOrDefault(com.example.ui.theme.AppTheme.SYSTEM)
+        _globalAppThemeState.value = resolved
+        return resolved
+    }
+
+    fun setGlobalAppTheme(context: Context, theme: com.example.ui.theme.AppTheme) {
+        ensureInitialized(context)
+        _globalAppThemeState.value = theme
+        prefs(context).edit().putString(KEY_APP_THEME_MODE, theme.name).apply()
+        context.getSharedPreferences("gemini_wake_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("app_theme", theme.name)
+            .apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[STUDIO_APP_THEME_MODE_PREF] = theme.name
+                }
+            }
+        }
+    }
+
+    fun hasRequestedRecordAudioBefore(context: Context): Boolean {
+        ensureInitialized(context)
+        val flag = prefs(context).getBoolean(KEY_HAS_REQUESTED_RECORD_AUDIO_BEFORE, false)
+        _hasRequestedRecordAudioBeforeState.value = flag
+        return flag
+    }
+
+    fun markRecordAudioPermissionRequested(context: Context) {
+        ensureInitialized(context)
+        _hasRequestedRecordAudioBeforeState.value = true
+        prefs(context).edit().putBoolean(KEY_HAS_REQUESTED_RECORD_AUDIO_BEFORE, true).apply()
+    }
+
+    fun resetRecordAudioPermissionRequested(context: Context) {
+        ensureInitialized(context)
+        _hasRequestedRecordAudioBeforeState.value = false
+        prefs(context).edit().putBoolean(KEY_HAS_REQUESTED_RECORD_AUDIO_BEFORE, false).apply()
+    }
+
+    fun getHandsFreePillNormalizedOffset(context: Context): Pair<Float, Float> {
+        ensureInitialized(context)
+        val sp = prefs(context)
+        val x = sp.getFloat(KEY_HANDS_FREE_PILL_NORM_X, DEFAULT_HANDS_FREE_PILL_NORM_X).coerceIn(0f, 1f)
+        val y = sp.getFloat(KEY_HANDS_FREE_PILL_NORM_Y, DEFAULT_HANDS_FREE_PILL_NORM_Y).coerceIn(0f, 1f)
+        _handsFreePillNormX.value = x
+        _handsFreePillNormY.value = y
+        return x to y
+    }
+
+    fun setHandsFreePillNormalizedOffset(context: Context, normX: Float, normY: Float) {
+        ensureInitialized(context)
+        val clampedX = normX.coerceIn(0f, 1f)
+        val clampedY = normY.coerceIn(0f, 1f)
+        _handsFreePillNormX.value = clampedX
+        _handsFreePillNormY.value = clampedY
+        prefs(context).edit()
+            .putFloat(KEY_HANDS_FREE_PILL_NORM_X, clampedX)
+            .putFloat(KEY_HANDS_FREE_PILL_NORM_Y, clampedY)
+            .apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[HANDS_FREE_PILL_NORM_X_PREF] = clampedX
+                    preferences[HANDS_FREE_PILL_NORM_Y_PREF] = clampedY
+                }
+            }
+        }
+    }
+
+    fun resetHandsFreePillNormalizedOffset(context: Context) {
+        setHandsFreePillNormalizedOffset(
+            context = context,
+            normX = DEFAULT_HANDS_FREE_PILL_NORM_X,
+            normY = DEFAULT_HANDS_FREE_PILL_NORM_Y
+        )
+    }
+
+    fun getSyncStatusPillNormalizedOffset(context: Context): Pair<Float, Float> {
+        ensureInitialized(context)
+        val sp = prefs(context)
+        val x = sp.getFloat(KEY_SYNC_STATUS_PILL_NORM_X, DEFAULT_SYNC_STATUS_PILL_NORM_X).coerceIn(0f, 1f)
+        val y = sp.getFloat(KEY_SYNC_STATUS_PILL_NORM_Y, DEFAULT_SYNC_STATUS_PILL_NORM_Y).coerceIn(0f, 1f)
+        _syncStatusPillNormX.value = x
+        _syncStatusPillNormY.value = y
+        return x to y
+    }
+
+    fun setSyncStatusPillNormalizedOffset(context: Context, normX: Float, normY: Float) {
+        ensureInitialized(context)
+        val clampedX = if (normX.isNaN()) DEFAULT_SYNC_STATUS_PILL_NORM_X else normX.coerceIn(0f, 1f)
+        val clampedY = if (normY.isNaN()) DEFAULT_SYNC_STATUS_PILL_NORM_Y else normY.coerceIn(0f, 1f)
+        _syncStatusPillNormX.value = clampedX
+        _syncStatusPillNormY.value = clampedY
+        prefs(context).edit()
+            .putFloat(KEY_SYNC_STATUS_PILL_NORM_X, clampedX)
+            .putFloat(KEY_SYNC_STATUS_PILL_NORM_Y, clampedY)
+            .apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[SYNC_STATUS_PILL_NORM_X_PREF] = clampedX
+                    preferences[SYNC_STATUS_PILL_NORM_Y_PREF] = clampedY
+                }
+            }
+        }
+    }
+
+    fun resetSyncStatusPillNormalizedOffset(context: Context) {
+        setSyncStatusPillNormalizedOffset(
+            context = context,
+            normX = DEFAULT_SYNC_STATUS_PILL_NORM_X,
+            normY = DEFAULT_SYNC_STATUS_PILL_NORM_Y
+        )
+    }
+
+    fun getWsBridgePillNormalizedOffset(context: Context): Pair<Float, Float> {
+        ensureInitialized(context)
+        val sp = prefs(context)
+        val x = sp.getFloat(KEY_WS_BRIDGE_PILL_NORM_X, DEFAULT_WS_BRIDGE_PILL_NORM_X).coerceIn(0f, 1f)
+        val y = sp.getFloat(KEY_WS_BRIDGE_PILL_NORM_Y, DEFAULT_WS_BRIDGE_PILL_NORM_Y).coerceIn(0f, 1f)
+        _wsBridgePillNormX.value = x
+        _wsBridgePillNormY.value = y
+        return x to y
+    }
+
+    fun setWsBridgePillNormalizedOffset(context: Context, normX: Float, normY: Float) {
+        ensureInitialized(context)
+        val clampedX = if (normX.isNaN()) DEFAULT_WS_BRIDGE_PILL_NORM_X else normX.coerceIn(0f, 1f)
+        val clampedY = if (normY.isNaN()) DEFAULT_WS_BRIDGE_PILL_NORM_Y else normY.coerceIn(0f, 1f)
+        _wsBridgePillNormX.value = clampedX
+        _wsBridgePillNormY.value = clampedY
+        prefs(context).edit()
+            .putFloat(KEY_WS_BRIDGE_PILL_NORM_X, clampedX)
+            .putFloat(KEY_WS_BRIDGE_PILL_NORM_Y, clampedY)
+            .apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[WS_BRIDGE_PILL_NORM_X_PREF] = clampedX
+                    preferences[WS_BRIDGE_PILL_NORM_Y_PREF] = clampedY
+                }
+            }
+        }
+    }
+
+    fun resetWsBridgePillNormalizedOffset(context: Context) {
+        setWsBridgePillNormalizedOffset(
+            context = context,
+            normX = DEFAULT_WS_BRIDGE_PILL_NORM_X,
+            normY = DEFAULT_WS_BRIDGE_PILL_NORM_Y
+        )
+    }
+
+    fun isPreferBuiltInMicEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        val enabled = prefs(context).getBoolean(KEY_PREFER_BUILT_IN_MIC, DEFAULT_PREFER_BUILT_IN_MIC)
+        _preferBuiltInMic.value = enabled
+        return enabled
+    }
+
+    fun setPreferBuiltInMicEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _preferBuiltInMic.value = enabled
+        prefs(context).edit().putBoolean(KEY_PREFER_BUILT_IN_MIC, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[PREFER_BUILT_IN_MIC_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun getSelectedTtsEngine(context: Context): String {
+        ensureInitialized(context)
+        val engine = prefs(context).getString(KEY_SELECTED_TTS_ENGINE, DEFAULT_SELECTED_TTS_ENGINE)
+            ?.trim()
+            .orEmpty()
+            .ifBlank { DEFAULT_SELECTED_TTS_ENGINE }
+        _selectedTtsEngine.value = engine
+        return engine
+    }
+
+    fun setSelectedTtsEngine(context: Context, enginePackage: String) {
+        ensureInitialized(context)
+        val sanitized = enginePackage.trim()
+        _selectedTtsEngine.value = sanitized
+        prefs(context).edit().putString(KEY_SELECTED_TTS_ENGINE, sanitized).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[SELECTED_TTS_ENGINE_PREF] = sanitized
+                }
+            }
+        }
+    }
+
+    fun getSelectedTtsVoiceName(context: Context): String {
+        ensureInitialized(context)
+        val voiceName = prefs(context).getString(KEY_SELECTED_TTS_VOICE_NAME, DEFAULT_SELECTED_TTS_VOICE_NAME)
+            ?.trim()
+            .orEmpty()
+        _selectedTtsVoiceName.value = voiceName
+        return voiceName
+    }
+
+    fun observeHandsFreePillNormalizedOffset(context: Context): Flow<Pair<Float, Float>> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val sp = prefs(context)
+                val rawX = preferences[HANDS_FREE_PILL_NORM_X_PREF]
+                    ?: sp.takeIf { it.contains(KEY_HANDS_FREE_PILL_NORM_X) }
+                        ?.getFloat(KEY_HANDS_FREE_PILL_NORM_X, DEFAULT_HANDS_FREE_PILL_NORM_X)
+                    ?: DEFAULT_HANDS_FREE_PILL_NORM_X
+                val rawY = preferences[HANDS_FREE_PILL_NORM_Y_PREF]
+                    ?: sp.takeIf { it.contains(KEY_HANDS_FREE_PILL_NORM_Y) }
+                        ?.getFloat(KEY_HANDS_FREE_PILL_NORM_Y, DEFAULT_HANDS_FREE_PILL_NORM_Y)
+                    ?: DEFAULT_HANDS_FREE_PILL_NORM_Y
+                val clampedX = if (rawX.isNaN()) DEFAULT_HANDS_FREE_PILL_NORM_X else rawX.coerceIn(0f, 1f)
+                val clampedY = if (rawY.isNaN()) DEFAULT_HANDS_FREE_PILL_NORM_Y else rawY.coerceIn(0f, 1f)
+                _handsFreePillNormX.value = clampedX
+                _handsFreePillNormY.value = clampedY
+                clampedX to clampedY
+            }
+            .distinctUntilChanged()
+    }
+
+    suspend fun saveHandsFreePillNormalizedOffsetToDataStore(
+        context: Context,
+        normX: Float,
+        normY: Float
+    ): Pair<Float, Float> {
+        ensureInitialized(context)
+        val clampedX = if (normX.isNaN()) DEFAULT_HANDS_FREE_PILL_NORM_X else normX.coerceIn(0f, 1f)
+        val clampedY = if (normY.isNaN()) DEFAULT_HANDS_FREE_PILL_NORM_Y else normY.coerceIn(0f, 1f)
+        _handsFreePillNormX.value = clampedX
+        _handsFreePillNormY.value = clampedY
+        prefs(context).edit()
+            .putFloat(KEY_HANDS_FREE_PILL_NORM_X, clampedX)
+            .putFloat(KEY_HANDS_FREE_PILL_NORM_Y, clampedY)
+            .apply()
+        val ds = bindStudioDataStore(context)
+        runCatching {
+            ds.edit { preferences ->
+                preferences[HANDS_FREE_PILL_NORM_X_PREF] = clampedX
+                preferences[HANDS_FREE_PILL_NORM_Y_PREF] = clampedY
+            }
+        }
+        return clampedX to clampedY
+    }
+
+    fun setSelectedTtsVoiceName(context: Context, voiceName: String) {
+        ensureInitialized(context)
+        val sanitized = voiceName.trim()
+        _selectedTtsVoiceName.value = sanitized
+        prefs(context).edit().putString(KEY_SELECTED_TTS_VOICE_NAME, sanitized).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[SELECTED_TTS_VOICE_NAME_PREF] = sanitized
+                }
+            }
+        }
+    }
+
+    fun getTtsSpeechRate(context: Context): Float {
+        ensureInitialized(context)
+        val raw = prefs(context).getFloat(KEY_TTS_SPEECH_RATE, DEFAULT_TTS_SPEECH_RATE)
+        val clamped = if (raw.isNaN()) DEFAULT_TTS_SPEECH_RATE else raw.coerceIn(MIN_TTS_SPEECH_RATE, MAX_TTS_SPEECH_RATE)
+        _ttsSpeechRate.value = clamped
+        return clamped
+    }
+
+    fun setTtsSpeechRate(context: Context, rate: Float) {
+        ensureInitialized(context)
+        val clamped = if (rate.isNaN()) DEFAULT_TTS_SPEECH_RATE else rate.coerceIn(MIN_TTS_SPEECH_RATE, MAX_TTS_SPEECH_RATE)
+        _ttsSpeechRate.value = clamped
+        prefs(context).edit().putFloat(KEY_TTS_SPEECH_RATE, clamped).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[TTS_SPEECH_RATE_PREF] = clamped
+                }
+            }
+        }
+    }
+
+    fun getTtsSpeechPitch(context: Context): Float {
+        ensureInitialized(context)
+        val raw = prefs(context).getFloat(KEY_TTS_SPEECH_PITCH, DEFAULT_TTS_SPEECH_PITCH)
+        val clamped = if (raw.isNaN()) DEFAULT_TTS_SPEECH_PITCH else raw.coerceIn(MIN_TTS_SPEECH_PITCH, MAX_TTS_SPEECH_PITCH)
+        _ttsSpeechPitch.value = clamped
+        return clamped
+    }
+
+    fun setTtsSpeechPitch(context: Context, pitch: Float) {
+        ensureInitialized(context)
+        val clamped = if (pitch.isNaN()) DEFAULT_TTS_SPEECH_PITCH else pitch.coerceIn(MIN_TTS_SPEECH_PITCH, MAX_TTS_SPEECH_PITCH)
+        _ttsSpeechPitch.value = clamped
+        prefs(context).edit().putFloat(KEY_TTS_SPEECH_PITCH, clamped).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[TTS_SPEECH_PITCH_PREF] = clamped
+                }
+            }
+        }
+    }
+
+    fun getDownloadedTtsVoicePacks(context: Context): Set<String> {
+        ensureInitialized(context)
+        val raw = prefs(context).getString(KEY_DOWNLOADED_TTS_VOICE_PACKS, "").orEmpty()
+        val parsed = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        _downloadedTtsVoicePacks.value = parsed
+        return parsed
+    }
+
+    fun setDownloadedTtsVoicePacks(context: Context, packIds: Set<String>) {
+        ensureInitialized(context)
+        val sanitized = packIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val serialized = sanitized.sorted().joinToString(",")
+        _downloadedTtsVoicePacks.value = sanitized
+        prefs(context).edit().putString(KEY_DOWNLOADED_TTS_VOICE_PACKS, serialized).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[DOWNLOADED_TTS_VOICE_PACKS_PREF] = serialized
+                }
+            }
+        }
+    }
+
+    fun isWakeWordDetectedHapticEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        val enabled = prefs(context).getBoolean(
+            KEY_WAKE_WORD_DETECTED_HAPTIC_ENABLED,
+            DEFAULT_WAKE_WORD_DETECTED_HAPTIC_ENABLED
+        )
+        _wakeWordDetectedHapticEnabled.value = enabled
+        return enabled
+    }
+
+    fun setWakeWordDetectedHapticEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _wakeWordDetectedHapticEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_WAKE_WORD_DETECTED_HAPTIC_ENABLED, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[WAKE_WORD_DETECTED_HAPTIC_ENABLED_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun isTtsEngineSwitchHapticEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        val enabled = prefs(context).getBoolean(
+            KEY_TTS_ENGINE_SWITCH_HAPTIC_ENABLED,
+            DEFAULT_TTS_ENGINE_SWITCH_HAPTIC_ENABLED
+        )
+        _ttsEngineSwitchHapticEnabled.value = enabled
+        return enabled
+    }
+
+    fun setTtsEngineSwitchHapticEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _ttsEngineSwitchHapticEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_TTS_ENGINE_SWITCH_HAPTIC_ENABLED, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[TTS_ENGINE_SWITCH_HAPTIC_ENABLED_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun getSelectedOrionVoicePersona(context: Context): String {
+        ensureInitialized(context)
+        val persona = prefs(context).getString(
+            KEY_SELECTED_ORION_VOICE_PERSONA,
+            DEFAULT_SELECTED_ORION_VOICE_PERSONA
+        )?.trim().orEmpty().ifBlank { DEFAULT_SELECTED_ORION_VOICE_PERSONA }
+        _selectedOrionVoicePersona.value = persona
+        return persona
+    }
+
+    fun setSelectedOrionVoicePersona(context: Context, persona: String) {
+        ensureInitialized(context)
+        val sanitized = persona.trim().ifBlank { DEFAULT_SELECTED_ORION_VOICE_PERSONA }
+        _selectedOrionVoicePersona.value = sanitized
+        prefs(context).edit().putString(KEY_SELECTED_ORION_VOICE_PERSONA, sanitized).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[SELECTED_ORION_VOICE_PERSONA_PREF] = sanitized
+                }
+            }
+        }
+    }
+
+    fun isTtsSentimentHapticEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        val enabled = prefs(context).getBoolean(
+            KEY_TTS_SENTIMENT_HAPTIC_ENABLED,
+            DEFAULT_TTS_SENTIMENT_HAPTIC_ENABLED
+        )
+        _ttsSentimentHapticEnabled.value = enabled
+        return enabled
+    }
+
+    fun setTtsSentimentHapticEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _ttsSentimentHapticEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_TTS_SENTIMENT_HAPTIC_ENABLED, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[TTS_SENTIMENT_HAPTIC_ENABLED_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun getTtsSentimentHapticScale(context: Context): Float {
+        ensureInitialized(context)
+        val scale = prefs(context).getFloat(
+            KEY_TTS_SENTIMENT_HAPTIC_SCALE,
+            DEFAULT_TTS_SENTIMENT_HAPTIC_SCALE
+        ).coerceIn(0.25f, 1.50f)
+        _ttsSentimentHapticScale.value = scale
+        return scale
+    }
+
+    fun setTtsSentimentHapticScale(context: Context, scale: Float) {
+        ensureInitialized(context)
+        val clamped = scale.coerceIn(0.25f, 1.50f)
+        _ttsSentimentHapticScale.value = clamped
+        prefs(context).edit().putFloat(KEY_TTS_SENTIMENT_HAPTIC_SCALE, clamped).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[TTS_SENTIMENT_HAPTIC_SCALE_PREF] = clamped
+                }
+            }
+        }
+    }
+
+    fun getKeywordDictionaryRules(context: Context): List<com.example.voice.KeywordDictionaryRule> {
+        ensureInitialized(context)
+        return _keywordDictionaryRules.value
+    }
+
+    fun saveKeywordDictionaryRules(
+        context: Context,
+        rules: List<com.example.voice.KeywordDictionaryRule>
+    ) {
+        ensureInitialized(context)
+        val json = com.example.voice.KeywordDictionaryEngine.rulesToJson(rules)
+        _keywordDictionaryRules.value = rules
+        prefs(context).edit().putString(KEY_KEYWORD_DICTIONARY_RULES, json).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[KEYWORD_DICTIONARY_RULES_PREF] = json
+                }
+            }
+        }
+    }
+
+    fun upsertKeywordDictionaryRule(
+        context: Context,
+        rule: com.example.voice.KeywordDictionaryRule
+    ): List<com.example.voice.KeywordDictionaryRule> {
+        val current = getKeywordDictionaryRules(context).toMutableList()
+        val idx = current.indexOfFirst { it.id == rule.id }
+        if (idx >= 0) {
+            current[idx] = rule
+        } else {
+            current.add(0, rule)
+        }
+        saveKeywordDictionaryRules(context, current)
+        return current
+    }
+
+    fun deleteKeywordDictionaryRule(
+        context: Context,
+        ruleId: String
+    ): List<com.example.voice.KeywordDictionaryRule> {
+        val updated = getKeywordDictionaryRules(context).filterNot { it.id == ruleId }
+        saveKeywordDictionaryRules(context, updated)
+        return updated
+    }
+
+    fun toggleKeywordDictionaryRuleEnabled(
+        context: Context,
+        ruleId: String,
+        enabled: Boolean
+    ): List<com.example.voice.KeywordDictionaryRule> {
+        val updated = getKeywordDictionaryRules(context).map { rule ->
+            if (rule.id == ruleId) rule.copy(isEnabled = enabled) else rule
+        }
+        saveKeywordDictionaryRules(context, updated)
+        return updated
+    }
+
+    fun recordKeywordDictionaryRuleHit(
+        context: Context,
+        ruleId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val updated = getKeywordDictionaryRules(context).map { rule ->
+            if (rule.id == ruleId) {
+                rule.copy(hitCount = rule.hitCount + 1, lastTriggeredAtMs = nowMs)
+            } else {
+                rule
+            }
+        }
+        saveKeywordDictionaryRules(context, updated)
+    }
+
+    fun installDefaultKeywordDictionaryPresets(context: Context): List<com.example.voice.KeywordDictionaryRule> {
+        val current = getKeywordDictionaryRules(context)
+        val existingIds = current.map { it.id }.toSet()
+        val existingTerms = current.map { it.keyword.trim().lowercase(java.util.Locale.US) }.toSet()
+        val additions = com.example.voice.KeywordDictionaryEngine.buildDefaultPresetRules().filter { preset ->
+            preset.id !in existingIds && preset.keyword.trim().lowercase(java.util.Locale.US) !in existingTerms
+        }
+        val merged = current + additions
+        saveKeywordDictionaryRules(context, merged)
+        return merged
+    }
+
     @Volatile
     private var isInitialized = false
 
@@ -845,6 +1625,11 @@ object AppSettingsManager {
                 GeminiModelTier.fromNameOrLabel(rawStoredTier ?: GeminiModelTier.STANDARD.name)
             }
             _geminiModelTier.value = savedModelTier
+            val savedProcessingMode = GeminiProcessingMode.fromName(
+                sp.getString(KEY_GEMINI_PROCESSING_MODE, GeminiProcessingMode.ONLINE.name)
+            )
+            _geminiProcessingMode.value = savedProcessingMode
+            com.example.ai.GeminiRepository.onProcessingModeUpdated(savedProcessingMode)
             _useGoogleSearch.value = sp.getBoolean(KEY_USE_GOOGLE_SEARCH, false)
             _useGoogleMaps.value = sp.getBoolean(KEY_USE_GOOGLE_MAPS, false)
             _assistantVoiceEnabled.value = sp.getBoolean(KEY_ASSISTANT_VOICE_ENABLED, true)
@@ -861,6 +1646,25 @@ object AppSettingsManager {
             _wakeWordEnvironmentPresetState.value = WakeWordEnvironmentPreset.fromName(
                 sp.getString(KEY_WAKE_WORD_ENVIRONMENT_PRESET, WakeWordEnvironmentPreset.RELAXED_FAR_FIELD.name)
             )
+            val storedAmbientOffset = sp.getFloat(
+                KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB,
+                DEFAULT_AMBIENT_NOISE_FLOOR_OFFSET_DB
+            ).coerceIn(MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB, MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB)
+            val manualVadEnabled = if (sp.contains(KEY_MANUAL_VAD_OFFSET_ENABLED)) {
+                sp.getBoolean(KEY_MANUAL_VAD_OFFSET_ENABLED, DEFAULT_MANUAL_VAD_OFFSET_ENABLED)
+            } else {
+                storedAmbientOffset > 0f
+            }
+            val manualVadTargetDb = if (sp.contains(KEY_MANUAL_VAD_OFFSET_TARGET_DB)) {
+                sp.getFloat(KEY_MANUAL_VAD_OFFSET_TARGET_DB, DEFAULT_MANUAL_VAD_OFFSET_TARGET_DB)
+            } else if (storedAmbientOffset > 0f) {
+                storedAmbientOffset
+            } else {
+                DEFAULT_MANUAL_VAD_OFFSET_TARGET_DB
+            }.coerceIn(MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB, MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB)
+            _manualVadOffsetEnabledState.value = manualVadEnabled
+            _manualVadOffsetTargetDbState.value = manualVadTargetDb
+            _ambientNoiseFloorOffsetDbState.value = if (manualVadEnabled) storedAmbientOffset else 0f
             _customWakeAliasesState.value = parseCustomWakeAliases(sp.getString(KEY_CUSTOM_WAKE_ALIASES, ""))
             _dictationSilenceThresholdSecState.value = sp.getInt(
                 KEY_DICTATION_SILENCE_THRESHOLD_SEC,
@@ -870,9 +1674,30 @@ object AppSettingsManager {
                 KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION,
                 DEFAULT_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION
             )
+            _customDictationPatternAdaptationState.value = sp.getBoolean(
+                KEY_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED,
+                DEFAULT_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED
+            )
             _chatResponseDazzlerEnabled.value = sp.getBoolean(
                 KEY_CHAT_RESPONSE_DAZZLER_ENABLED,
                 DEFAULT_CHAT_RESPONSE_DAZZLER_ENABLED
+            )
+            _appColorPaletteState.value = com.example.ui.theme.AppColorPalette.fromName(
+                sp.getString(
+                    KEY_APP_COLOR_PALETTE,
+                    com.example.ui.theme.AppColorPalette.HUNTER_GREEN_YELLOW_BLUE.name
+                )
+            )
+            val savedThemeName = sp.getString(KEY_APP_THEME_MODE, null)
+                ?: (context.applicationContext ?: context)
+                    .getSharedPreferences("gemini_wake_prefs", Context.MODE_PRIVATE)
+                    .getString("app_theme", com.example.ui.theme.AppTheme.SYSTEM.name)
+            _globalAppThemeState.value = runCatching {
+                com.example.ui.theme.AppTheme.valueOf(savedThemeName ?: com.example.ui.theme.AppTheme.SYSTEM.name)
+            }.getOrDefault(com.example.ui.theme.AppTheme.SYSTEM)
+            _hasRequestedRecordAudioBeforeState.value = sp.getBoolean(
+                KEY_HAS_REQUESTED_RECORD_AUDIO_BEFORE,
+                false
             )
             _chatResponseDazzlerIntensity.value = DazzlerWaveIntensity.fromName(
                 sp.getString(KEY_CHAT_RESPONSE_DAZZLER_INTENSITY, DazzlerWaveIntensity.SUBTLE.name)
@@ -897,11 +1722,86 @@ object AppSettingsManager {
                 KEY_SILENT_DEBUG_HUD_NORM_Y,
                 DEFAULT_SILENT_DEBUG_HUD_NORM_Y
             ).coerceIn(0f, 1f)
+            _handsFreePillNormX.value = sp.getFloat(
+                KEY_HANDS_FREE_PILL_NORM_X,
+                DEFAULT_HANDS_FREE_PILL_NORM_X
+            ).coerceIn(0f, 1f)
+            _handsFreePillNormY.value = sp.getFloat(
+                KEY_HANDS_FREE_PILL_NORM_Y,
+                DEFAULT_HANDS_FREE_PILL_NORM_Y
+            ).coerceIn(0f, 1f)
+            _syncStatusPillNormX.value = sp.getFloat(
+                KEY_SYNC_STATUS_PILL_NORM_X,
+                DEFAULT_SYNC_STATUS_PILL_NORM_X
+            ).coerceIn(0f, 1f)
+            _syncStatusPillNormY.value = sp.getFloat(
+                KEY_SYNC_STATUS_PILL_NORM_Y,
+                DEFAULT_SYNC_STATUS_PILL_NORM_Y
+            ).coerceIn(0f, 1f)
+            _wsBridgePillNormX.value = sp.getFloat(
+                KEY_WS_BRIDGE_PILL_NORM_X,
+                DEFAULT_WS_BRIDGE_PILL_NORM_X
+            ).coerceIn(0f, 1f)
+            _wsBridgePillNormY.value = sp.getFloat(
+                KEY_WS_BRIDGE_PILL_NORM_Y,
+                DEFAULT_WS_BRIDGE_PILL_NORM_Y
+            ).coerceIn(0f, 1f)
+            _preferBuiltInMic.value = sp.getBoolean(
+                KEY_PREFER_BUILT_IN_MIC,
+                DEFAULT_PREFER_BUILT_IN_MIC
+            )
+            _selectedTtsEngine.value = sp.getString(
+                KEY_SELECTED_TTS_ENGINE,
+                DEFAULT_SELECTED_TTS_ENGINE
+            )?.trim().orEmpty().ifBlank { DEFAULT_SELECTED_TTS_ENGINE }
+            _selectedTtsVoiceName.value = sp.getString(
+                KEY_SELECTED_TTS_VOICE_NAME,
+                DEFAULT_SELECTED_TTS_VOICE_NAME
+            )?.trim().orEmpty()
+            _wakeWordDetectedHapticEnabled.value = sp.getBoolean(
+                KEY_WAKE_WORD_DETECTED_HAPTIC_ENABLED,
+                DEFAULT_WAKE_WORD_DETECTED_HAPTIC_ENABLED
+            )
+            _ttsEngineSwitchHapticEnabled.value = sp.getBoolean(
+                KEY_TTS_ENGINE_SWITCH_HAPTIC_ENABLED,
+                DEFAULT_TTS_ENGINE_SWITCH_HAPTIC_ENABLED
+            )
+            _selectedOrionVoicePersona.value = sp.getString(
+                KEY_SELECTED_ORION_VOICE_PERSONA,
+                DEFAULT_SELECTED_ORION_VOICE_PERSONA
+            )?.trim().orEmpty().ifBlank { DEFAULT_SELECTED_ORION_VOICE_PERSONA }
+            _ttsSentimentHapticEnabled.value = sp.getBoolean(
+                KEY_TTS_SENTIMENT_HAPTIC_ENABLED,
+                DEFAULT_TTS_SENTIMENT_HAPTIC_ENABLED
+            )
+            _ttsSentimentHapticScale.value = sp.getFloat(
+                KEY_TTS_SENTIMENT_HAPTIC_SCALE,
+                DEFAULT_TTS_SENTIMENT_HAPTIC_SCALE
+            ).coerceIn(0.25f, 1.50f)
+            _ttsSpeechRate.value = sp.getFloat(
+                KEY_TTS_SPEECH_RATE,
+                DEFAULT_TTS_SPEECH_RATE
+            ).let { if (it.isNaN()) DEFAULT_TTS_SPEECH_RATE else it.coerceIn(MIN_TTS_SPEECH_RATE, MAX_TTS_SPEECH_RATE) }
+            _ttsSpeechPitch.value = sp.getFloat(
+                KEY_TTS_SPEECH_PITCH,
+                DEFAULT_TTS_SPEECH_PITCH
+            ).let { if (it.isNaN()) DEFAULT_TTS_SPEECH_PITCH else it.coerceIn(MIN_TTS_SPEECH_PITCH, MAX_TTS_SPEECH_PITCH) }
+            _downloadedTtsVoicePacks.value = sp.getString(
+                KEY_DOWNLOADED_TTS_VOICE_PACKS,
+                ""
+            ).orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            _offlineVoiceSynthesisModeEnabled.value = sp.getBoolean(
+                KEY_OFFLINE_VOICE_SYNTHESIS_MODE,
+                DEFAULT_OFFLINE_VOICE_SYNTHESIS_MODE
+            )
             _wakeWordStarterPromptMap.value = parseStringKeyValueMap(
                 sp.getString(KEY_WAKE_WORD_STARTER_PROMPT_MAP, "")
             )
             _wakeWordNewChatTitleMap.value = parseStringKeyValueMap(
                 sp.getString(KEY_WAKE_WORD_NEW_CHAT_TITLE_MAP, "")
+            )
+            _keywordDictionaryRules.value = com.example.voice.KeywordDictionaryEngine.rulesFromJson(
+                sp.getString(KEY_KEYWORD_DICTIONARY_RULES, null)
             )
             val savedStartupLock = sp.getBoolean(KEY_REQUIRE_STARTUP_LOCK, false)
             val savedVaultLock = sp.getBoolean(KEY_REQUIRE_VAULT_LOCK, false)
@@ -2894,6 +3794,51 @@ object AppSettingsManager {
         return setGeminiModelTier(context = null, tier = tier)
     }
 
+    fun getGeminiProcessingMode(context: Context? = null): GeminiProcessingMode {
+        if (context != null) {
+            ensureInitialized(context)
+            val raw = prefs(context).getString(KEY_GEMINI_PROCESSING_MODE, null)
+            if (!raw.isNullOrBlank()) {
+                val parsed = GeminiProcessingMode.fromName(raw)
+                if (parsed != _geminiProcessingMode.value) {
+                    _geminiProcessingMode.value = parsed
+                    com.example.ai.GeminiRepository.onProcessingModeUpdated(parsed)
+                }
+            }
+        }
+        return _geminiProcessingMode.value
+    }
+
+    fun setGeminiProcessingMode(
+        context: Context?,
+        mode: GeminiProcessingMode
+    ): GeminiProcessingMode {
+        if (context != null) {
+            ensureInitialized(context)
+            prefs(context).edit().putString(KEY_GEMINI_PROCESSING_MODE, mode.name).apply()
+        }
+        _geminiProcessingMode.value = mode
+        com.example.ai.GeminiRepository.onProcessingModeUpdated(mode)
+        return mode
+    }
+
+    fun setGeminiProcessingMode(mode: GeminiProcessingMode): GeminiProcessingMode {
+        return setGeminiProcessingMode(context = null, mode = mode)
+    }
+
+    fun toggleGeminiProcessingMode(context: Context? = null): GeminiProcessingMode {
+        val next = if (getGeminiProcessingMode(context) == GeminiProcessingMode.ONLINE) {
+            GeminiProcessingMode.OFFLINE
+        } else {
+            GeminiProcessingMode.ONLINE
+        }
+        return setGeminiProcessingMode(context, next)
+    }
+
+    fun isOfflineProcessingMode(context: Context? = null): Boolean {
+        return getGeminiProcessingMode(context) == GeminiProcessingMode.OFFLINE
+    }
+
     /**
      * Resolves the target chat ID according to the user's configured [DefaultWakeChatRoutingMode].
      * Returns `-1L` when [DefaultWakeChatRoutingMode.CREATE_NEW_CHAT] is active so the caller creates
@@ -3116,22 +4061,33 @@ object AppSettingsManager {
         return setCustomWakeAliases(context, updated)
     }
 
+    const val MIN_DICTATION_SILENCE_FLOOR_MS = 1_500L
+    const val MAX_DICTATION_SILENCE_CEIL_MS = 15_000L
+
+    fun clampDictationSilenceThresholdMs(ms: Long): Long {
+        if (ms <= 0L) return 0L
+        return ms.coerceIn(MIN_DICTATION_SILENCE_FLOOR_MS, MAX_DICTATION_SILENCE_CEIL_MS)
+    }
+
     fun getDictationSilenceThresholdSec(context: Context? = null): Int {
         if (context != null) {
             ensureInitialized(context)
             val sp = prefs(context)
             if (sp.contains(KEY_DICTATION_SILENCE_THRESHOLD_SEC)) {
-                _dictationSilenceThresholdSecState.value = sp.getInt(
+                val raw = sp.getInt(
                     KEY_DICTATION_SILENCE_THRESHOLD_SEC,
                     DEFAULT_DICTATION_SILENCE_THRESHOLD_SEC
                 ).coerceIn(MIN_DICTATION_SILENCE_THRESHOLD_SEC, MAX_DICTATION_SILENCE_THRESHOLD_SEC)
+                _dictationSilenceThresholdSecState.value = if (raw == 1) 2 else raw
             }
         }
-        return _dictationSilenceThresholdSecState.value
+        val current = _dictationSilenceThresholdSecState.value
+        return if (current == 1) 2 else current
     }
 
     fun setDictationSilenceThresholdSec(context: Context?, seconds: Int): Int {
-        val clamped = seconds.coerceIn(MIN_DICTATION_SILENCE_THRESHOLD_SEC, MAX_DICTATION_SILENCE_THRESHOLD_SEC)
+        val rawClamped = seconds.coerceIn(MIN_DICTATION_SILENCE_THRESHOLD_SEC, MAX_DICTATION_SILENCE_THRESHOLD_SEC)
+        val clamped = if (rawClamped == 1) 2 else rawClamped
         _dictationSilenceThresholdSecState.value = clamped
         val targetCtx = context?.applicationContext ?: context ?: appContextRef
         if (targetCtx != null) {
@@ -3144,6 +4100,122 @@ object AppSettingsManager {
                 runCatching {
                     ds.edit { preferences ->
                         preferences[DICTATION_SILENCE_THRESHOLD_SEC_PREF] = clamped
+                    }
+                }
+            }
+        }
+        return clamped
+    }
+
+    fun isManualVadOffsetEnabled(context: Context? = null): Boolean {
+        if (context != null) {
+            ensureInitialized(context)
+        }
+        return _manualVadOffsetEnabledState.value
+    }
+
+    fun getManualVadOffsetTargetDb(context: Context? = null): Float {
+        if (context != null) {
+            ensureInitialized(context)
+        }
+        return _manualVadOffsetTargetDbState.value
+    }
+
+    fun setManualVadOffsetEnabled(context: Context?, enabled: Boolean): Boolean {
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+        }
+        val effectiveOffset = if (enabled) {
+            val remembered = _manualVadOffsetTargetDbState.value.coerceIn(
+                MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB,
+                MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB
+            )
+            if (remembered > 0f) remembered else DEFAULT_MANUAL_VAD_OFFSET_TARGET_DB
+        } else {
+            0f
+        }
+        _manualVadOffsetEnabledState.value = enabled
+        _ambientNoiseFloorOffsetDbState.value = effectiveOffset
+        if (enabled && _manualVadOffsetTargetDbState.value <= 0f) {
+            _manualVadOffsetTargetDbState.value = effectiveOffset
+        }
+        if (targetCtx != null) {
+            prefs(targetCtx).edit()
+                .putBoolean(KEY_MANUAL_VAD_OFFSET_ENABLED, enabled)
+                .putFloat(KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB, effectiveOffset)
+                .apply {
+                    if (enabled) {
+                        putFloat(KEY_MANUAL_VAD_OFFSET_TARGET_DB, _manualVadOffsetTargetDbState.value)
+                    }
+                }
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            val savedTargetDb = _manualVadOffsetTargetDbState.value
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[MANUAL_VAD_OFFSET_ENABLED_PREF] = enabled
+                        preferences[AMBIENT_NOISE_FLOOR_OFFSET_DB_PREF] = effectiveOffset
+                        if (enabled) {
+                            preferences[MANUAL_VAD_OFFSET_TARGET_DB_PREF] = savedTargetDb
+                        }
+                    }
+                }
+            }
+        }
+        return enabled
+    }
+
+    fun getAmbientNoiseFloorOffsetDb(context: Context? = null): Float {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB)) {
+                val stored = sp.getFloat(
+                    KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB,
+                    DEFAULT_AMBIENT_NOISE_FLOOR_OFFSET_DB
+                ).coerceIn(MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB, MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB)
+                _ambientNoiseFloorOffsetDbState.value = if (_manualVadOffsetEnabledState.value) stored else 0f
+            }
+        }
+        return _ambientNoiseFloorOffsetDbState.value
+    }
+
+    fun setAmbientNoiseFloorOffsetDb(context: Context?, offsetDb: Float): Float {
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+        }
+        val clamped = ((offsetDb * 2f).toInt() / 2f).coerceIn(
+            MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB,
+            MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB
+        )
+        _ambientNoiseFloorOffsetDbState.value = clamped
+        if (clamped > 0f) {
+            _manualVadOffsetTargetDbState.value = clamped
+        }
+        val shouldEnableManual = if (clamped > 0f) true else _manualVadOffsetEnabledState.value
+        _manualVadOffsetEnabledState.value = shouldEnableManual
+        if (targetCtx != null) {
+            prefs(targetCtx).edit()
+                .putFloat(KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB, clamped)
+                .apply {
+                    if (clamped > 0f) {
+                        putFloat(KEY_MANUAL_VAD_OFFSET_TARGET_DB, clamped)
+                    }
+                }
+                .putBoolean(KEY_MANUAL_VAD_OFFSET_ENABLED, shouldEnableManual)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[AMBIENT_NOISE_FLOOR_OFFSET_DB_PREF] = clamped
+                        if (clamped > 0f) {
+                            preferences[MANUAL_VAD_OFFSET_TARGET_DB_PREF] = clamped
+                        }
+                        preferences[MANUAL_VAD_OFFSET_ENABLED_PREF] = shouldEnableManual
                     }
                 }
             }
@@ -3178,6 +4250,40 @@ object AppSettingsManager {
                 runCatching {
                     ds.edit { preferences ->
                         preferences[AUTO_SEND_AFTER_MANUAL_MIC_DICTATION_PREF] = enabled
+                    }
+                }
+            }
+        }
+        return enabled
+    }
+
+    fun isCustomDictationPatternAdaptationEnabled(context: Context? = null): Boolean {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED)) {
+                _customDictationPatternAdaptationState.value = sp.getBoolean(
+                    KEY_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED,
+                    DEFAULT_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED
+                )
+            }
+        }
+        return _customDictationPatternAdaptationState.value
+    }
+
+    fun setCustomDictationPatternAdaptationEnabled(context: Context?, enabled: Boolean): Boolean {
+        _customDictationPatternAdaptationState.value = enabled
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putBoolean(KEY_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED, enabled)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[CUSTOM_DICTATION_PATTERN_ADAPTATION_PREF] = enabled
                     }
                 }
             }
@@ -3403,6 +4509,84 @@ object AppSettingsManager {
                 .apply()
         }
     }
+
+    fun isOfflineVoiceSynthesisModeEnabled(context: Context? = null): Boolean {
+        if (context != null) {
+            ensureInitialized(context)
+            val sp = prefs(context)
+            if (sp.contains(KEY_OFFLINE_VOICE_SYNTHESIS_MODE)) {
+                _offlineVoiceSynthesisModeEnabled.value = sp.getBoolean(
+                    KEY_OFFLINE_VOICE_SYNTHESIS_MODE,
+                    DEFAULT_OFFLINE_VOICE_SYNTHESIS_MODE
+                )
+            }
+        }
+        return _offlineVoiceSynthesisModeEnabled.value
+    }
+
+    fun setOfflineVoiceSynthesisModeEnabled(context: Context?, enabled: Boolean): Boolean {
+        _offlineVoiceSynthesisModeEnabled.value = enabled
+        val targetCtx = context?.applicationContext ?: context ?: appContextRef
+        if (targetCtx != null) {
+            ensureInitialized(targetCtx)
+            prefs(targetCtx).edit()
+                .putBoolean(KEY_OFFLINE_VOICE_SYNTHESIS_MODE, enabled)
+                .apply()
+            val ds = bindStudioDataStore(targetCtx)
+            settingsIoScope.launch {
+                runCatching {
+                    ds.edit { preferences ->
+                        preferences[OFFLINE_VOICE_SYNTHESIS_MODE_PREF] = enabled
+                    }
+                }
+            }
+        }
+        return enabled
+    }
+
+    fun observeOfflineVoiceSynthesisModeEnabled(context: Context): Flow<Boolean> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val resolved = preferences[OFFLINE_VOICE_SYNTHESIS_MODE_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_OFFLINE_VOICE_SYNTHESIS_MODE) }
+                        ?.getBoolean(KEY_OFFLINE_VOICE_SYNTHESIS_MODE, DEFAULT_OFFLINE_VOICE_SYNTHESIS_MODE)
+                    ?: DEFAULT_OFFLINE_VOICE_SYNTHESIS_MODE
+                _offlineVoiceSynthesisModeEnabled.value = resolved
+                resolved
+            }
+            .distinctUntilChanged()
+    }
+
+    private val BACKUP_RETENTION_DAYS_PREF = intPreferencesKey(KEY_BACKUP_RETENTION_DAYS)
+
+    fun observeBackupRetentionDays(context: Context): Flow<Int> {
+        val dataStore = bindStudioDataStore(context)
+        return dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { preferences ->
+                val resolved = preferences[BACKUP_RETENTION_DAYS_PREF]
+                    ?: prefs(context).takeIf { it.contains(KEY_BACKUP_RETENTION_DAYS) }
+                        ?.getInt(KEY_BACKUP_RETENTION_DAYS, DEFAULT_BACKUP_RETENTION_DAYS)
+                    ?: DEFAULT_BACKUP_RETENTION_DAYS
+                resolved.coerceIn(7, 90)
+            }
+            .distinctUntilChanged()
+    }
+
+    suspend fun setBackupRetentionDays(context: Context, days: Int) {
+        val clamped = days.coerceIn(7, 90)
+        try {
+            val dataStore = bindStudioDataStore(context)
+            dataStore.edit { preferences ->
+                preferences[BACKUP_RETENTION_DAYS_PREF] = clamped
+            }
+            prefs(context).edit().putInt(KEY_BACKUP_RETENTION_DAYS, clamped).apply()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to set backup retention days: ${e.message}")
+        }
+    }
 }
 
 /**
@@ -3465,6 +4649,50 @@ enum class GeminiModelTier(
         }
 
         fun fromName(raw: String?): GeminiModelTier = fromNameOrLabel(raw)
+    }
+}
+
+/**
+ * Mutually exclusive Gemini processing mode selectable via quick-access toggles in Settings and HomeScreen:
+ * - [ONLINE]: Live Cloud Gemini inference, Firebase AI Logic, web grounding, and Orion neural voice
+ * - [OFFLINE]: Zero-network local on-device processing using conversation context, local math & trained vocabulary
+ */
+enum class GeminiProcessingMode(
+    val displayLabel: String,
+    val shortLabel: String,
+    val statusBadge: String,
+    val description: String
+) {
+    ONLINE(
+        displayLabel = "Online Cloud Processing",
+        shortLabel = "Online",
+        statusBadge = "Cloud AI",
+        description = "Routes prompts to live cloud Gemini models with web search, Drive tools & Orion voice"
+    ),
+    OFFLINE(
+        displayLabel = "Offline On-Device Processing",
+        shortLabel = "Offline",
+        statusBadge = "On-Device",
+        description = "Processes prompts strictly locally on-device with zero outbound cloud calls"
+    );
+
+    companion object {
+        fun fromName(raw: String?): GeminiProcessingMode {
+            if (raw.isNullOrBlank()) return ONLINE
+            val normalized = raw.trim()
+            return entries.firstOrNull {
+                it.name.equals(normalized, ignoreCase = true) ||
+                    it.shortLabel.equals(normalized, ignoreCase = true) ||
+                    it.displayLabel.equals(normalized, ignoreCase = true)
+            } ?: if (normalized.contains("offline", ignoreCase = true) ||
+                normalized.contains("local", ignoreCase = true) ||
+                normalized.contains("device", ignoreCase = true)
+            ) {
+                OFFLINE
+            } else {
+                ONLINE
+            }
+        }
     }
 }
 

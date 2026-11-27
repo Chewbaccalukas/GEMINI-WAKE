@@ -1197,9 +1197,9 @@ fun WakeWordRecordingScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Simulate Wake & Open Chat", style = MaterialTheme.typography.labelMedium)
                             }
-                            if (wakeItem.chatId != null && wakeItem.chatId > 0L) {
+                            wakeItem.chatId?.takeIf { it > 0L }?.let { linkedChatId ->
                                 OutlinedButton(
-                                    onClick = { onOpenChat(wakeItem.chatId) },
+                                    onClick = { onOpenChat(linkedChatId) },
                                     modifier = Modifier.testTag("studio_open_associated_chat_${wakeItem.id}")
                                 ) {
                                     Icon(

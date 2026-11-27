@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.example.BuildConfig
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
 import com.example.importer.GeminiChatParser
@@ -50,7 +51,21 @@ data class StagedImageInfo(
 object GeminiCouplerBridge {
 
     const val GEMINI_APP_PACKAGE = "com.google.android.apps.bard"
+    const val TELLINOR_APP_PACKAGE = "com.aistudio.voxbridge.nqxrvk"
+    const val TELLINOR_ACTION_PROJECT_COUPLER = "com.aistudio.tellinor.ACTION_PROJECT_COUPLER"
+    const val GEMI_WAKE_COUPLER_HEADER = "=== [PROJECT COUPLER: GEMI WAKE] ==="
+    const val TELLINOR_COUPLER_HEADER = "=== [PROJECT COUPLER: TELLINOR] ==="
     const val COUPLER_VERSION = "2.0"
+
+    data class ParsedTellinorCouplerPayload(
+        val chatTitle: String,
+        val wakeWord: String,
+        val systemInstruction: String,
+        val linkedChatId: Long?,
+        val promptText: String,
+        val historyMessages: List<ChatMessage>,
+        val rawPayload: String
+    )
 
     // Decoupled Image Staging Channel & Pipeline
     private val _stagedImageUri = MutableStateFlow<Uri?>(null)
@@ -224,11 +239,11 @@ object GeminiCouplerBridge {
         }
 
         // Also copy prompt to clipboard so user can immediately paste if app doesn't ingest EXTRA_TEXT with image
-        try {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = ClipData.newPlainText("Gemini Coupler Prompt", payload)
-            clipboard.setPrimaryClip(clip)
-        } catch (_: Exception) {}
+        com.example.util.ClipboardHelper.copyPlainText(
+            context = context,
+            label = "Gemini Coupler Prompt",
+            text = payload
+        )
 
         // Check if official Gemini package is installed
         val packageManager = context.packageManager
@@ -268,10 +283,12 @@ object GeminiCouplerBridge {
         activeTaskPrompt: String? = null
     ) {
         val payload = formatGeminiPromptPackage(chat, messages, activeTaskPrompt)
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("Gemini Coupler Prompt", payload)
-        clipboard.setPrimaryClip(clip)
-        Toast.makeText(context, "Gemini Web prompt package copied to clipboard!", Toast.LENGTH_SHORT).show()
+        com.example.util.ClipboardHelper.copyPlainText(
+            context = context,
+            label = "Gemini Coupler Prompt",
+            text = payload,
+            toastMessage = "Gemini Web prompt package copied to clipboard!"
+        )
     }
 
     /**
@@ -283,10 +300,249 @@ object GeminiCouplerBridge {
         messages: List<ChatMessage>
     ) {
         val json = createCouplerJsonSnapshot(chat, messages)
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("Gemini Coupler JSON", json)
-        clipboard.setPrimaryClip(clip)
-        Toast.makeText(context, "Coupler JSON snapshot copied to clipboard!", Toast.LENGTH_SHORT).show()
+        com.example.util.ClipboardHelper.copyPlainText(
+            context = context,
+            label = "Gemini Coupler JSON",
+            text = json,
+            toastMessage = "Coupler JSON snapshot copied to clipboard!"
+        )
+    }
+
+    /**
+     * Packages up to the last 12 turns, active custom instructions, and wake-word/project state
+     * into the standardized `=== [PROJECT COUPLER: GEMI WAKE] ===` payload for Tellinor (`com.aistudio.voxbridge.nqxrvk`).
+     */
+    fun formatTellinorCouplerPayload(
+        chat: ChatSession,
+        messages: List<ChatMessage>,
+        activeTaskPrompt: String? = null,
+        isHandsFreeActive: Boolean = false,
+        isSleepMode: Boolean = false
+    ): String {
+        val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+        val recentTurns = messages.filter { !it.isDeleted && it.content.isNotBlank() }.takeLast(12)
+        return buildString {
+            appendLine(GEMI_WAKE_COUPLER_HEADER)
+            appendLine("Coupler Source: Gemi Wake (${BuildConfig.APPLICATION_ID})")
+            appendLine("Timestamp: $dateStr")
+            appendLine("Project ID: ${chat.id}")
+            appendLine("Project Title: ${chat.title}")
+            appendLine("Associated Wake Word: ${chat.wakeWord}")
+            appendLine("Wake State: handsFree=$isHandsFreeActive, sleepMode=$isSleepMode")
+            appendLine("System Instruction: ${chat.systemInstruction.trim()}")
+            appendLine("------------------------------------------")
+            appendLine("RECENT CONVERSATION (${recentTurns.size} turns):")
+            for (msg in recentTurns) {
+                val role = if (msg.sender.equals("user", ignoreCase = true)) "USER" else "GEMI"
+                appendLine("[$role]: ${msg.content.trim()}")
+            }
+            appendLine("------------------------------------------")
+            appendLine("PROMPT:")
+            if (!activeTaskPrompt.isNullOrBlank()) {
+                appendLine(activeTaskPrompt.trim())
+            } else {
+                appendLine("Continue this coupled Gemi Wake & Tellinor session with full context preserved.")
+            }
+        }.trimEnd()
+    }
+
+    /**
+     * Fires `com.aistudio.tellinor.ACTION_PROJECT_COUPLER` (or `ACTION_SEND` fallback) directly to
+     * Tellinor (`com.aistudio.voxbridge.nqxrvk`), falling back to the Android share chooser if
+     * Tellinor is not installed on device.
+     */
+    fun sendToTellinor(
+        context: Context,
+        chat: ChatSession,
+        messages: List<ChatMessage>,
+        activeTaskPrompt: String? = null,
+        isHandsFreeActive: Boolean = false,
+        isSleepMode: Boolean = false
+    ): Boolean {
+        val payload = formatTellinorCouplerPayload(
+            chat = chat,
+            messages = messages,
+            activeTaskPrompt = activeTaskPrompt,
+            isHandsFreeActive = isHandsFreeActive,
+            isSleepMode = isSleepMode
+        )
+        return try {
+            val couplerIntent = Intent(TELLINOR_ACTION_PROJECT_COUPLER).apply {
+                setPackage(TELLINOR_APP_PACKAGE)
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, payload)
+                putExtra(Intent.EXTRA_SUBJECT, "Gemi Wake Coupler: ${chat.title}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val canHandleCustomAction = context.packageManager.resolveActivity(couplerIntent, 0) != null
+            if (canHandleCustomAction) {
+                context.startActivity(couplerIntent)
+                return true
+            }
+            val directSendIntent = Intent(Intent.ACTION_SEND).apply {
+                setPackage(TELLINOR_APP_PACKAGE)
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, payload)
+                putExtra(Intent.EXTRA_SUBJECT, "Gemi Wake Coupler: ${chat.title}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (context.packageManager.resolveActivity(directSendIntent, 0) != null) {
+                context.startActivity(directSendIntent)
+            } else {
+                val shareSendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, payload)
+                    putExtra(Intent.EXTRA_SUBJECT, "Gemi Wake Coupler: ${chat.title}")
+                }
+                val chooser = Intent.createChooser(shareSendIntent, "Send Project Coupler to Tellinor").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+            }
+            true
+        } catch (t: Throwable) {
+            Toast.makeText(context, "Could not launch Tellinor coupler: ${t.message}", Toast.LENGTH_SHORT).show()
+            false
+        }
+    }
+
+    /**
+     * Copies the formatted `=== [PROJECT COUPLER: GEMI WAKE] ===` payload to system clipboard.
+     */
+    fun copyTellinorCouplerPayloadToClipboard(
+        context: Context,
+        chat: ChatSession,
+        messages: List<ChatMessage>,
+        activeTaskPrompt: String? = null,
+        isHandsFreeActive: Boolean = false,
+        isSleepMode: Boolean = false
+    ) {
+        val payload = formatTellinorCouplerPayload(
+            chat = chat,
+            messages = messages,
+            activeTaskPrompt = activeTaskPrompt,
+            isHandsFreeActive = isHandsFreeActive,
+            isSleepMode = isSleepMode
+        )
+        com.example.util.ClipboardHelper.copyPlainText(
+            context = context,
+            label = "Tellinor Coupler Payload",
+            text = payload,
+            toastMessage = "Tellinor Coupler payload copied to clipboard"
+        )
+    }
+
+    fun isTellinorCouplerPayload(rawInput: String?): Boolean {
+        val clean = rawInput?.trim().orEmpty()
+        return clean.contains(TELLINOR_COUPLER_HEADER, ignoreCase = true)
+    }
+
+    /**
+     * Parses an incoming `=== [PROJECT COUPLER: TELLINOR] ===` block without truncating prompt text.
+     */
+    fun parseTellinorCouplerPayload(rawInput: String): ParsedTellinorCouplerPayload? {
+        val clean = rawInput.trim()
+        if (!clean.contains(TELLINOR_COUPLER_HEADER, ignoreCase = true)) return null
+
+        val lines = clean.lines()
+        var title = "Tellinor Coupled Session"
+        var wakeWord = "Tellinor"
+        var systemInstruction = "You are Gemi, continuing a linked project session from Tellinor."
+        var linkedChatId: Long? = null
+        val history = mutableListOf<ChatMessage>()
+        val promptBuilder = StringBuilder()
+
+        var inPromptSection = false
+        var inHistorySection = false
+        var inSystemInstructionBlock = false
+        val sysInstBuilder = StringBuilder()
+        val now = System.currentTimeMillis()
+
+        for (rawLine in lines) {
+            val line = rawLine.trimEnd()
+            val trimmed = line.trim()
+            when {
+                trimmed.equals(TELLINOR_COUPLER_HEADER, ignoreCase = true) -> continue
+                trimmed.startsWith("---") -> {
+                    inSystemInstructionBlock = false
+                    continue
+                }
+                !inPromptSection && trimmed.startsWith("Project Title:", ignoreCase = true) -> {
+                    inSystemInstructionBlock = false
+                    title = trimmed.substringAfter(":").trim().ifBlank { title }
+                }
+                !inPromptSection && trimmed.startsWith("Project ID:", ignoreCase = true) -> {
+                    inSystemInstructionBlock = false
+                    linkedChatId = trimmed.substringAfter(":").trim().toLongOrNull()
+                }
+                !inPromptSection && (trimmed.startsWith("Associated Wake Word:", ignoreCase = true) || trimmed.startsWith("Wake Word:", ignoreCase = true)) -> {
+                    inSystemInstructionBlock = false
+                    wakeWord = trimmed.substringAfter(":").trim().removeSurrounding("\"").ifBlank { wakeWord }
+                }
+                !inPromptSection && trimmed.startsWith("System Instruction:", ignoreCase = true) -> {
+                    val inlineSys = trimmed.substringAfter(":").trim()
+                    sysInstBuilder.clear()
+                    if (inlineSys.isNotBlank()) sysInstBuilder.appendLine(inlineSys)
+                    inSystemInstructionBlock = true
+                    inHistorySection = false
+                }
+                trimmed.startsWith("RECENT CONVERSATION", ignoreCase = true) ||
+                    trimmed.startsWith("CONTEXT & PREVIOUS CONVERSATION", ignoreCase = true) -> {
+                    inSystemInstructionBlock = false
+                    inHistorySection = true
+                    inPromptSection = false
+                }
+                trimmed.startsWith("PROMPT:", ignoreCase = true) ||
+                    trimmed.startsWith("CURRENT TASK", ignoreCase = true) -> {
+                    inSystemInstructionBlock = false
+                    inHistorySection = false
+                    inPromptSection = true
+                    val afterColon = trimmed.substringAfter(":", "").trim()
+                    if (afterColon.isNotBlank()) {
+                        promptBuilder.appendLine(afterColon)
+                    }
+                }
+                inPromptSection -> {
+                    promptBuilder.appendLine(line)
+                }
+                inHistorySection -> {
+                    val roleMatch = Regex("^\\[(USER|TELLINOR|GEMI|GEMINI|ASSISTANT|MODEL)\\]:\\s*(.*)$", RegexOption.IGNORE_CASE)
+                        .find(trimmed)
+                    if (roleMatch != null) {
+                        val rawRole = roleMatch.groupValues[1].uppercase(Locale.US)
+                        val body = roleMatch.groupValues[2].trim()
+                        if (body.isNotBlank()) {
+                            history.add(
+                                ChatMessage(
+                                    chatId = 0L,
+                                    sender = if (rawRole == "USER") "user" else "model",
+                                    content = body,
+                                    timestamp = now + history.size
+                                )
+                            )
+                        }
+                    } else if (trimmed.isNotBlank() && history.isNotEmpty()) {
+                        val last = history.removeAt(history.lastIndex)
+                        history.add(last.copy(content = "${last.content}\n$line"))
+                    }
+                }
+                inSystemInstructionBlock -> {
+                    sysInstBuilder.appendLine(line)
+                }
+            }
+        }
+
+        val resolvedSys = sysInstBuilder.toString().trim().ifBlank { systemInstruction }
+        val resolvedPrompt = promptBuilder.toString().trim().ifBlank { clean }
+        return ParsedTellinorCouplerPayload(
+            chatTitle = title,
+            wakeWord = wakeWord,
+            systemInstruction = resolvedSys,
+            linkedChatId = linkedChatId,
+            promptText = resolvedPrompt,
+            historyMessages = history,
+            rawPayload = clean
+        )
     }
 
     /**
@@ -298,6 +554,26 @@ object GeminiCouplerBridge {
     suspend fun parsePiggybackPayload(rawInput: String): ParsedGeminiChat? {
         val trimmed = rawInput.trim()
         if (trimmed.isBlank()) return null
+
+        val tellinorParsed = parseTellinorCouplerPayload(trimmed)
+        if (tellinorParsed != null) {
+            val msgs = tellinorParsed.historyMessages.ifEmpty {
+                listOf(
+                    ChatMessage(
+                        chatId = 0L,
+                        sender = "user",
+                        content = tellinorParsed.promptText,
+                        timestamp = System.currentTimeMillis()
+                    )
+                )
+            }
+            return ParsedGeminiChat(
+                title = tellinorParsed.chatTitle,
+                suggestedWakeWord = tellinorParsed.wakeWord,
+                systemInstruction = tellinorParsed.systemInstruction,
+                messages = msgs
+            )
+        }
 
         // Try Coupler JSON format first
         if (trimmed.startsWith("{") && trimmed.contains("\"couplerVersion\"")) {

@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import android.widget.Toast
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -17,12 +20,14 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
@@ -36,12 +41,16 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.voice.NeuralVoiceAudioConverter
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -106,10 +115,16 @@ fun InlineAudioPlayer(
     onSetSleepTimer: ((Int?) -> Unit)? = null,
     onSelectHistoryTrack: ((AudioHistoryItem) -> Unit)? = null,
     onEqualizerSettingsChange: ((palette: EqualizerPalette, sensitivity: Float) -> Unit)? = null,
+    audioUri: String? = null,
+    voiceBadgeLabel: String? = null,
+    onSaveWav: ((String) -> Unit)? = null,
+    onShareAudio: ((String) -> Unit)? = null,
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val hasRegistryOwner = LocalActivityResultRegistryOwner.current != null
     val infiniteTransition = rememberInfiniteTransition(label = "audio_feedback")
     
     val haloScale by infiniteTransition.animateFloat(
@@ -216,9 +231,63 @@ fun InlineAudioPlayer(
         }
     }
 
-    // Resolved track metadata
+    // Resolved track metadata & neural conversion attribution
+    val cachedConversionMeta = remember(audioUri) {
+        NeuralVoiceAudioConverter.getCachedMetadata(audioUri)
+    }
+    val resolvedBadge = remember(voiceBadgeLabel, cachedConversionMeta) {
+        voiceBadgeLabel?.takeIf { it.isNotBlank() } ?: cachedConversionMeta?.formattedBadgeLabel
+    }
     val effectiveTitle = trackTitle?.takeIf { it.isNotBlank() } ?: "Audio Message"
-    val effectiveArtist = trackArtist?.takeIf { it.isNotBlank() } ?: "Gemini Assistant"
+    val effectiveArtist = remember(trackArtist, resolvedBadge) {
+        val baseArtist = trackArtist?.takeIf { it.isNotBlank() } ?: "Gemini Assistant"
+        if (!resolvedBadge.isNullOrBlank() && !baseArtist.contains("WAV", ignoreCase = true)) {
+            "$baseArtist · $resolvedBadge"
+        } else {
+            baseArtist
+        }
+    }
+
+    var pendingExportSourceUri by remember { mutableStateOf<String?>(null) }
+    val createWavDocumentLauncher = if (hasRegistryOwner) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.CreateDocument("audio/wav")
+        ) { destinationUri ->
+            val srcUri = pendingExportSourceUri
+            pendingExportSourceUri = null
+            if (destinationUri != null && !srcUri.isNullOrBlank()) {
+                coroutineScope.launch {
+                    val exportResult = NeuralVoiceAudioConverter.exportWavToDestinationUri(
+                        context = context,
+                        sourceAudioUriString = srcUri,
+                        destinationUri = destinationUri
+                    )
+                    exportResult.fold(
+                        onSuccess = { bytesWritten ->
+                            val kbStr = String.format(Locale.US, "%.1f", bytesWritten / 1024.0)
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.inline_audio_save_wav_success, kbStr),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(
+                                context,
+                                context.getString(
+                                    R.string.inline_audio_save_wav_failed,
+                                    err.localizedMessage ?: "I/O error"
+                                ),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
+                }
+            }
+        }
+    } else {
+        null
+    }
 
     // Equalizer brush resolution
     val equalizerBrush = remember(localPalette, accentColor, isPlaying) {
@@ -298,19 +367,85 @@ fun InlineAudioPlayer(
                     }
                 }
 
-                // Header Action Buttons: Recent History Overlay Trigger & Sleep Status
+                // Header Action Buttons: WAV Save, Share Audio, Recent History Overlay Trigger & Sleep Status
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
+                    val hasExportableAudio = !audioUri.isNullOrBlank() || onSaveWav != null || onShareAudio != null
+                    if (hasExportableAudio) {
+                        IconButton(
+                            onClick = {
+                                val resolvedUri = audioUri.orEmpty()
+                                if (onSaveWav != null) {
+                                    onSaveWav(resolvedUri)
+                                } else if (resolvedUri.isNotBlank() && createWavDocumentLauncher != null) {
+                                    pendingExportSourceUri = resolvedUri
+                                    val suggestedName = NeuralVoiceAudioConverter.suggestExportFileName(
+                                        trackTitle = effectiveTitle,
+                                        voiceProfile = cachedConversionMeta?.voiceProfile
+                                    )
+                                    createWavDocumentLauncher.launch(suggestedName)
+                                }
+                            },
+                            modifier = Modifier
+                                .testTag("inline_audio_save_wav_button")
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = stringResource(R.string.inline_audio_save_wav_desc),
+                                tint = accentColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                val resolvedUri = audioUri.orEmpty()
+                                if (onShareAudio != null) {
+                                    onShareAudio(resolvedUri)
+                                } else if (resolvedUri.isNotBlank()) {
+                                    val shared = NeuralVoiceAudioConverter.shareWavAudioTrack(
+                                        context = context,
+                                        sourceAudioUriString = resolvedUri,
+                                        trackTitle = effectiveTitle
+                                    )
+                                    if (!shared) {
+                                        Toast.makeText(
+                                            context,
+                                            "Unable to open share menu for audio track",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .testTag("inline_audio_share_button")
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = stringResource(R.string.inline_audio_share_desc),
+                                tint = accentColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
                     // Recent History Button with anchored DropdownMenu (Last 5 played tracks)
                     Box {
                         IconButton(
                             onClick = { showHistoryMenu = true },
                             modifier = Modifier
-                                .size(32.dp)
-                                .pointerHoverIcon(PointerIcon.Hand)
                                 .testTag("inline_audio_history_button")
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .pointerHoverIcon(PointerIcon.Hand)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.History,

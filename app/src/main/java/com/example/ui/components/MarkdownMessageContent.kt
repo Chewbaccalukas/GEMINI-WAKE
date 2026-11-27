@@ -282,11 +282,15 @@ fun MarkdownCodeBlockCard(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    val clip = ClipData.newPlainText("Code ($language)", code)
-                                    clipboard.setPrimaryClip(clip)
-                                    isCopied = true
-                                    Toast.makeText(context, "Copied!", Toast.LENGTH_SHORT).show()
+                                    val copied = com.example.util.ClipboardHelper.copyPlainText(
+                                        context = context,
+                                        label = "Code ($language)",
+                                        text = code,
+                                        toastMessage = "Copied!"
+                                    )
+                                    if (copied) {
+                                        isCopied = true
+                                    }
                                 }
                                 .testTag("markdown_code_copy_button_${messageId}_$blockIndex")
                         ) {
@@ -349,7 +353,7 @@ internal fun buildMarkdownProseAnnotatedString(
     linkColor: Color,
     onOpenLink: (String, String?) -> Unit
 ): AnnotatedString {
-    val links = WebLinkHistoryManager.extractLinksFromText(text)
+    val links = WebLinkHistoryManager.extractAllLinkOccurrencesFromText(text)
     val inlineCodeBackground = textColor.copy(alpha = 0.12f)
 
     return buildAnnotatedString {
@@ -488,6 +492,82 @@ private fun SelectableLinkifiedProse(
         ),
         modifier = Modifier.fillMaxWidth()
     )
+}
+
+/**
+ * Builds an [AnnotatedString] attaching clickable [LinkAnnotation.Url] spans across every
+ * Markdown `[label](https://...)` and raw `http`/`https`/`www` URL occurrence while keeping
+ * raw brackets and URLs visible, styled in Telegram Electric Blue (`#3B9EFF`) / Electric Teal (`#2CE5C6`).
+ */
+fun buildLinkifiedTextAnnotatedString(
+    text: String,
+    linkColor: Color,
+    onOpenLink: (String, String?) -> Unit
+): AnnotatedString {
+    val links = WebLinkHistoryManager.extractAllLinkOccurrencesFromText(text)
+    return buildAnnotatedString {
+        append(text)
+        links.forEach { link ->
+            val safeStart = link.startIndex.coerceIn(0, text.length)
+            val safeEnd = link.endIndex.coerceIn(safeStart, text.length)
+            if (safeStart < safeEnd) {
+                val linkStyle = SpanStyle(
+                    color = linkColor,
+                    fontWeight = FontWeight.SemiBold,
+                    textDecoration = TextDecoration.Underline
+                )
+                addStyle(
+                    style = linkStyle,
+                    start = safeStart,
+                    end = safeEnd
+                )
+                addLink(
+                    url = LinkAnnotation.Url(
+                        url = link.url,
+                        styles = TextLinkStyles(style = linkStyle),
+                        linkInteractionListener = {
+                            onOpenLink(link.url, link.label)
+                        }
+                    ),
+                    start = safeStart,
+                    end = safeEnd
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Selectable plain/monospace text composable that turns every URL and Markdown link into a
+ * Telegram-style clickable span inside a [SelectionContainer] without breaking text selection.
+ */
+@Composable
+fun SelectableLinkifiedText(
+    text: String,
+    style: TextStyle = MaterialTheme.typography.bodySmall,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    linkColor: Color? = null,
+    onOpenLink: (String, String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extendedColors = com.example.ui.theme.LocalGemiExtendedColors.current
+    val resolvedLinkColor = linkColor ?: com.example.ui.theme.resolveTelegramLinkColor(
+        palette = extendedColors.palette,
+        darkTheme = extendedColors.isDark
+    )
+    val annotated = remember(text, resolvedLinkColor) {
+        buildLinkifiedTextAnnotatedString(
+            text = text,
+            linkColor = resolvedLinkColor,
+            onOpenLink = onOpenLink
+        )
+    }
+    SelectionContainer(modifier = modifier) {
+        Text(
+            text = annotated,
+            style = style.copy(color = color)
+        )
+    }
 }
 
 // ============================================================================

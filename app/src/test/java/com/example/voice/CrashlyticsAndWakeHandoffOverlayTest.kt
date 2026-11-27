@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import com.example.BuildConfig
+import com.example.ui.*
 import com.example.ui.MainViewModel
 import com.example.ui.components.SettingsDiagnosticsTabContent
 import com.example.ui.components.WakeHandoffStage
@@ -103,8 +104,8 @@ class CrashlyticsAndWakeHandoffOverlayTest {
     @Test
     fun version34AndManifestHygiene_areConfiguredForPlayPublishing() {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(47, BuildConfig.VERSION_CODE)
-        assertEquals("47.0", BuildConfig.VERSION_NAME)
+        assertEquals(59, BuildConfig.VERSION_CODE)
+        assertEquals("58.1", BuildConfig.VERSION_NAME)
 
         val pkgInfo = context.packageManager.getPackageInfo(
             context.packageName,
@@ -130,8 +131,8 @@ class CrashlyticsAndWakeHandoffOverlayTest {
     fun voiceCrashlyticsMonitor_capturesCoordinatorAnomalies_dispatcherExceptions_andRespectsSettingsToggles() {
         VoiceCrashlyticsMonitor.initialize(context)
         val initialSnapshot = VoiceCrashlyticsMonitor.telemetrySnapshot.value
-        assertEquals("47", initialSnapshot.customKeys["app_version_code"])
-        assertEquals("47.0", initialSnapshot.customKeys["app_version_name"])
+        assertEquals("59", initialSnapshot.customKeys["app_version_code"])
+        assertEquals("58.1", initialSnapshot.customKeys["app_version_name"])
 
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val coordinator = SpeechRecognitionCoordinator(

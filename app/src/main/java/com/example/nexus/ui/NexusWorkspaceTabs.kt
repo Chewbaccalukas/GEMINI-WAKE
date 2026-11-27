@@ -1251,9 +1251,12 @@ fun GemiAccountAndHardwareVaultSettingsCard(
                     onClick = {
                         val secret = VaultSessionManager.enrollTotpSecret(context)
                         enrolledTotpSecret = secret
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("Gemi TOTP Secret", secret))
-                        Toast.makeText(context, "Copied TOTP Base32 secret to clipboard", Toast.LENGTH_SHORT).show()
+                        com.example.util.ClipboardHelper.copyPlainText(
+                            context = context,
+                            label = "Gemi TOTP Secret",
+                            text = secret,
+                            toastMessage = "Copied TOTP Base32 secret to clipboard"
+                        )
                         feedback = "Enrolled RFC 6238 TOTP Secret: $secret"
                     },
                     modifier = Modifier.testTag("settings_enroll_totp_button")
@@ -1420,9 +1423,12 @@ fun GemiHardwareVaultSettingsCard(
                     onClick = {
                         val secret = VaultSessionManager.enrollTotpSecret(context)
                         enrolledTotpSecret = secret
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("Gemi TOTP Secret", secret))
-                        Toast.makeText(context, "Copied TOTP Base32 secret to clipboard", Toast.LENGTH_SHORT).show()
+                        com.example.util.ClipboardHelper.copyPlainText(
+                            context = context,
+                            label = "Gemi TOTP Secret",
+                            text = secret,
+                            toastMessage = "Copied TOTP Base32 secret to clipboard"
+                        )
                         feedback = "Enrolled RFC 6238 TOTP Secret: $secret"
                     },
                     modifier = Modifier

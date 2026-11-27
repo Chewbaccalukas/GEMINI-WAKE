@@ -112,17 +112,43 @@ class ChatMemoryBufferManager(
         const val MAX_INLINE_MULTIMODAL_BYTES = 20 * 1024 * 1024
         private const val MAX_DISK_CACHE_MESSAGES_PER_STREAM = MAX_BUFFER_TURNS
 
-        val SUPPORTED_TEXT_DOCUMENT_EXTENSIONS = setOf("txt", "md", "csv", "json", "log")
+        val SUPPORTED_TEXT_DOCUMENT_EXTENSIONS = setOf(
+            "txt", "md", "markdown", "csv", "tsv", "json", "xml", "yaml", "yml",
+            "kt", "kts", "java", "py", "js", "jsx", "ts", "tsx", "css", "toml",
+            "sh", "log", "html", "htm", "doc", "docx", "rtf", "sql", "ini",
+            "cfg", "conf", "properties", "gradle", "c", "cpp", "h", "hpp",
+            "rs", "go", "swift", "rb", "php", "bat", "ps1"
+        )
         private val SUPPORTED_TEXT_DOCUMENT_MIMES = setOf(
             "text/plain",
             "text/markdown",
             "text/x-markdown",
             "text/csv",
             "text/comma-separated-values",
+            "text/tab-separated-values",
             "application/csv",
             "application/json",
             "text/json",
-            "text/x-log"
+            "application/xml",
+            "text/xml",
+            "text/yaml",
+            "text/x-yaml",
+            "application/x-yaml",
+            "text/html",
+            "text/css",
+            "text/javascript",
+            "application/javascript",
+            "text/x-kotlin",
+            "text/x-python",
+            "text/x-java",
+            "text/x-java-source",
+            "application/x-sh",
+            "application/toml",
+            "text/x-log",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/rtf",
+            "text/rtf"
         )
 
         fun resolveLowWatermarkForCeiling(ceiling: Int): Int {
@@ -223,12 +249,18 @@ class ChatMemoryBufferManager(
             if (isPdfAttachment(fileName = fileName, mimeType = mimeType, uriString = uriString)) {
                 return false
             }
+            val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+            if (cleanMime.startsWith("image/") || cleanMime.startsWith("video/") || cleanMime.startsWith("audio/")) {
+                return false
+            }
             val extFromName = extractCleanExtension(fileName)
             if (extFromName in SUPPORTED_TEXT_DOCUMENT_EXTENSIONS) return true
             val extFromUri = extractCleanExtension(uriString)
             if (extFromUri in SUPPORTED_TEXT_DOCUMENT_EXTENSIONS) return true
-            val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
-            return cleanMime in SUPPORTED_TEXT_DOCUMENT_MIMES
+            if (cleanMime.startsWith("text/") || cleanMime in SUPPORTED_TEXT_DOCUMENT_MIMES) {
+                return true
+            }
+            return false
         }
 
         fun resolveAttachmentMimeType(
@@ -241,25 +273,46 @@ class ChatMemoryBufferManager(
             }
             val ext = extractCleanExtension(fileName).ifBlank { extractCleanExtension(uriString) }
             when (ext) {
-                "txt", "log" -> return "text/plain"
-                "md" -> return "text/markdown"
+                "txt", "log", "toml", "ini", "cfg", "conf", "properties", "sql" -> return "text/plain"
+                "md", "markdown" -> return "text/markdown"
                 "csv" -> return "text/csv"
+                "tsv" -> return "text/tab-separated-values"
                 "json" -> return "application/json"
+                "xml" -> return "application/xml"
+                "yaml", "yml" -> return "text/yaml"
+                "kt", "kts", "java", "py", "js", "jsx", "ts", "tsx", "gradle",
+                "c", "cpp", "h", "hpp", "rs", "go", "swift", "rb", "php", "sh", "bat", "ps1" -> return "text/plain"
+                "css" -> return "text/css"
+                "html", "htm" -> return "text/html"
+                "doc" -> return "application/msword"
+                "docx" -> return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                "rtf" -> return "application/rtf"
                 "png" -> return "image/png"
                 "webp" -> return "image/webp"
                 "gif" -> return "image/gif"
                 "jpg", "jpeg" -> return "image/jpeg"
+                "heic" -> return "image/heic"
+                "heif" -> return "image/heif"
                 "pdf" -> return "application/pdf"
+                "mp4", "m4v" -> return "video/mp4"
+                "mov" -> return "video/quicktime"
+                "webm" -> return "video/webm"
+                "mkv" -> return "video/x-matroska"
+                "3gp" -> return "video/3gpp"
             }
-            if (!rawMimeType.isNullOrBlank()) return rawMimeType
-            return "image/jpeg"
+            val cleanedRaw = rawMimeType?.substringBefore(';')?.trim().orEmpty()
+            if (cleanedRaw.isNotBlank() && !cleanedRaw.equals("application/octet-stream", ignoreCase = true)) {
+                return cleanedRaw
+            }
+            return "text/plain"
         }
 
         fun buildDocumentPrompt(
             userText: String,
             fileName: String?,
             documentBytes: ByteArray?,
-            maxDocumentChars: Int = MAX_DOCUMENT_PROMPT_CHARS
+            maxDocumentChars: Int = MAX_DOCUMENT_PROMPT_CHARS,
+            isPreExtractedUtf8Text: Boolean = false
         ): String {
             val resolvedName = fileName?.trim()?.takeIf { it.isNotBlank() } ?: "document.txt"
             if (isPdfAttachment(fileName = resolvedName, mimeType = null) || hasPdfMagicHeader(documentBytes)) {
@@ -267,32 +320,33 @@ class ChatMemoryBufferManager(
                 return cleanPrompt.ifBlank { "Please analyze this attached PDF ($resolvedName)." }
             }
             val safeCap = maxDocumentChars.coerceIn(1, MAX_DOCUMENT_PROMPT_CHARS)
-            val decodedBody = runCatching {
-                documentBytes
-                    ?.toString(Charsets.UTF_8)
-                    ?.replace("\u0000", "")
-                    ?.trim()
-                    .orEmpty()
-            }.getOrDefault("")
-            val boundedBody = if (decodedBody.length > safeCap) {
-                decodedBody.take(safeCap)
+            val decodedBody = if (isPreExtractedUtf8Text && documentBytes != null && documentBytes.isNotEmpty()) {
+                String(documentBytes, Charsets.UTF_8)
+                    .replace("\r\n", "\n")
+                    .replace("\r", "\n")
+                    .trim()
+                    .take(safeCap)
             } else {
-                decodedBody
+                runCatching {
+                    com.example.media.DocumentTextExtractor.extractReadableText(
+                        bytes = documentBytes,
+                        fileName = resolvedName,
+                        mimeType = null,
+                        maxChars = safeCap
+                    )
+                }.getOrDefault("")
+            }
+            val boundedBody = decodedBody.take(safeCap)
+            val formattedDocPart = if (boundedBody.isNotBlank()) {
+                "Please read and summarize the attached document ($resolvedName):\n\n$boundedBody"
+            } else {
+                "Please acknowledge the attached document ($resolvedName), noting that no readable text could be extracted."
             }
             val cleanUserText = userText.trim()
             return if (cleanUserText.isBlank()) {
-                val header = "Please read and summarize the attached document ($resolvedName):"
-                if (boundedBody.isNotEmpty()) {
-                    "$header\n\n$boundedBody"
-                } else {
-                    header
-                }
+                formattedDocPart
             } else {
-                if (boundedBody.isNotEmpty()) {
-                    "$cleanUserText\n\nAttached document ($resolvedName):\n$boundedBody"
-                } else {
-                    cleanUserText
-                }
+                "$cleanUserText\n\n$formattedDocPart"
             }
         }
 
@@ -367,18 +421,14 @@ class ChatMemoryBufferManager(
             attachmentMimeType: String? = null,
             attachmentBytes: ByteArray? = null,
             attachmentUriString: String? = null,
-            hasAudioInput: Boolean = false
+            hasAudioInput: Boolean = false,
+            isAttachmentPreExtractedUtf8: Boolean = false
         ): SanitizedGeminiRequest {
             val isPdf = isPdfAttachment(
                 fileName = attachmentFileName,
                 mimeType = attachmentMimeType,
                 uriString = attachmentUriString
             ) || hasPdfMagicHeader(attachmentBytes)
-            val isTextDoc = !isPdf && isTextDocumentAttachment(
-                fileName = attachmentFileName,
-                mimeType = attachmentMimeType,
-                uriString = attachmentUriString
-            )
             val resolvedMime = when {
                 isPdf -> "application/pdf"
                 attachmentMimeType != null || attachmentFileName != null || attachmentUriString != null -> {
@@ -386,6 +436,21 @@ class ChatMemoryBufferManager(
                 }
                 else -> null
             }
+            val cleanResolvedMime = resolvedMime?.lowercase(Locale.US).orEmpty()
+            val isMediaInline = cleanResolvedMime.startsWith("image/") ||
+                cleanResolvedMime.startsWith("video/") ||
+                cleanResolvedMime.startsWith("audio/")
+            val hasAttachmentDescriptor = attachmentBytes != null ||
+                !attachmentFileName.isNullOrBlank() ||
+                !attachmentMimeType.isNullOrBlank() ||
+                !attachmentUriString.isNullOrBlank()
+            val isTextDoc = !isPdf && !isMediaInline && (
+                isTextDocumentAttachment(
+                    fileName = attachmentFileName,
+                    mimeType = resolvedMime ?: attachmentMimeType,
+                    uriString = attachmentUriString
+                ) || (hasAttachmentDescriptor && (attachmentBytes != null && attachmentBytes.isNotEmpty()))
+            )
 
             val effectiveRawPrompt = if (isPdf) {
                 stripAutoPdfBadgePrefix(rawUserPrompt)
@@ -398,7 +463,8 @@ class ChatMemoryBufferManager(
                     userText = effectiveRawPrompt,
                     fileName = attachmentFileName ?: extractCleanExtension(attachmentUriString).takeIf { it.isNotBlank() }?.let { "document.$it" },
                     documentBytes = attachmentBytes,
-                    maxDocumentChars = MAX_DOCUMENT_PROMPT_CHARS
+                    maxDocumentChars = MAX_DOCUMENT_PROMPT_CHARS,
+                    isPreExtractedUtf8Text = isAttachmentPreExtractedUtf8
                 )
                 effectiveRawPrompt.isNotEmpty() -> effectiveRawPrompt
                 attachmentBytes != null && attachmentBytes.isNotEmpty() -> {
@@ -419,7 +485,7 @@ class ChatMemoryBufferManager(
                 outgoingUserPrompt = promptWithAttachment
             )
 
-            // When a text document (.txt, .md, .csv, .json, .log) is inlined as bounded text,
+            // When a document (.txt, .md, .csv, .json, .docx, .doc, .rtf, .log, etc.) is inlined as bounded text,
             // omit raw binary inlineData so Gemini never rejects unsupported document MIME blobs.
             // Binary PDFs (application/pdf) MUST always pass raw bytes via inlineData / inline_data!
             val outboundBytes = if (isTextDoc) null else attachmentBytes

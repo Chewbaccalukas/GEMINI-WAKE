@@ -1,5 +1,6 @@
 package com.example.nexus.ui
 
+import com.example.ui.*
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween

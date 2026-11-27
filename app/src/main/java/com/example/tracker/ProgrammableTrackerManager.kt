@@ -125,6 +125,8 @@ object ProgrammableTrackerManager {
         _pendingVoiceConfirmation.value = null
         _activeFileConflict.value = null
         _lastStatusBanner.value = null
+        com.example.voice.AudioStateMediator.setIsolatedModalActive("voice_tracker_confirmation", false)
+        com.example.voice.AudioStateMediator.setIsolatedModalActive("tracker_file_conflict", false)
     }
 
     private fun dao(context: Context): TrackerDao {
@@ -202,13 +204,14 @@ object ProgrammableTrackerManager {
         )
 
         // Trigger Critical Screen Edge Dazzle if target goal is met/exceeded on a numeric tracker
-        if (def?.targetGoal != null && def.targetGoal > 0.0 && numericValue != null) {
+        val goal = def?.targetGoal
+        if (def != null && goal != null && goal > 0.0 && numericValue != null) {
             val totalForDef = d.getEntriesForTrackerOnce(trackerId).mapNotNull { it.numericValue }.sum()
-            if (totalForDef >= def.targetGoal) {
+            if (totalForDef >= goal) {
                 AppSettingsManager.triggerCriticalScreenDazzle(
                     context = context,
                     title = "Goal Reached: ${def.name}",
-                    subtitle = "${OfflineTrackerAuditLogger.formatCompactDouble(totalForDef)} / ${OfflineTrackerAuditLogger.formatCompactDouble(def.targetGoal)} ${def.unit}".trim(),
+                    subtitle = "${OfflineTrackerAuditLogger.formatCompactDouble(totalForDef)} / ${OfflineTrackerAuditLogger.formatCompactDouble(goal)} ${def.unit}".trim(),
                     categoryLabel = "TRACKER_THRESHOLD"
                 )
             }
@@ -289,43 +292,56 @@ object ProgrammableTrackerManager {
     // Spoken Custom Wake Triggers & Voice + Tap Confirmation Flow
     // =========================================================================
 
-    private val CONFIRM_VOICE_WORDS = setOf(
-        "confirm", "yes", "save", "save it", "commit", "approve", "do it", "affirmative", "okay save"
-    )
-    private val CANCEL_VOICE_WORDS = setOf(
-        "cancel", "no", "discard", "never mind", "nevermind", "abort", "dismiss"
-    )
-
     /**
      * Evaluates whether a spoken utterance is confirming or cancelling the active
-     * [pendingVoiceConfirmation] banner, or triggering a new custom tracker wake word /
-     * spoken tracking or scheduling command.
+     * [pendingVoiceConfirmation] banner (strictly gated via [com.example.voice.CommandUtteranceFilter]),
+     * or triggering a new custom tracker wake word / spoken tracking or scheduling command.
      *
      * Returns `true` if the transcript was handled by the tracker/confirmation pipeline.
      */
     fun evaluateSpokenUtteranceForConfirmationOrTracking(
         context: Context,
         rawTranscript: String,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        voiceActivityState: com.example.voice.VoiceActivityState = com.example.voice.AudioStateMediator.voiceActivityState.value,
+        customWakeWords: Collection<String> = emptyList()
     ): Boolean {
         ensureInitialized(context)
         val clean = rawTranscript.trim()
         if (clean.isEmpty()) return false
-        val lower = clean.lowercase(Locale.US)
-            .replace(Regex("[^a-z0-9\\s.$%:-]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
 
-        // 1. If a confirmation banner is currently pending, check for spoken "Confirm" or "Cancel"
+        // During active dictation, never confirm/cancel isolated modals or mutate confirmation banners.
+        if (voiceActivityState == com.example.voice.VoiceActivityState.DICTATING) {
+            return false
+        }
+
+        // 1. If a confirmation banner is currently pending, require strict qualification via CommandUtteranceFilter.
         val currentPending = _pendingVoiceConfirmation.value
         if (currentPending != null) {
-            if (CONFIRM_VOICE_WORDS.any { lower == it || lower.startsWith("$it ") }) {
-                scope.launch { confirmPendingVoiceAction(context) }
-                return true
-            }
-            if (CANCEL_VOICE_WORDS.any { lower == it || lower.startsWith("$it ") }) {
-                cancelPendingVoiceAction()
-                return true
+            val resolvedWakeWords = (
+                customWakeWords +
+                    _definitions.value.mapNotNull { it.customWakeTrigger.takeIf { trigger -> trigger.isNotBlank() } }
+                ).distinct()
+            when (
+                com.example.voice.CommandUtteranceFilter.evaluateModalCommand(
+                    rawTranscript = clean,
+                    voiceActivityState = voiceActivityState,
+                    customWakeWords = resolvedWakeWords
+                )
+            ) {
+                is com.example.voice.ModalUtteranceFilterResult.QualifiedConfirm -> {
+                    scope.launch { confirmPendingVoiceAction(context) }
+                    return true
+                }
+                is com.example.voice.ModalUtteranceFilterResult.QualifiedCancel -> {
+                    cancelPendingVoiceAction()
+                    return true
+                }
+                is com.example.voice.ModalUtteranceFilterResult.BlockedDuringDictation -> return false
+                is com.example.voice.ModalUtteranceFilterResult.RejectedConversational -> {
+                    // Reject conversational speech while an isolated confirmation prompt is displayed.
+                    return false
+                }
             }
         }
 
@@ -337,16 +353,19 @@ object ProgrammableTrackerManager {
         ) ?: return false
 
         _pendingVoiceConfirmation.value = parsed
+        com.example.voice.AudioStateMediator.setIsolatedModalActive("voice_tracker_confirmation", true)
         _lastStatusBanner.value = "Confirm voice action: ${parsed.summaryTitle}"
         return true
     }
 
     fun stageConfirmation(state: VoiceTrackerConfirmationState) {
         _pendingVoiceConfirmation.value = state
+        com.example.voice.AudioStateMediator.setIsolatedModalActive("voice_tracker_confirmation", true)
     }
 
     suspend fun confirmPendingVoiceAction(context: Context): Boolean = confirmationMutex.withLock {
         val pending = _pendingVoiceConfirmation.getAndUpdate { null } ?: return false
+        com.example.voice.AudioStateMediator.setIsolatedModalActive("voice_tracker_confirmation", false)
 
         var targetTrackerId = pending.proposedEntry?.trackerId ?: 0L
         if (pending.proposedDefinition != null) {
@@ -388,6 +407,7 @@ object ProgrammableTrackerManager {
     fun cancelPendingVoiceAction() {
         val dismissed = _pendingVoiceConfirmation.value
         _pendingVoiceConfirmation.value = null
+        com.example.voice.AudioStateMediator.setIsolatedModalActive("voice_tracker_confirmation", false)
         if (dismissed != null) {
             _lastStatusBanner.value = "Cancelled: ${dismissed.summaryTitle}"
         }
@@ -602,6 +622,7 @@ object ProgrammableTrackerManager {
                     pendingContent = result.pendingContent,
                     isImportOperation = false
                 )
+                com.example.voice.AudioStateMediator.setIsolatedModalActive("tracker_file_conflict", true)
             }
         }
         return result
@@ -637,6 +658,7 @@ object ProgrammableTrackerManager {
                     pendingContent = content,
                     isImportOperation = true
                 )
+                com.example.voice.AudioStateMediator.setIsolatedModalActive("tracker_file_conflict", true)
             }
         }
         return saveRes
@@ -648,6 +670,7 @@ object ProgrammableTrackerManager {
     ): WorkspaceSaveResult? {
         val pending = _activeFileConflict.value ?: return null
         _activeFileConflict.value = null
+        com.example.voice.AudioStateMediator.setIsolatedModalActive("tracker_file_conflict", false)
         val outcome = MultimodalAssetAndDocumentEngine.applyConflictResolution(
             context = context,
             conflict = pending.conflictState,

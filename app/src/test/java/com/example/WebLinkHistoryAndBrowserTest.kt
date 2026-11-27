@@ -148,4 +148,108 @@ class WebLinkHistoryAndBrowserTest {
         manager.clearAllVoiceCommandHistory()
         assertTrue(manager.voiceCommandEntries.value.isEmpty())
     }
+
+    @Test
+    fun telegramLinkification_keepsRawMarkdownBracketsAndUrlVisibleWithLinkAnnotations() {
+        val rawBubble = "Check [Android Docs](https://developer.android.com) and https://kotlinlang.org and repeat [Android Docs](https://developer.android.com)."
+        val occurrences = WebLinkHistoryManager.extractAllLinkOccurrencesFromText(rawBubble)
+        assertEquals(3, occurrences.size)
+        assertEquals("Android Docs", occurrences[0].label)
+        assertEquals("https://developer.android.com", occurrences[0].url)
+        assertEquals("https://kotlinlang.org", occurrences[1].url)
+        assertEquals("https://developer.android.com", occurrences[2].url)
+
+        val hunterBlueLinkColor = com.example.ui.theme.resolveTelegramLinkColor(
+            palette = com.example.ui.theme.AppColorPalette.HUNTER_GREEN_YELLOW_BLUE,
+            darkTheme = true
+        )
+        val midnightTealLinkColor = com.example.ui.theme.resolveTelegramLinkColor(
+            palette = com.example.ui.theme.AppColorPalette.MIDNIGHT_BLUE_TEAL,
+            darkTheme = true
+        )
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF3B9EFF), hunterBlueLinkColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF2CE5C6), midnightTealLinkColor)
+
+        val clicked = mutableListOf<Pair<String, String?>>()
+        val annotated = com.example.ui.components.buildLinkifiedTextAnnotatedString(
+            text = rawBubble,
+            linkColor = hunterBlueLinkColor,
+            onOpenLink = { url, label -> clicked.add(url to label) }
+        )
+        assertEquals(rawBubble, annotated.text)
+        val linkAnnotations = annotated.getLinkAnnotations(0, annotated.text.length)
+        assertEquals(3, linkAnnotations.size)
+        val urls = linkAnnotations.mapNotNull { (it.item as? androidx.compose.ui.text.LinkAnnotation.Url)?.url }
+        assertEquals(
+            listOf("https://developer.android.com", "https://kotlinlang.org", "https://developer.android.com"),
+            urls
+        )
+    }
+
+    @Test
+    fun inAppBrowserLauncher_customTabsPalette_selfPackageExclusion_andWebViewFallback() {
+        val hunterToolbar = com.example.ui.theme.resolveCustomTabsToolbarColorArgb(
+            palette = com.example.ui.theme.AppColorPalette.HUNTER_GREEN_YELLOW_BLUE,
+            darkTheme = true
+        )
+        val midnightToolbar = com.example.ui.theme.resolveCustomTabsToolbarColorArgb(
+            palette = com.example.ui.theme.AppColorPalette.MIDNIGHT_BLUE_TEAL,
+            darkTheme = true
+        )
+        assertEquals(0xFF0B1F16.toInt(), hunterToolbar)
+        assertEquals(0xFF0A1324.toInt(), midnightToolbar)
+
+        // Ensure CustomTabsIntent carries the expected Cyber-AMOLED palette toolbar color
+        com.example.util.AppSettingsManager.setAppColorPalette(context, com.example.ui.theme.AppColorPalette.HUNTER_GREEN_YELLOW_BLUE)
+        com.example.util.AppSettingsManager.setGlobalAppTheme(context, com.example.ui.theme.AppTheme.DARK)
+        val customTabsIntent = com.example.util.InAppBrowserLauncher.buildCustomTabsIntent(context)
+        assertEquals(
+            0xFF0B1F16.toInt(),
+            customTabsIntent.intent.getIntExtra(androidx.browser.customtabs.CustomTabsIntent.EXTRA_TOOLBAR_COLOR, 0)
+        )
+
+        // When only self-package matches, resolveCustomTabsPackage must exclude it and open WebView fallback
+        val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        com.example.util.InAppBrowserLauncher.dismissFallbackWebView()
+        val selfResolve = android.content.pm.ResolveInfo().apply {
+            serviceInfo = android.content.pm.ServiceInfo().apply {
+                packageName = context.packageName
+                name = "com.example.FakeSelfCustomTabsService"
+            }
+        }
+        shadowPm.addResolveInfoForIntent(
+            Intent(androidx.browser.customtabs.CustomTabsService.ACTION_CUSTOM_TABS_CONNECTION),
+            selfResolve
+        )
+        assertEquals(null, com.example.util.InAppBrowserLauncher.resolveCustomTabsPackage(context))
+
+        com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(true)
+        val keywordLoopBefore = com.example.voice.WakeWordVoiceService.isKeywordLoopActiveGlobal.value
+        val mode = com.example.util.InAppBrowserLauncher.openUrl(
+            context = context,
+            rawUrl = "https://developer.android.com/develop/ui/compose",
+            title = "Compose Docs",
+            chatTitle = "Workbench",
+            recordHistoryAndBridge = true
+        )
+        assertEquals(com.example.util.InAppBrowserLaunchMode.WEBVIEW_FALLBACK, mode)
+        val req = com.example.util.InAppBrowserLauncher.fallbackWebViewRequest.value
+        assertNotNull(req)
+        assertEquals("https://developer.android.com/develop/ui/compose", req!!.url)
+        assertEquals(1, manager.historyEntries.value.size)
+        assertEquals(
+            "https://developer.android.com/develop/ui/compose",
+            com.example.coupler.ChromeBridgeSocketManager.bridgeState.value.stagedUrlPayload
+        )
+        assertTrue(
+            "Opening an in-app browser link must preserve WakeWordVoiceService extSrActive arbitration",
+            com.example.voice.WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+        )
+        assertEquals(
+            keywordLoopBefore,
+            com.example.voice.WakeWordVoiceService.isKeywordLoopActiveGlobal.value
+        )
+        com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
+        com.example.util.InAppBrowserLauncher.dismissFallbackWebView()
+    }
 }

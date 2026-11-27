@@ -133,24 +133,34 @@ class AudioRecorder(private val context: Context) {
     val activeEnvironmentPreset: com.example.util.WakeWordEnvironmentPreset
         get() = com.example.util.AppSettingsManager.getWakeWordEnvironmentPreset(context)
 
+    val activeAmbientNoiseFloorOffsetDb: Float
+        get() = com.example.util.AppSettingsManager.getAmbientNoiseFloorOffsetDb(context)
+
     val activeMinVadRmsDb: Float
-        get() = activeEnvironmentPreset.minVadRmsDb
+        get() = activeEnvironmentPreset.minVadRmsDb + activeAmbientNoiseFloorOffsetDb
 
     val activeMinPcmSampleAbs: Int
         get() = activeEnvironmentPreset.minPcmSampleAbs
 
     /**
      * Evaluates whether a 16-bit PCM frame meets the active [com.example.util.WakeWordEnvironmentPreset]
-     * Voice Activity Detection (VAD) / RMS floor (`RELAXED_FAR_FIELD` = 10 dB / 85 abs PCM sample).
+     * Voice Activity Detection (VAD) / RMS floor (`RELAXED_FAR_FIELD` = 10 dB / 85 abs PCM sample)
+     * plus the configured ambient noise floor offset (`0..24 dB`) for fan/AC noise rejection.
      */
     fun meetsEnvironmentVadGate(
         pcmChunk: ByteArray,
         bytesRead: Int = pcmChunk.size,
-        presetOverride: com.example.util.WakeWordEnvironmentPreset? = null
+        presetOverride: com.example.util.WakeWordEnvironmentPreset? = null,
+        noiseFloorOffsetDbOverride: Float? = null
     ): Boolean {
         val limit = bytesRead.coerceIn(0, pcmChunk.size)
         if (limit < 2) return false
         val preset = presetOverride ?: activeEnvironmentPreset
+        val noiseOffsetDb = (noiseFloorOffsetDbOverride ?: activeAmbientNoiseFloorOffsetDb)
+            .coerceIn(
+                com.example.util.AppSettingsManager.MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB,
+                com.example.util.AppSettingsManager.MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB
+            )
         var maxSample = 0
         var i = 0
         while (i + 1 < limit) {
@@ -161,7 +171,8 @@ class AudioRecorder(private val context: Context) {
             i += 2
         }
         val rmsDb = computePcmChunkRmsDb(pcmChunk, limit)
-        return maxSample >= preset.minPcmSampleAbs && rmsDb >= preset.minVadRmsDb
+        val requiredRmsDb = preset.minVadRmsDb + noiseOffsetDb
+        return maxSample >= preset.minPcmSampleAbs && rmsDb >= requiredRmsDb
     }
 
     @Volatile

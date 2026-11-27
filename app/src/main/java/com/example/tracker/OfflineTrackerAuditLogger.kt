@@ -134,9 +134,10 @@ object OfflineTrackerAuditLogger {
                             " | Goal: ${formatCompactDouble(sum)}/${formatCompactDouble(goal)} ${def.unit} ($pct%)"
                         } else ""
                     }.orEmpty()
+                    val latestNumeric = latest?.numericValue
                     val latestDisplay = when {
                         latest == null -> "no entries"
-                        latest.numericValue != null -> "${formatCompactDouble(latest.numericValue)} ${def.unit}".trim()
+                        latestNumeric != null -> "${formatCompactDouble(latestNumeric)} ${def.unit}".trim()
                         else -> latest.textValue
                     }
                     appendLine(

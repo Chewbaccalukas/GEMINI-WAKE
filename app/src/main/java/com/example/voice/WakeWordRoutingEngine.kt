@@ -590,15 +590,14 @@ object WakeWordRoutingEngine {
 
             val isNonOpenAction = resolvedActionType != com.example.util.WakeWordActionType.OPEN_CHAT
             val specificChat = linkedFromConfigured ?: linkedFromChatEntity
-            if ((specificChat != null || isNonOpenAction) && (!isGenericPhrase || isNonOpenAction || !contextualRoutingEnabled)) {
-                val effectiveTarget = specificChat ?: fallbackChat
+            if (specificChat != null && (!isGenericPhrase || isNonOpenAction || !contextualRoutingEnabled)) {
                 return WakeRoutingDecision(
-                    targetChat = effectiveTarget,
+                    targetChat = specificChat,
                     routingSource = WakeRoutingSource.SPECIFIC_WAKE_WORD,
                     routingReason = if (isNonOpenAction) {
                         "Action \"${resolvedActionType.displayLabel}\" via \"${matchedConfigured?.phrase ?: spokenWakePhrase.trim()}\""
                     } else {
-                        "Matched wake word \"${matchedConfigured?.phrase ?: spokenWakePhrase.trim()}\" → ${effectiveTarget.title}"
+                        "Matched wake word \"${matchedConfigured?.phrase ?: spokenWakePhrase.trim()}\" → ${specificChat.title}"
                     },
                     matchedWakePhrase = matchedConfigured?.phrase?.trim() ?: spokenWakePhrase.trim(),
                     shouldPromptFavoritesSheet = false,
@@ -613,7 +612,7 @@ object WakeWordRoutingEngine {
                 )
             }
 
-            // 1b. Check if the spoken wake word is assigned to a Chat Category (e.g. "Hey Gemini" for Work, "Wake Up" for Personal)
+            // 1b. Check if the spoken wake word is assigned to a Chat Category (e.g. "Study Mode" for Learning)
             val matchedCategoryEntry = categoryWakeWordMap.entries.firstOrNull { (_, catPhrase) ->
                 catPhrase.trim().equals(spokenWakePhrase.trim(), ignoreCase = true)
             }
@@ -646,6 +645,25 @@ object WakeWordRoutingEngine {
                         bypassConfirmationOverlay = true
                     )
                 }
+            }
+
+            // 1c. Global non-OPEN_CHAT action phrase without a specific chat or category binding
+            if (isNonOpenAction) {
+                return WakeRoutingDecision(
+                    targetChat = fallbackChat,
+                    routingSource = WakeRoutingSource.SPECIFIC_WAKE_WORD,
+                    routingReason = "Action \"${resolvedActionType.displayLabel}\" via \"${matchedConfigured?.phrase ?: spokenWakePhrase.trim()}\"",
+                    matchedWakePhrase = matchedConfigured?.phrase?.trim() ?: spokenWakePhrase.trim(),
+                    shouldPromptFavoritesSheet = false,
+                    favoriteChats = favoriteChats,
+                    contextualSuggestions = suggestions,
+                    fallbackChat = fallbackChat,
+                    matchedActionType = resolvedActionType,
+                    shouldAutoOpenDirectly = true,
+                    newChatTitle = resolvedNewChatTitle,
+                    starterPrompt = resolvedStarterPrompt,
+                    bypassConfirmationOverlay = true
+                )
             }
         }
 

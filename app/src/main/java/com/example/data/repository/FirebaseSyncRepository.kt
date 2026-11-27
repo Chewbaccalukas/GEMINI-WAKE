@@ -16,6 +16,10 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import com.google.firebase.firestore.toObject
 import com.google.firebase.firestore.toObjects
+import com.example.util.AppSettingsManager
+import com.example.util.BridgeAndSyncTelemetryTracker
+import com.example.util.PacketFlowDirection
+import com.example.util.PacketVerificationState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -43,6 +47,48 @@ class FirebaseSyncRepository(
     private fun messagesPath(userId: String) = "users/$userId/messages"
     private fun wakeWordsPath(userId: String) = "users/$userId/wake_words"
 
+    private suspend inline fun <T> trackFirestoreOp(
+        operation: String,
+        docPath: String,
+        direction: PacketFlowDirection = PacketFlowDirection.BRIDGE_TO_FIRESTORE,
+        block: suspend () -> T
+    ): T {
+        val startMs = System.currentTimeMillis()
+        val isOfflineMode = AppSettingsManager.offlineQuestQueueingEnabled.value
+        return try {
+            val result = block()
+            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            BridgeAndSyncTelemetryTracker.recordFirestoreSyncOp(
+                latencyMs = elapsed,
+                operation = operation,
+                success = true,
+                queuedOffline = isOfflineMode,
+                docPath = docPath
+            )
+            BridgeAndSyncTelemetryTracker.recordPacketVerification(
+                packetType = "FIRESTORE_$operation",
+                sizeBytes = docPath.length * 4 + 64,
+                direction = direction,
+                verificationState = if (isOfflineMode) PacketVerificationState.QUEUED_OFFLINE else PacketVerificationState.VERIFIED,
+                summary = "Firestore $operation (${elapsed}ms)",
+                payloadHashInput = "$operation|$docPath|$startMs"
+            )
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            BridgeAndSyncTelemetryTracker.recordFirestoreSyncOp(
+                latencyMs = elapsed,
+                operation = operation,
+                success = false,
+                queuedOffline = isOfflineMode,
+                docPath = docPath
+            )
+            throw e
+        }
+    }
+
     // =========================================================================
     // Chats (/users/{userId}/chats/{chatId})
     // =========================================================================
@@ -65,8 +111,10 @@ class FirebaseSyncRepository(
     suspend fun getChat(userId: String, docId: String): FirestoreChatDoc? {
         val path = "${chatsPath(userId)}/$docId"
         return try {
-            val snap = firestore.document(path).get().await()
-            if (snap.exists()) snap.toObject<FirestoreChatDoc>() else null
+            trackFirestoreOp("GET_CHAT", path, PacketFlowDirection.FIRESTORE_TO_BRIDGE) {
+                val snap = firestore.document(path).get().await()
+                if (snap.exists()) snap.toObject<FirestoreChatDoc>() else null
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -83,24 +131,26 @@ class FirebaseSyncRepository(
         val docId = doc.id.ifBlank { FirestoreChatDoc.docIdForChat(doc.localChatId) }
         val path = "${chatsPath(userId)}/$docId"
         return try {
-            val docRef = firestore.document(path)
-            val existing = docRef.get().await()
-            if (existing.exists()) {
-                val updates = mapOf(
-                    "title" to doc.title,
-                    "wakeWord" to doc.wakeWord,
-                    "systemInstruction" to doc.systemInstruction,
-                    "themeColorHex" to doc.themeColorHex,
-                    "iconName" to doc.iconName,
-                    "isDefaultWakeChat" to doc.isDefaultWakeChat,
-                    "isPersistent" to doc.isPersistent,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                docRef.update(updates).await()
-            } else {
-                docRef.set(doc.copy(id = docId, userId = userId)).await()
+            trackFirestoreOp("SAVE_CHAT", path) {
+                val docRef = firestore.document(path)
+                val existing = docRef.get().await()
+                if (existing.exists()) {
+                    val updates = mapOf(
+                        "title" to doc.title,
+                        "wakeWord" to doc.wakeWord,
+                        "systemInstruction" to doc.systemInstruction,
+                        "themeColorHex" to doc.themeColorHex,
+                        "iconName" to doc.iconName,
+                        "isDefaultWakeChat" to doc.isDefaultWakeChat,
+                        "isPersistent" to doc.isPersistent,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    docRef.update(updates).await()
+                } else {
+                    docRef.set(doc.copy(id = docId, userId = userId)).await()
+                }
+                docId
             }
-            docId
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -112,8 +162,10 @@ class FirebaseSyncRepository(
         val docId = doc.id.ifBlank { FirestoreChatDoc.docIdForChat(doc.localChatId) }
         val path = "${chatsPath(userId)}/$docId"
         return try {
-            firestore.document(path).set(doc.copy(id = docId, userId = userId)).await()
-            docId
+            trackFirestoreOp("CREATE_CHAT", path) {
+                firestore.document(path).set(doc.copy(id = docId, userId = userId)).await()
+                docId
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -230,8 +282,10 @@ class FirebaseSyncRepository(
     suspend fun getMessage(userId: String, docId: String): FirestoreMessageDoc? {
         val path = "${messagesPath(userId)}/$docId"
         return try {
-            val snap = firestore.document(path).get().await()
-            if (snap.exists()) snap.toObject<FirestoreMessageDoc>() else null
+            trackFirestoreOp("GET_MESSAGE", path, PacketFlowDirection.FIRESTORE_TO_BRIDGE) {
+                val snap = firestore.document(path).get().await()
+                if (snap.exists()) snap.toObject<FirestoreMessageDoc>() else null
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -248,8 +302,10 @@ class FirebaseSyncRepository(
         val docId = doc.id.ifBlank { FirestoreMessageDoc.docIdForMessage(doc.localMessageId) }
         val path = "${messagesPath(userId)}/$docId"
         return try {
-            firestore.document(path).set(doc.copy(id = docId, userId = userId)).await()
-            docId
+            trackFirestoreOp("CREATE_MESSAGE", path) {
+                firestore.document(path).set(doc.copy(id = docId, userId = userId)).await()
+                docId
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -328,24 +384,26 @@ class FirebaseSyncRepository(
         val docId = doc.id.ifBlank { FirestoreWakeWordDoc.docIdForWakeWord(doc.localWakeWordId) }
         val path = "${wakeWordsPath(userId)}/$docId"
         return try {
-            val docRef = firestore.document(path)
-            val existing = docRef.get().await()
-            if (existing.exists()) {
-                val updates = mapOf(
-                    "phrase" to doc.phrase,
-                    "triggerType" to doc.triggerType,
-                    "chatId" to doc.chatId,
-                    "chatTitle" to doc.chatTitle,
-                    "isEnabled" to doc.isEnabled,
-                    "sensitivity" to doc.sensitivity,
-                    "metadata" to doc.metadata,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                docRef.update(updates).await()
-            } else {
-                docRef.set(doc.copy(id = docId, userId = userId)).await()
+            trackFirestoreOp("SAVE_WAKE_WORD", path) {
+                val docRef = firestore.document(path)
+                val existing = docRef.get().await()
+                if (existing.exists()) {
+                    val updates = mapOf(
+                        "phrase" to doc.phrase,
+                        "triggerType" to doc.triggerType,
+                        "chatId" to doc.chatId,
+                        "chatTitle" to doc.chatTitle,
+                        "isEnabled" to doc.isEnabled,
+                        "sensitivity" to doc.sensitivity,
+                        "metadata" to doc.metadata,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    docRef.update(updates).await()
+                } else {
+                    docRef.set(doc.copy(id = docId, userId = userId)).await()
+                }
+                docId
             }
-            docId
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -357,8 +415,10 @@ class FirebaseSyncRepository(
         val docId = doc.id.ifBlank { FirestoreWakeWordDoc.docIdForWakeWord(doc.localWakeWordId) }
         val path = "${wakeWordsPath(userId)}/$docId"
         return try {
-            firestore.document(path).set(doc.copy(id = docId, userId = userId)).await()
-            docId
+            trackFirestoreOp("CREATE_WAKE_WORD", path) {
+                firestore.document(path).set(doc.copy(id = docId, userId = userId)).await()
+                docId
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

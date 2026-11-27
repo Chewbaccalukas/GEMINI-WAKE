@@ -1,45 +1,81 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Gemini 4-point Sparkle Star -->
-    <path
-        android:pathData="M54,28 C54,42 66,54 80,54 C66,54 54,66 54,80 C54,66 42,54 28,54 C42,54 54,42 54,28 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:startX="28"
-                android:startY="28"
-                android:endX="80"
-                android:endY="80"
-                android:type="linear">
-                <item android:offset="0.0" android:color="#38BDF8" />
-                <item android:offset="0.5" android:color="#818CF8" />
-                <item android:offset="1.0" android:color="#C084FC" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <!-- Center white core spark -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,43 C54,49 59,54 65,54 C59,54 54,59 54,65 C54,59 49,54 43,54 C49,54 54,49 54,43 Z" />
-    <!-- Secondary small sparkle top right -->
-    <path
-        android:fillColor="#38BDF8"
-        android:pathData="M74,32 C74,36 78,40 82,40 C78,40 74,44 74,48 C74,44 70,40 66,40 C70,40 74,36 74,32 Z" />
-    <!-- Voice Sound Wave Arcs bottom left -->
+
+    <!-- All artwork strictly bounded inside the 66dp safe zone (x: 21..87, y: 21..87) -->
+
+    <!-- Symmetrical Warm Sunlit Yellow (#FFD54F) outer acoustic wave arcs -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#67E8F9"
-        android:strokeWidth="2.5"
+        android:pathData="M29,36 C24.6,43 24.6,53 29,60"
+        android:strokeAlpha="0.88"
+        android:strokeColor="#FFD54F"
         android:strokeLineCap="round"
-        android:pathData="M30,68 C24,60 24,48 30,40" />
+        android:strokeWidth="2.6" />
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#A5B4FC"
-        android:strokeWidth="2.5"
+        android:pathData="M79,36 C83.4,43 83.4,53 79,60"
+        android:strokeAlpha="0.88"
+        android:strokeColor="#FFD54F"
         android:strokeLineCap="round"
-        android:pathData="M24,73 C16,62 16,46 24,35" />
+        android:strokeWidth="2.6" />
+
+    <!-- Symmetrical Warm Sunlit Yellow (#FFD54F) inner acoustic wave arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M35,40 C32,44.6 32,51.4 35,56"
+        android:strokeColor="#FFD54F"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.0" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M73,40 C76,44.6 76,51.4 73,56"
+        android:strokeColor="#FFD54F"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.0" />
+
+    <!-- Bold Electric Cobalt Blue (#3B9EFF) studio microphone capsule -->
+    <path
+        android:fillColor="#3B9EFF"
+        android:pathData="M54,31 C58.42,31 62,34.58 62,39 L62,48 C62,52.42 58.42,56 54,56 C49.58,56 46,52.42 46,48 L46,39 C46,34.58 49.58,31 54,31 Z" />
+
+    <!-- Subtle cream-white studio condenser grille slits -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M50.5,39 L57.5,39 M50.5,43.5 L57.5,43.5 M50.5,48 L57.5,48"
+        android:strokeAlpha="0.55"
+        android:strokeColor="#F2FBF6"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.6" />
+
+    <!-- Studio microphone U-cradle, stem, and balanced pedestal base (#3B9EFF) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M41,47 L41,48 C41,55.18 46.82,61 54,61 C61.18,61 67,55.18 67,48 L67,47"
+        android:strokeColor="#3B9EFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.0" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,61 L54,73"
+        android:strokeColor="#3B9EFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.0" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M45,73 L63,73"
+        android:strokeColor="#3B9EFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.0" />
+
+    <!-- Crisp four-point AI spark accent in Warm Sunlit Yellow (#FFD54F) with cream-white core -->
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M70,24 C70,27.8 72.2,30 76,30 C72.2,30 70,32.2 70,36 C70,32.2 67.8,30 64,30 C67.8,30 70,27.8 70,24 Z" />
+    <path
+        android:fillColor="#F2FBF6"
+        android:pathData="M70,27.6 C70,29.1 70.9,30 72.4,30 C70.9,30 70,30.9 70,32.4 C70,30.9 69.1,30 67.6,30 C69.1,30 70,29.1 70,27.6 Z" />
 </vector>

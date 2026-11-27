@@ -1,5 +1,6 @@
 package com.example.voice
 
+import com.example.ui.*
 import android.content.Context
 import android.media.AudioManager
 import android.os.Bundle
@@ -30,6 +31,19 @@ class SpeechRecognitionCoordinatorTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs = 0L
+        WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs = 0L
+        WakeWordVoiceService.isUiDictationHandoffActive = false
+        WakeWordVoiceService.isForegroundCoordinatorListening = false
+        WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
+        WakeWordVoiceService.isWakeLatchActive = false
+        WakeWordVoiceService.isViewModelWakeHandoffInProgress = false
+        WakeWordVoiceService.isInChatDictationMode = false
+        WakeWordVoiceService.setExternalSpeechRecognizerActive(false, cancelPendingCoordinatorTimers = false)
+        WakeWordVoiceService.setSleepMode(false)
+        WakeWordVoiceService.setBatterySaverPaused(false)
+        WakeWordVoiceService.setIntentionallyPaused(false)
+        WakeWordVoiceService.clearInputFocusPaused()
     }
 
     @Test
@@ -334,22 +348,27 @@ class SpeechRecognitionCoordinatorTest {
             isContinuousModeEnabled = { handsFreeEnabled }
         )
 
-        // Simulate a stale pause state prior to ERROR_CLIENT(5) callback while hands-free is ON
+        // 1. v49.0: While isIntentionallyPaused == true, ERROR_CLIENT(5) and ERROR_UNKNOWN(11) are ignored without spiking recreations/errors
         coordinator.setIntentionallyPaused(true)
         assertTrue(coordinator.isIntentionallyPaused)
         val initialRecreations = coordinator.recognizerRecreationCount
+        coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_CLIENT)
+        coordinator.recognitionListener.onError(11)
+        assertTrue(coordinator.isIntentionallyPaused)
+        assertEquals(initialRecreations, coordinator.recognizerRecreationCount)
+        assertEquals(0, coordinator.errorCount.value)
+        assertFalse(coordinator.hasPendingRestart)
 
-        // Trigger ERROR_CLIENT (5) while handsFreeMode is active
+        // 2. When unpaused and extSrActive == false, ERROR_CLIENT(5) while handsFreeMode is active recreates & schedules debounced restart
+        coordinator.setIntentionallyPaused(false)
+        WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
         coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_CLIENT)
 
-        // 1. Must NOT leave isIntentionallyPaused = true when hands-free is active
         assertFalse(
-            "ERROR_CLIENT(5) must clear isIntentionallyPaused when hands-free mode is active",
+            "ERROR_CLIENT(5) must keep isIntentionallyPaused = false when hands-free mode is active",
             coordinator.isIntentionallyPaused
         )
-        // 2. Must recreate/reset SpeechRecognizer instance before debounced restart
         assertEquals(initialRecreations + 1, coordinator.recognizerRecreationCount)
-        // 3. Must schedule a debounced restart
         assertTrue(
             "ERROR_CLIENT(5) must schedule a debounced restart when hands-free is active",
             coordinator.hasPendingRestart
@@ -1256,8 +1275,10 @@ class SpeechRecognitionCoordinatorTest {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val viewModel = com.example.ui.MainViewModel(app)
         try {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             // 1. Adjust sensitivity threshold to 0.90f (Strict Match) and persist to Jetpack DataStore
             val savedStrict = viewModel.saveWakeWordSensitivityToDataStoreSuspend(0.90f)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             assertEquals(0.90f, savedStrict, 0.001f)
             assertEquals(0.90f, com.example.util.WakeWordDataStoreManager.getWakeWordSensitivity(app), 0.001f)
             assertEquals(0.90f, viewModel.wakeWordSensitivity.value, 0.001f)
@@ -1551,6 +1572,7 @@ class SpeechRecognitionCoordinatorTest {
         shadowApp.grantPermissions(android.Manifest.permission.RECORD_AUDIO)
 
         val viewModel = com.example.ui.MainViewModel(app)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         try {
             // 1. Verify common wake word suggestions & automatic fallback when user does not provide one
             assertTrue(
@@ -1807,6 +1829,7 @@ class SpeechRecognitionCoordinatorTest {
             )
         } finally {
             viewModel.cleanShutdown(null)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         }
     }
 
@@ -3066,7 +3089,8 @@ class SpeechRecognitionCoordinatorTest {
                 WakeWordVoiceService.isExternalSpeechRecognizerActive.value
             )
 
-            // 3. Turn Hands-Free OFF, then tap in-chat mic button -> single-turn dictation must NOT set isPassiveWakeSessionActive
+            // 3. Turn Hands-Free OFF with 0s single-turn silence threshold, then tap in-chat mic button -> single-turn dictation must NOT set isPassiveWakeSessionActive
+            coldStartViewModel.setDictationSilenceThresholdSec(0)
             coldStartViewModel.resetHandsFreeToggleDebounceForTest()
             coldStartViewModel.toggleHandsFreeVoice(enabled = false)
             assertFalse(coldStartViewModel.isHandsFreeActive.value)
@@ -3079,7 +3103,7 @@ class SpeechRecognitionCoordinatorTest {
                 coldStartViewModel.speechRecognitionCoordinator.isPassiveWakeSessionActive
             )
 
-            // When in-chat dictation finishes with ERROR_SPEECH_TIMEOUT or onResults while Hands-Free is OFF,
+            // When in-chat dictation finishes with ERROR_SPEECH_TIMEOUT or onResults while Hands-Free is OFF (0s threshold),
             // it must stop cleanly and NEVER schedule a silence_timeout_loop restart
             coldStartViewModel.speechRecognitionCoordinator.recognitionListener.onError(
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT
@@ -3097,6 +3121,7 @@ class SpeechRecognitionCoordinatorTest {
                 coldStartViewModel.speechLoopUiState.value
             )
         } finally {
+            com.example.util.AppSettingsManager.setDictationSilenceThresholdSec(app, 5)
             coldStartViewModel.cleanShutdown(null)
         }
     }
@@ -3735,10 +3760,11 @@ class SpeechRecognitionCoordinatorTest {
             stagedPartialFromErrorClient
         )
         assertEquals(
-            "Stale SpeechRecognizer must be destroyed/recreated cleanly",
-            recreationBefore + 1,
+            "v49.0: ERROR_CLIENT while extSrActive=true must suppress recognizerRecreationCount spikes while staging dictation",
+            recreationBefore,
             coordinator.recognizerRecreationCount
         )
+        assertEquals(0, coordinator.errorCount.value)
         assertFalse(
             "Must NOT log CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP during dictation ERROR_CLIENT recovery",
             traces.any { it.first == "CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP" }
@@ -3987,8 +4013,895 @@ class SpeechRecognitionCoordinatorTest {
         )
         com.example.util.AppSettingsManager.setUserTurnBufferLimit(app, 5)
     }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp-xxhdpi")
+    fun v49_extSrAcquisitionCancelsPendingTimersBeforeTeardown_andSuppressesError11And5SpikesOnNote20() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(testDispatcher)
+        val chronologicalEvents = mutableListOf<String>()
+        var stagedDictationFromError: String? = null
+
+        val prevServiceTraceCb = WakeWordVoiceService.onDiagnosticTraceCallback
+        WakeWordVoiceService.onDiagnosticTraceCallback = { stage, _ ->
+            chronologicalEvents.add("SERVICE:$stage")
+        }
+
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = scope,
+            mainDispatcher = testDispatcher,
+            isContinuousModeEnabled = { true },
+            isPassiveWakeListeningEnabled = { true },
+            onDictationErrorClientPartialStaged = { staged -> stagedDictationFromError = staged },
+            onDiagnosticTrace = { stage, _ ->
+                chronologicalEvents.add("COORD:$stage")
+            }
+        )
+
+        try {
+            assertEquals(67, com.example.BuildConfig.VERSION_CODE)
+            assertEquals("67.0", com.example.BuildConfig.VERSION_NAME)
+
+            // 1. Queue both SCHEDULE_RESTART_QUEUED and WAKE_TO_DICTATION_HANDOFF_DEFERRED
+            com.example.util.AppSettingsManager.setVoiceResponseDelayMs(context, 220L)
+            coordinator.scheduleDebouncedRestart(delayMs = 1800L, reason = "test_passive_restart")
+            assertTrue(coordinator.hasPendingRestart)
+
+            coordinator.startDictation(userInitiated = false)
+            assertTrue(coordinator.hasPendingWakeHandoffSettle)
+
+            // Also re-queue a restart timer alongside the active wake handoff settle timer
+            coordinator.scheduleDebouncedRestart(delayMs = 1800L, reason = "test_queued_before_ui_mic")
+            assertTrue(coordinator.hasPendingRestart)
+            assertTrue(coordinator.hasPendingWakeHandoffSettle)
+
+            chronologicalEvents.clear()
+            WakeWordVoiceService.resetIdempotentReleaseFlagsForTraceReset()
+
+            // Acquire UI dictation via pauseForUiDictation -> must cancel pending timers BEFORE service teardown!
+            WakeWordVoiceService.pauseForUiDictation(context)
+
+            assertFalse("Pending restartJob must be cancelled before background teardown", coordinator.hasPendingRestart)
+            assertFalse("Pending wake-to-dictation handoff must be cancelled before background teardown", coordinator.hasPendingWakeHandoffSettle)
+
+            val cancelIdx = chronologicalEvents.indexOfFirst { it == "COORD:CANCEL_PENDING_TIMERS_BEFORE_EXT_SR" }
+            val nullifyIdx = chronologicalEvents.indexOfFirst {
+                it == "SERVICE:SERVICE_AUDIORECORD_NULLIFIED" || it == "SERVICE:SERVICE_PAUSED_FOR_UI_MIC"
+            }
+            assertTrue("CANCEL_PENDING_TIMERS_BEFORE_EXT_SR must be logged", cancelIdx >= 0)
+            assertTrue(
+                "Pending coordinator timers must be cancelled BEFORE background recognizer pause/teardown ($chronologicalEvents)",
+                nullifyIdx > cancelIdx
+            )
+
+            // 2. Fire ERROR_UNKNOWN(11) and ERROR_CLIENT(5) while extSrActive == true (including mid-dictation with partial text)
+            val recreationsBaseline = coordinator.recognizerRecreationCount
+            val errorsBaseline = coordinator.errorCount.value
+
+            repeat(5) {
+                coordinator.recognitionListener.onError(11)
+                coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_CLIENT)
+            }
+            assertEquals("totalErrors must NOT spike on ERROR_UNKNOWN(11)/ERROR_CLIENT(5) while extSrActive", errorsBaseline, coordinator.errorCount.value)
+            assertEquals("recreations must NOT spike on ERROR_UNKNOWN(11)/ERROR_CLIENT(5) while extSrActive", recreationsBaseline, coordinator.recognizerRecreationCount)
+
+            // Mid-dictation partial preservation on ERROR_UNKNOWN(11) while extSrActive == true
+            coordinator.setInChatDictationMode(true)
+            val partialBundle = Bundle().apply {
+                putStringArrayList(
+                    SpeechRecognizer.RESULTS_RECOGNITION,
+                    arrayListOf("Verify Galaxy Note 20 5G mic handoff")
+                )
+            }
+            coordinator.recognitionListener.onPartialResults(partialBundle)
+            coordinator.recognitionListener.onError(11)
+
+            assertEquals(
+                "Mid-dictation ERROR_UNKNOWN(11) while extSrActive must preserve staged dictation text",
+                "Verify Galaxy Note 20 5G mic handoff",
+                stagedDictationFromError
+            )
+            assertEquals(errorsBaseline, coordinator.errorCount.value)
+            assertEquals(recreationsBaseline, coordinator.recognizerRecreationCount)
+
+            // 3. Fire ERROR_UNKNOWN(11) and ERROR_CLIENT(5) while isIntentionallyPaused == true
+            coordinator.setIntentionallyPaused(true)
+            WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
+            repeat(5) {
+                coordinator.recognitionListener.onError(11)
+                coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_CLIENT)
+            }
+            assertEquals(errorsBaseline, coordinator.errorCount.value)
+            assertEquals(recreationsBaseline, coordinator.recognizerRecreationCount)
+        } finally {
+            WakeWordVoiceService.onDiagnosticTraceCallback = prevServiceTraceCb
+            com.example.util.AppSettingsManager.setVoiceResponseDelayMs(context, 180L)
+            coordinator.destroy()
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w800dp-h1280dp-xhdpi")
+    fun v49_bluetoothScoDisconnect_schedulesSingle350msDefaultRouteFallback_andResumesAfterUiMicOnIdeaTabGen2() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(testDispatcher)
+        val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        val fakeSrService = android.content.ComponentName(context.packageName, "com.example.voice.FakeV49RecognitionService")
+        val serviceInfo = android.content.pm.ServiceInfo().apply {
+            packageName = fakeSrService.packageName
+            name = fakeSrService.className
+        }
+        val resolveInfo = android.content.pm.ResolveInfo().apply {
+            this.serviceInfo = serviceInfo
+        }
+        shadowPm.addResolveInfoForIntent(android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE), resolveInfo)
+
+        var windowFocused = true
+        val serviceTraces = mutableListOf<Pair<String, String>>()
+        val prevServiceTraceCb = WakeWordVoiceService.onDiagnosticTraceCallback
+        WakeWordVoiceService.onDiagnosticTraceCallback = { stage, details ->
+            serviceTraces.add(stage to details)
+        }
+
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = scope,
+            mainDispatcher = testDispatcher,
+            hasRecordAudioPermission = { true },
+            hasActiveWindowFocus = { windowFocused },
+            isContinuousModeEnabled = { true },
+            isPassiveWakeListeningEnabled = { true }
+        )
+
+        try {
+            // Start passive listening first
+            assertTrue(coordinator.startListening(userInitiated = true))
+            assertTrue(coordinator.isListening.value)
+            assertEquals(SpeechRecognitionCoordinator.SpeechLoopUiState.PASSIVE_LISTENING, coordinator.computeCurrentSpeechLoopUiState())
+
+            // Simulate transient Bluetooth system toast stealing window focus right as SCO disconnects (state=0)
+            windowFocused = false
+            coordinator.setWindowFocused(false)
+            assertTrue(coordinator.isTransientFocusLoss)
+
+            val recreationsBeforeSco = coordinator.recognizerRecreationCount
+            coordinator.handleAudioRouteChanged("ACTION_SCO_AUDIO_STATE_UPDATED(state=0)")
+            // Coalesce check: firing duplicate state=0 must keep a SINGLE debounced 350ms fallback job
+            coordinator.handleAudioRouteChanged("ACTION_SCO_AUDIO_STATE_UPDATED(state=0)")
+
+            assertTrue(coordinator.recognizerRecreationCount > recreationsBeforeSco)
+            assertFalse("Before 350ms elapses, listening must be false", coordinator.isListening.value)
+            assertTrue("Single debounced fallback restart must be queued", coordinator.hasPendingRestart)
+            assertTrue(
+                coordinator.traceHistory.value.any { it.contains("SCO_DISCONNECT_DEBOUNCE_QUEUED") }
+            )
+            assertTrue(
+                coordinator.traceHistory.value.any { it.contains("SCO_DISCONNECT_DEBOUNCED") }
+            )
+
+            // Advance 200ms coalescing debounce window -> 150ms default-route fallback restart is queued
+            testScheduler.advanceTimeBy(200L)
+            testScheduler.runCurrent()
+            assertFalse("Before 150ms post-debounce fallback elapses, listening must be false", coordinator.isListening.value)
+            assertTrue(
+                coordinator.traceHistory.value.any {
+                    it.contains("SCHEDULE_RESTART_QUEUED") &&
+                        it.contains("safeDelayMs=150") &&
+                        it.contains(SpeechRecognitionCoordinator.REASON_SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK)
+                }
+            )
+
+            // Before 350ms total (at 300ms), must not have fired yet
+            testScheduler.advanceTimeBy(100L)
+            testScheduler.runCurrent()
+            assertFalse(coordinator.isListening.value)
+
+            // At 360ms total, must resume startListening() on default route even across transient focus flicker!
+            testScheduler.advanceTimeBy(60L)
+            testScheduler.runCurrent()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(
+                "350ms Bluetooth SCO state=0 fallback must re-arm passive listening instead of stranding listening=false",
+                coordinator.isListening.value
+            )
+
+            // Verify Fix 2c: SERVICE_RESUMED_AFTER_UI_MIC sets allowServiceRestart=true and resumes startListening()
+            // whenever loopState == PASSIVE_LISTENING && !isIntentionallyPaused && !isSleepMode && !listening
+            windowFocused = true
+            coordinator.setWindowFocused(true)
+            coordinator.stopListening(markIntentionallyPaused = false)
+            assertFalse(coordinator.isListening.value)
+            assertFalse(coordinator.isIntentionallyPaused)
+            WakeWordVoiceService.setSleepMode(false)
+            assertEquals(SpeechRecognitionCoordinator.SpeechLoopUiState.PASSIVE_LISTENING, coordinator.computeCurrentSpeechLoopUiState())
+
+            serviceTraces.clear()
+            WakeWordVoiceService.resumeAfterUiDictation(context, restartLoop = false)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertTrue(
+                "SERVICE_RESUMED_AFTER_UI_MIC must log allowServiceRestart=true in PASSIVE_LISTENING when !listening",
+                serviceTraces.any { (stage, details) ->
+                    stage == "SERVICE_RESUMED_AFTER_UI_MIC" && details.contains("allowServiceRestart=true")
+                }
+            )
+            assertTrue(
+                "SERVICE_RESUMED_AFTER_UI_MIC must immediately resume coordinator.startListening() when loopState == PASSIVE_LISTENING && !listening",
+                coordinator.isListening.value
+            )
+
+            // Verify Fix 2d: Scheduled wake-to-dictation handoff timer cancelled immediately on startInChatDictation() AND onReadyForSpeech()
+            com.example.util.AppSettingsManager.setVoiceResponseDelayMs(context, 300L)
+            coordinator.stopListening(markIntentionallyPaused = false)
+            coordinator.startDictation(userInitiated = false)
+            assertTrue("Wake handoff timer must be scheduled initially", coordinator.hasPendingWakeHandoffSettle)
+
+            // Case 2d-1: startInChatDictation() cancels wake handoff timer immediately
+            assertTrue(coordinator.startInChatDictation(userInitiated = true))
+            assertFalse(
+                "startInChatDictation() must immediately cancel any scheduled wake-to-dictation handoff timer",
+                coordinator.hasPendingWakeHandoffSettle
+            )
+            assertEquals(SpeechRecognitionCoordinator.SpeechLoopUiState.DICTATING, coordinator.computeCurrentSpeechLoopUiState())
+
+            // Case 2d-2: onReadyForSpeech() entering DICTATING cancels wake handoff timer immediately
+            coordinator.stopListening(markIntentionallyPaused = false)
+            coordinator.startDictation(userInitiated = false)
+            assertTrue("Wake handoff timer must be scheduled again", coordinator.hasPendingWakeHandoffSettle)
+            coordinator.recognitionListener.onReadyForSpeech(Bundle())
+            assertFalse(
+                "onReadyForSpeech() entering DICTATING must immediately cancel any scheduled wake-to-dictation handoff timer",
+                coordinator.hasPendingWakeHandoffSettle
+            )
+            assertTrue(coordinator.isListening.value)
+            assertEquals(SpeechRecognitionCoordinator.SpeechLoopUiState.DICTATING, coordinator.computeCurrentSpeechLoopUiState())
+        } finally {
+            WakeWordVoiceService.onDiagnosticTraceCallback = prevServiceTraceCb
+            com.example.util.AppSettingsManager.setVoiceResponseDelayMs(context, 180L)
+            coordinator.destroy()
+            shadowPm.removeResolveInfosForIntent(
+                android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE),
+                fakeSrService.packageName
+            )
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w800dp-h1280dp-xhdpi")
+    fun v50_wakeWordSettingsScreenAndSettingsDeduplication_preservesDeterministicRoutingAndVersion50() = runTest {
+        assertEquals(67, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("67.0", com.example.BuildConfig.VERSION_NAME)
+
+        // 1. Single-source AppRoutes & UiRoutingDiagnosticScanner validation for Screen.WakeWordSettings
+        assertEquals("settings/wake_word", com.example.AppRoutes.WAKE_WORD_SETTINGS)
+        assertTrue(com.example.AppRoutes.isValidRoute("settings/wake_word"))
+        assertEquals(
+            "settings/wake_word",
+            with(com.example.AppRoutes) { com.example.Screen.WakeWordSettings.toAppRoute() }
+        )
+
+        val audit = com.example.ui.diagnostics.UiRoutingDiagnosticScanner.runFullAudit(
+            activeScreen = com.example.Screen.WakeWordSettings
+        )
+        assertTrue("All UI route & >=48dp touch-target checks must pass on v51.0", audit.allPassed)
+        assertTrue(audit.checks.any { it.checkId == "route_wake_word_settings" && it.passed })
+        assertTrue(audit.checks.any { it.checkId == "side_nav_wake_word_settings" && it.passed })
+        assertTrue(audit.checks.any { it.checkId == "settings_open_wake_word_settings_button" && it.passed })
+
+        val gatewayEntry = com.example.ui.diagnostics.SettingsSearchMatcher.GENERAL_CARDS["wake_word_gateway"]
+        assertTrue("General Settings must expose single wake_word_gateway entry", gatewayEntry != null)
+        assertFalse(
+            "Duplicate legacy wake cards must be purged from GENERAL_CARDS",
+            com.example.ui.diagnostics.SettingsSearchMatcher.GENERAL_CARDS.containsKey("wake_sensitivity_aliases") ||
+                com.example.ui.diagnostics.SettingsSearchMatcher.GENERAL_CARDS.containsKey("custom_wake_word")
+        )
+
+        // 2. Deterministic origin-aware navigation in MainViewModel
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val viewModel = com.example.ui.MainViewModel(app)
+        try {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            // Case A: Chat(101L) -> Settings -> WakeWordSettings -> Back to Settings -> Back to Chat(101L)
+            viewModel.navigateToScreen(com.example.Screen.Chat(101L))
+            assertEquals(com.example.Screen.Chat(101L), viewModel.currentScreen.value)
+
+            viewModel.navigateToScreen(com.example.Screen.Settings)
+            assertEquals(com.example.Screen.Settings, viewModel.currentScreen.value)
+
+            viewModel.navigateToScreen(com.example.Screen.WakeWordSettings)
+            assertEquals(com.example.Screen.WakeWordSettings, viewModel.currentScreen.value)
+
+            viewModel.navigateBackFromWakeWordSettings()
+            assertEquals(
+                "Entering WakeWordSettings from Settings must return deterministically to Settings",
+                com.example.Screen.Settings,
+                viewModel.currentScreen.value
+            )
+
+            viewModel.navigateBackFromSettings()
+            assertEquals(
+                "Backing out of Settings must return deterministically to originating Chat(101L)",
+                com.example.Screen.Chat(101L),
+                viewModel.currentScreen.value
+            )
+
+            // Case B: Home -> WakeWordSettings (via Drawer / Header) -> Back directly to Home
+            viewModel.navigateToScreen(com.example.Screen.Home)
+            viewModel.navigateToScreen(com.example.Screen.WakeWordSettings)
+            assertEquals(com.example.Screen.WakeWordSettings, viewModel.currentScreen.value)
+
+            viewModel.navigateBackFromWakeWordSettings()
+            assertEquals(
+                "Entering WakeWordSettings from Home must return deterministically to Home",
+                com.example.Screen.Home,
+                viewModel.currentScreen.value
+            )
+
+            // Case C: Chat(101L) -> WakeWordSettings (via Drawer / Overlay) -> Back directly to Chat(101L)
+            viewModel.navigateToScreen(com.example.Screen.Chat(101L))
+            viewModel.navigateToScreen(com.example.Screen.WakeWordSettings)
+            viewModel.navigateBackFromWakeWordSettings()
+            assertEquals(
+                "Entering WakeWordSettings from Chat must return deterministically to Chat(101L)",
+                com.example.Screen.Chat(101L),
+                viewModel.currentScreen.value
+            )
+        } finally {
+            viewModel.cleanShutdown(null)
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp-xxhdpi")
+    fun v52_serviceResumedAfterUiMicDeadlockFix_preferBuiltInMicLock_andCriticalBattery15PctPauseResume() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(testDispatcher)
+        val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        val fakeSrService = android.content.ComponentName(context.packageName, "com.example.voice.FakeV52RecognitionService")
+        val serviceInfo = android.content.pm.ServiceInfo().apply {
+            packageName = fakeSrService.packageName
+            name = fakeSrService.className
+        }
+        val resolveInfo = android.content.pm.ResolveInfo().apply {
+            this.serviceInfo = serviceInfo
+        }
+        shadowPm.addResolveInfoForIntent(android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE), resolveInfo)
+
+        var preferBuiltInMic = true
+        val serviceTraces = mutableListOf<Pair<String, String>>()
+        val prevServiceTraceCb = WakeWordVoiceService.onDiagnosticTraceCallback
+        WakeWordVoiceService.onDiagnosticTraceCallback = { stage, details ->
+            serviceTraces.add(stage to details)
+        }
+
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = scope,
+            mainDispatcher = testDispatcher,
+            hasRecordAudioPermission = { true },
+            hasActiveWindowFocus = { true },
+            isContinuousModeEnabled = { true },
+            isPassiveWakeListeningEnabled = { true },
+            preferBuiltInMicProvider = { preferBuiltInMic }
+        )
+
+        try {
+            // 1. SERVICE_RESUMED_AFTER_UI_MIC capture deadlock fix when coordinatorOwnsMic == true && !listening
+            WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
+            WakeWordVoiceService.setSleepMode(false)
+            WakeWordVoiceService.pauseForUiDictation(context)
+            WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
+            assertTrue(WakeWordVoiceService.isUiDictationHandoffActive)
+            assertTrue(WakeWordVoiceService.isExternalSpeechRecognizerActive.value)
+            assertFalse(coordinator.isListening.value)
+
+            val recreationsBeforeResume = coordinator.recognizerRecreationCount
+            serviceTraces.clear()
+
+            // Even when caller passes restartLoop = false and coordinatorOwnsMic == true,
+            // hardware capture is NOT listening (!listening), so resumeAfterUiDictation MUST force re-arm!
+            WakeWordVoiceService.resumeAfterUiDictation(context, restartLoop = false)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertFalse("UI dictation handoff latch must be cleared", WakeWordVoiceService.isUiDictationHandoffActive)
+            assertTrue(
+                "Coordinator must immediately re-arm passive listening even when coordinatorOwnsMic == true",
+                coordinator.isListening.value
+            )
+            assertTrue(
+                "Coordinator must log SERVICE_RESUMED_FORCE_REARM (${coordinator.traceHistory.value})",
+                coordinator.traceHistory.value.any { it.contains("SERVICE_RESUMED_FORCE_REARM") }
+            )
+            assertTrue(
+                "WakeWordVoiceService must log coordinatorResumed=true ($serviceTraces)",
+                serviceTraces.any { (stage, details) ->
+                    stage == "SERVICE_RESUMED_AFTER_UI_MIC" &&
+                        details.contains("allowServiceRestart=true") &&
+                        details.contains("coordinatorResumed=true")
+                }
+            )
+            assertTrue(
+                "Recognizer recreations must remain bounded across SERVICE_RESUMED_AFTER_UI_MIC",
+                coordinator.recognizerRecreationCount - recreationsBeforeResume <= 1
+            )
+
+            // 2. preferBuiltInMic == true ignores Bluetooth SCO connect (state=1) & noisy swaps without tearing down recognizer
+            val recreationsBeforeBtConnect = coordinator.recognizerRecreationCount
+            coordinator.handleAudioRouteChanged("ACTION_SCO_AUDIO_STATE_UPDATED(state=1)")
+            coordinator.handleAudioRouteChanged("ACTION_AUDIO_BECOMING_NOISY")
+            assertTrue("Built-in mic lock must keep listening active during BT SCO connect", coordinator.isListening.value)
+            assertEquals(
+                "Built-in mic lock must NOT recreate recognizer on BT SCO connect",
+                recreationsBeforeBtConnect,
+                coordinator.recognizerRecreationCount
+            )
+            assertTrue(
+                coordinator.traceHistory.value.any { it.contains("AUDIO_ROUTE_IGNORED_BUILTIN_LOCKED") }
+            )
+
+            // Explicit SCO state=0 disconnect still preserves the 350ms default route fallback
+            coordinator.handleAudioRouteChanged("ACTION_SCO_AUDIO_STATE_UPDATED(state=0)")
+            assertTrue(coordinator.hasPendingRestart)
+            testScheduler.advanceTimeBy(360L)
+            testScheduler.runCurrent()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(coordinator.isListening.value)
+
+            // 3. Critical battery <= 15% unplugged pauses passive wake listening, and plugging in charger auto-resumes
+            coordinator.evaluateCriticalBatteryState(batteryPct = 15, isCharging = false)
+            assertTrue("15% unplugged must activate critical battery pause", coordinator.isCriticallyLowBatteryPaused.value)
+            assertFalse("Passive wake listening must stop at <= 15% unplugged", coordinator.isListening.value)
+            assertTrue(coordinator.traceHistory.value.any { it.contains("BATTERY_CRITICAL_WAKE_PAUSED") })
+
+            coordinator.evaluateCriticalBatteryState(batteryPct = 15, isCharging = true)
+            testScheduler.advanceTimeBy(250L)
+            testScheduler.runCurrent()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse("Plugging into charger must clear critical battery pause", coordinator.isCriticallyLowBatteryPaused.value)
+            assertTrue("Passive wake listening must auto-resume when charging", coordinator.isListening.value)
+            assertTrue(coordinator.traceHistory.value.any { it.contains("BATTERY_RECOVERED_WAKE_RESUMED") })
+        } finally {
+            WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
+            WakeWordVoiceService.onDiagnosticTraceCallback = prevServiceTraceCb
+            coordinator.destroy()
+            shadowPm.removeResolveInfosForIntent(
+                android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE),
+                fakeSrService.packageName
+            )
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp-xxhdpi")
+    fun v56_silenceThresholdReanchoring_continuationCapAutoFinalize_andSrTraceRingBuffer() = runTest {
+        assertEquals(67, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("67.0", com.example.BuildConfig.VERSION_NAME)
+        assertEquals("com.aistudio.geminiwake.vztrkq", com.example.BuildConfig.APPLICATION_ID)
+
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(testDispatcher)
+        var simulatedClockMs = 200_000L
+        var passiveEnabled = false
+        val finalizedMessages = mutableListOf<String>()
+
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = scope,
+            mainDispatcher = testDispatcher,
+            clockMs = { simulatedClockMs },
+            hasRecordAudioPermission = { true },
+            hasActiveWindowFocus = { true },
+            isContinuousModeEnabled = { passiveEnabled },
+            isPassiveWakeListeningEnabled = { passiveEnabled },
+            onFinalTranscripts = { finals ->
+                finalizedMessages.add(finals.first())
+                true
+            }
+        )
+
+        try {
+            coordinator.clearTraceHistory()
+            coordinator.setWindowFocused(true)
+
+            // 1. Re-anchor silence thresholds across PAUSED_OR_IDLE -> PASSIVE_LISTENING -> WAKE_HANDOFF -> DICTATING
+            assertEquals(
+                SpeechRecognitionCoordinator.SpeechLoopUiState.PAUSED_OR_IDLE,
+                coordinator.speechLoopUiState.value
+            )
+            assertEquals(2500L, coordinator.anchoredSilenceThresholds.value.partialFloorMs)
+            assertEquals(3000L, coordinator.anchoredSilenceThresholds.value.possiblyCompleteMs)
+            assertEquals(5000L, coordinator.anchoredSilenceThresholds.value.completeMs)
+
+            passiveEnabled = true
+            coordinator.setSleeping(false)
+            assertEquals(
+                SpeechRecognitionCoordinator.SpeechLoopUiState.PASSIVE_LISTENING,
+                coordinator.speechLoopUiState.value
+            )
+
+            // Trigger WAKE_HANDOFF via non-user startDictation
+            com.example.util.AppSettingsManager.setVoiceResponseDelayMs(context, 180L)
+            coordinator.startDictation(userInitiated = false)
+            assertEquals("WAKE_HANDOFF", coordinator.anchoredSilenceThresholds.value.anchorStateLabel)
+            assertEquals(2500L, coordinator.anchoredSilenceThresholds.value.partialFloorMs)
+            assertEquals(5500L, coordinator.anchoredSilenceThresholds.value.possiblyCompleteMs)
+            assertEquals(6500L, coordinator.anchoredSilenceThresholds.value.completeMs)
+
+            advanceTimeBy(200L)
+            runCurrent()
+            val dictationIntent = coordinator.createRecognizerIntent(forDictation = true)
+            assertEquals(
+                5500L,
+                dictationIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
+            )
+            assertEquals(
+                6500L,
+                dictationIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
+            )
+
+            // 2. Reject dictation continuation loops while awaiting model/TTS completion
+            coordinator.setProcessingState(true, lockForActiveTurn = true)
+            coordinator.scheduleRestart(
+                delayMs = SpeechRecognitionCoordinator.SILENCE_TIMEOUT_ROLLOVER_DELAY_MS,
+                reason = SpeechRecognitionCoordinator.REASON_DICTATION_PHRASE_CONTINUATION
+            )
+            val traceSnapshotAfterReject = SpeechRecognitionCoordinator.getLatestSrTraceRingBufferSnapshot()
+            assertTrue(
+                "Must log DICTATION_CONTINUATION_BYPASS_REJECTED_PROCESSING when awaiting model/TTS completion",
+                traceSnapshotAfterReject.any { it.contains("DICTATION_CONTINUATION_BYPASS_REJECTED_PROCESSING") }
+            )
+            assertTrue(
+                "Must log SPEECH_LOOP_UI_STATE_TRANSITION in [SR-Trace] companion ring buffer",
+                traceSnapshotAfterReject.any { it.contains("SPEECH_LOOP_UI_STATE_TRANSITION") }
+            )
+
+            // Unlock processing and verify 21st continuation bypass auto-finalizes & dispatches accumulated transcript
+            coordinator.isTurnProcessingLocked = false
+            coordinator.cancelProcessingWatchdog(reason = "turn_complete_in_test")
+            coordinator.setProcessingState(false)
+            coordinator.setInChatDictationMode(true)
+            for (i in 1..SpeechRecognitionCoordinator.MAX_DICTATION_CONTINUATION_BYPASSES) {
+                simulatedClockMs += 200L
+                val bundle = Bundle().apply {
+                    putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("chunk_$i"))
+                }
+                coordinator.recognitionListener.onResults(bundle)
+                runCurrent()
+            }
+            assertEquals(SpeechRecognitionCoordinator.MAX_DICTATION_CONTINUATION_BYPASSES, coordinator.consecutiveDictationContinuationBypasses)
+            assertTrue("20th segment stays buffered without finalizing early", finalizedMessages.isEmpty())
+
+            // 21st continuation exceeds MAX_DICTATION_CONTINUATION_BYPASSES -> auto-finalizes & sends!
+            simulatedClockMs += 200L
+            val bundle21 = Bundle().apply {
+                putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("chunk_21"))
+            }
+            coordinator.recognitionListener.onResults(bundle21)
+            runCurrent()
+
+            assertTrue(
+                "21st continuation cap exhaustion must auto-finalize and send accumulated transcript",
+                finalizedMessages.any { it.contains("chunk_1") && it.contains("chunk_21") }
+            )
+            val srRingBuffer = SpeechRecognitionCoordinator.getLatestSrTraceRingBufferSnapshot()
+            assertTrue(srRingBuffer.any { it.contains("DICTATION_CONTINUATION_BYPASS_CAPPED") })
+
+            // 3. Verify DiagnosticsUnifiedLogExporter surfaces [SR-Trace] Ring Buffer even standalone
+            val unifiedReport = com.example.ui.components.DiagnosticsUnifiedLogExporter.buildUnifiedDiagnosticLog(context)
+            assertTrue(unifiedReport.contains("--- [SR-Trace] Ring Buffer"))
+            assertTrue(unifiedReport.contains("DICTATION_CONTINUATION_BYPASS_CAPPED"))
+            assertTrue(unifiedReport.contains("SPEECH_LOOP_UI_STATE_TRANSITION"))
+        } finally {
+            coordinator.destroy()
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp-xxhdpi")
+    fun v65_scoDisconnectBurstDebounce_immediateWatchdogAbort_forcedBuiltInMic_andAbortGuardDiagnostics() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(testDispatcher)
+        val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        val fakeSrService = android.content.ComponentName(context.packageName, "com.example.voice.FakeV65RecognitionService")
+        val serviceInfo = android.content.pm.ServiceInfo().apply {
+            packageName = fakeSrService.packageName
+            name = fakeSrService.className
+        }
+        val resolveInfo = android.content.pm.ResolveInfo().apply {
+            this.serviceInfo = serviceInfo
+        }
+        shadowPm.addResolveInfoForIntent(android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE), resolveInfo)
+
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = scope,
+            mainDispatcher = testDispatcher,
+            hasRecordAudioPermission = { true },
+            hasActiveWindowFocus = { true },
+            isContinuousModeEnabled = { true },
+            isPassiveWakeListeningEnabled = { true },
+            preferBuiltInMicProvider = { true }
+        )
+
+        try {
+            assertTrue(coordinator.startListening(userInitiated = true))
+            assertTrue(coordinator.isListening.value)
+
+            // Simulate orphaned 15s processingWatchdog + stale suspension right as a 4x SCO disconnect burst hits
+            coordinator.setProcessingState(true, lockForActiveTurn = true)
+            WakeWordVoiceService.setHandsFreeSuspendedForStopSendOrTts(true, "stale_pre_sco_send")
+            assertTrue(coordinator.hasPendingProcessingWatchdog)
+            assertTrue(coordinator.isProcessing)
+
+            coordinator.clearTraceHistory()
+            val baselineFallbackCount = coordinator.scoDisconnectDebounceCount
+
+            // 4 rapid SCO disconnect events within 38ms -> debounced over 200ms into 1 single built-in re-bind
+            coordinator.handleAudioRouteChanged("ACTION_SCO_AUDIO_STATE_UPDATED(state=0)")
+            testScheduler.advanceTimeBy(12L)
+            testScheduler.runCurrent()
+            coordinator.handleAudioRouteChanged("ACTION_SCO_AUDIO_STATE_UPDATED(state=0)")
+            testScheduler.advanceTimeBy(13L)
+            testScheduler.runCurrent()
+            coordinator.handleAudioRouteChanged("ACTION_SCO_AUDIO_STATE_UPDATED(state=0)")
+            testScheduler.advanceTimeBy(13L)
+            testScheduler.runCurrent()
+            coordinator.handleAudioRouteChanged("ACTION_SCO_AUDIO_STATE_UPDATED(state=0)")
+
+            // Safeguard 1: processingWatchdog and orphaned processing/suspension must be aborted IMMEDIATELY on SCO disconnect
+            assertFalse(
+                "15s processingWatchdog must be aborted immediately during SCO re-bind",
+                coordinator.hasPendingProcessingWatchdog
+            )
+            assertFalse(
+                "Orphaned isProcessing must be cleared immediately during SCO re-bind",
+                coordinator.isProcessing
+            )
+            assertFalse(
+                "Orphaned turn lock must be cleared immediately during SCO re-bind",
+                coordinator.isTurnProcessingLocked
+            )
+            assertFalse(
+                "Stale handsFreeSuspendedForStopSendOrTts must be cleared during SCO re-bind",
+                WakeWordVoiceService.isHandsFreeSuspendedForStopSendOrTts
+            )
+            assertTrue(
+                coordinator.traceHistory.value.any { it.contains("SCO_DISCONNECT_WATCHDOG_ABORTED") }
+            )
+
+            // Safeguard 2: 3 duplicate bounces coalesced
+            assertEquals(3, coordinator.scoDisconnectDebounceCount - baselineFallbackCount)
+            assertTrue(coordinator.traceHistory.value.any { it.contains("SCO_DISCONNECT_DEBOUNCED") })
+
+            // Advance 200ms debounce + 150ms post-debounce fallback -> forced built-in re-bind succeeds even with preferBuiltInMic=true & continuous=true
+            testScheduler.advanceTimeBy(360L)
+            testScheduler.runCurrent()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertTrue(
+                coordinator.traceHistory.value.any { it.contains("SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED") }
+            )
+            assertFalse(
+                "SCO disconnect fallback must NEVER be skipped just because continuous=true",
+                coordinator.traceHistory.value.any { it.contains("SCHEDULE_RESTART_SKIPPED") }
+            )
+            assertTrue(
+                "Passive listening must re-bind cleanly onto built-in mic after SCO burst",
+                coordinator.isListening.value
+            )
+
+            // Diagnostic transparency check: explicit guard= token must be logged on START_LISTENING_ABORTED
+            coordinator.stopListening(markIntentionallyPaused = true)
+            coordinator.clearTraceHistory()
+            assertFalse(coordinator.startListening(userInitiated = false))
+            assertEquals("manualStopLatched=true", coordinator.diagnoseAbortGuardReason(forUserInitiated = false))
+            assertTrue(
+                coordinator.traceHistory.value.any {
+                    it.contains("START_LISTENING_ABORTED") && it.contains("guard=manualStopLatched=true")
+                }
+            )
+        } finally {
+            WakeWordVoiceService.setHandsFreeSuspendedForStopSendOrTts(false, "v65_test_cleanup")
+            coordinator.destroy()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            shadowPm.removeResolveInfosForIntent(
+                android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE),
+                fakeSrService.packageName
+            )
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp-xxhdpi")
+    fun v67_internalDialogWindowFocusLossWhileResumed_neverPausesDictation_andLogsIgnoredTrace() {
+        assertEquals(67, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("67.0", com.example.BuildConfig.VERSION_NAME)
+
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val viewModel = com.example.ui.MainViewModel(app)
+        viewModel.setPermissionGrantedOverrideForTest(true)
+        try {
+            viewModel.navigateToScreen(com.example.Screen.Chat(101L))
+            viewModel.onAppForegrounded()
+            viewModel.onAppResumed()
+            viewModel.onWindowFocusChanged(true)
+            assertTrue(viewModel.isActivityResumed)
+
+            val started = viewModel.toggleInChatDictation()
+            assertTrue("In-chat dictation must start cleanly", started)
+            val coordinator = viewModel.speechRecognitionCoordinator
+            assertTrue(coordinator.isInChatDictationMode)
+            assertTrue(coordinator.isListening.value)
+
+            coordinator.clearTraceHistory()
+            // Simulate opening an internal Compose AlertDialog / ModalBottomSheet / summary sheet
+            // which fires onWindowFocusChanged(false) while MainActivity remains RESUMED.
+            viewModel.onWindowFocusChanged(false)
+
+            assertTrue(
+                "Internal dialog focus loss while Activity is resumed must keep hasWindowFocus=true",
+                viewModel.hasWindowFocus.value
+            )
+            assertFalse(
+                "Internal dialog focus loss while Activity is resumed must NOT set isTransientFocusLoss",
+                coordinator.isTransientFocusLoss
+            )
+            assertFalse(
+                "Internal dialog focus loss while Activity is resumed must NOT pause recognizer",
+                coordinator.isIntentionallyPaused
+            )
+            assertTrue(
+                "In-chat dictation must remain active across internal dialog focus loss",
+                coordinator.isInChatDictationMode && coordinator.isListening.value
+            )
+            assertTrue(
+                "Must log WINDOW_FOCUS_LOSS_IGNORED_ACTIVITY_RESUMED",
+                coordinator.traceHistory.value.any { it.contains("WINDOW_FOCUS_LOSS_IGNORED_ACTIVITY_RESUMED") }
+            )
+
+            // Now simulate genuine Activity pause/backgrounding -> focus loss is respected normally
+            viewModel.onAppPaused()
+            assertFalse(viewModel.isActivityResumed)
+            viewModel.onWindowFocusChanged(false)
+            assertFalse(viewModel.hasWindowFocus.value)
+        } finally {
+            viewModel.cleanShutdown(null)
+        }
+    }
+
+    @Test
+    fun v67_pausedEngine_rejectsScheduleRestart_andSuppressesErrorClient5AndNoMatch7AndLateReadyPingPong() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(testDispatcher)
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = scope,
+            mainDispatcher = testDispatcher,
+            hasRecordAudioPermission = { true },
+            hasActiveWindowFocus = { true },
+            isContinuousModeEnabled = { true },
+            isPassiveWakeListeningEnabled = { true }
+        )
+
+        try {
+            assertTrue(coordinator.startInChatDictation(userInitiated = true))
+            assertTrue(coordinator.isInChatDictationMode)
+            assertTrue(coordinator.isListening.value)
+
+            // Mark engine paused while dictating (reproducing the Fix B race window)
+            coordinator.setIntentionallyPaused(true)
+            assertTrue(coordinator.isPausedOrHaltedForRestart())
+            assertFalse(coordinator.hasPendingRestart)
+
+            val baselineRecreations = coordinator.recognizerRecreationCount
+            coordinator.clearTraceHistory()
+
+            // 1. scheduleRestart / scheduleDebouncedRestart must reject immediately when paused
+            coordinator.scheduleRestart(
+                delayMs = SpeechRecognitionCoordinator.SILENCE_TIMEOUT_ROLLOVER_DELAY_MS,
+                reason = SpeechRecognitionCoordinator.REASON_DICTATION_PHRASE_CONTINUATION
+            )
+            coordinator.scheduleDebouncedRestart(delayMs = 500L, reason = "paused_ping_pong_probe")
+            assertFalse(
+                "scheduleRestart/scheduleDebouncedRestart must NEVER queue restarts while paused",
+                coordinator.hasPendingRestart
+            )
+            assertTrue(
+                coordinator.traceHistory.value.any { it.contains("SCHEDULE_RESTART_REJECTED_PAUSED") }
+            )
+
+            // 2. Simultaneous ERROR_NO_MATCH(7) + ERROR_CLIENT(5) + late onReadyForSpeech must NOT ping-pong or recreate
+            repeat(5) {
+                coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_NO_MATCH)
+                coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_CLIENT)
+                coordinator.recognitionListener.onReadyForSpeech(Bundle())
+            }
+            advanceTimeBy(2_000L)
+            runCurrent()
+
+            assertFalse(
+                "Paused engine must NEVER queue a pending restart after ERROR_NO_MATCH(7)/ERROR_CLIENT(5)",
+                coordinator.hasPendingRestart
+            )
+            assertFalse(
+                "Paused engine must NEVER flip isListening back to true on late onReadyForSpeech",
+                coordinator.isListening.value
+            )
+            assertEquals(
+                "Paused engine must NEVER spiral recognizer recreations",
+                baselineRecreations,
+                coordinator.recognizerRecreationCount
+            )
+            assertEquals(0, coordinator.errorCount.value)
+        } finally {
+            coordinator.destroy()
+        }
+    }
+
+    @Test
+    fun v67_wakeWordVoiceServiceHostsSingleSpeechRecognizer_andStreamsEventsToCoordinator() = runTest {
+        val serviceController = org.robolectric.Robolectric.buildService(
+            WakeWordVoiceService::class.java,
+            android.content.Intent(context, WakeWordVoiceService::class.java)
+        )
+        val service = serviceController.create().get()
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(testDispatcher)
+        val partialsReceived = mutableListOf<String>()
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = scope,
+            mainDispatcher = testDispatcher,
+            hasRecordAudioPermission = { true },
+            hasActiveWindowFocus = { true },
+            isContinuousModeEnabled = { true },
+            isPassiveWakeListeningEnabled = { true },
+            onPartialTranscripts = { candidates ->
+                partialsReceived.addAll(candidates)
+            }
+        )
+
+        try {
+            assertFalse(WakeWordVoiceService.hasActiveServiceSpeechRecognizer)
+            assertTrue(coordinator.startListening(userInitiated = true))
+            assertTrue(
+                "WakeWordVoiceService must host the active SpeechRecognizer instance",
+                WakeWordVoiceService.hasActiveServiceSpeechRecognizer
+            )
+            assertTrue(coordinator.hasActiveRecognizerInstance)
+
+            val serviceState = WakeWordVoiceService.serviceRecognitionState.value
+            assertTrue(serviceState.isCoordinatorDriven)
+            assertTrue(serviceState.hasActiveRecognizer)
+            assertTrue(serviceState.isListening)
+            assertEquals(coordinator.currentActiveSessionId, serviceState.activeSessionId)
+
+            // Emit driver callbacks through WakeWordVoiceService -> SharedFlow<ServiceSpeechEvent> -> Coordinator
+            service.serviceRecognitionListener.onReadyForSpeech(Bundle())
+            service.serviceRecognitionListener.onRmsChanged(4.75f)
+            val partialBundle = Bundle().apply {
+                putStringArrayList(
+                    SpeechRecognizer.RESULTS_RECOGNITION,
+                    arrayListOf("open diagnostic log")
+                )
+            }
+            service.serviceRecognitionListener.onPartialResults(partialBundle)
+            runCurrent()
+
+            assertEquals(4.75f, coordinator.liveRmsDb.value, 0.01f)
+            assertEquals(listOf("open diagnostic log"), partialsReceived)
+
+            coordinator.destroy()
+            assertFalse(
+                "Destroying coordinator must release the service-hosted SpeechRecognizer",
+                WakeWordVoiceService.hasActiveServiceSpeechRecognizer
+            )
+            assertFalse(coordinator.hasActiveRecognizerInstance)
+        } finally {
+            coordinator.destroy()
+            serviceController.destroy()
+        }
+    }
 }
-
-
-
-

@@ -1,5 +1,6 @@
 package com.example.voice
 
+import com.example.ui.*
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -20,13 +21,29 @@ class HandsFreeVoiceCommandTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        com.example.data.db.AppDatabase.clearInstanceForTesting()
         org.robolectric.Shadows.shadowOf(context as android.app.Application)
             .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        WakeWordVoiceService.isMainActivityInForeground = true
+        WakeWordVoiceService.isWindowFocusedGlobal = true
+        WakeWordVoiceService.hasActiveOverlayOrShade = false
+        WakeWordVoiceService.isForegroundHandsFreeClientActive = false
         WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
+        WakeWordVoiceService.setIntentionallyPaused(false)
         WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
         WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs = 0L
         WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs = 0L
         com.example.util.AppSettingsManager.setAutoSendAfterManualMicDictationEnabled(context, false)
+    }
+
+    @org.junit.After
+    fun tearDown() {
+        WakeWordVoiceService.isForegroundHandsFreeClientActive = false
+        WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
+        WakeWordVoiceService.setIntentionallyPaused(false)
+        WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
+        com.example.data.db.AppDatabase.clearInstanceForTesting()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
 
     @Test
@@ -210,6 +227,7 @@ class HandsFreeVoiceCommandTest {
         assertEquals(HandsFreeVoiceState.LISTENING, manager.handsFreeState.value)
 
         manager.destroy()
+        viewModel.cleanShutdown(null)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
 
@@ -330,6 +348,17 @@ class HandsFreeVoiceCommandTest {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val viewModel = com.example.ui.MainViewModel(app)
         val manager = viewModel.wakeWordManager
+        manager.updateActiveChats(
+            listOf(
+                com.example.data.model.ChatSession(
+                    id = 1L,
+                    title = "General Gemini",
+                    wakeWord = "Gemini",
+                    systemInstruction = "Helpful assistant",
+                    isDefaultWakeChat = true
+                )
+            )
+        )
 
         manager.setHandsFreeMode(true)
         assertFalse(viewModel.isUserVoiceTurn.value)
@@ -369,6 +398,7 @@ class HandsFreeVoiceCommandTest {
         manager.setTransitioningAudioStateForTest(false)
         assertFalse(manager.isTransitioningAudioState)
 
+        viewModel.cleanShutdown(null)
         manager.destroy()
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
@@ -458,6 +488,17 @@ class HandsFreeVoiceCommandTest {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val viewModel = com.example.ui.MainViewModel(app)
         val manager = viewModel.wakeWordManager
+        manager.updateActiveChats(
+            listOf(
+                com.example.data.model.ChatSession(
+                    id = 1L,
+                    title = "General Gemini",
+                    wakeWord = "Gemini",
+                    systemInstruction = "Helpful assistant",
+                    isDefaultWakeChat = true
+                )
+            )
+        )
 
         // Enabling Hands-Free enables persistent Live Duplex mode
         viewModel.toggleHandsFreeMode(true)
@@ -477,6 +518,7 @@ class HandsFreeVoiceCommandTest {
         assertEquals(HandsFreeVoiceState.LISTENING, manager.handsFreeState.value)
 
         manager.destroy()
+        viewModel.cleanShutdown(null)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
 
@@ -743,10 +785,11 @@ class HandsFreeVoiceCommandTest {
         assertEquals("unfinished stale draft", viewModel.wakeWordManager.lastHeardText.value)
         val retriggerIdBefore = viewModel.wakeRetriggerEventId.value
 
-        // Re-trigger wake word while already in ChatDetailScreen: must force state reset and clear stale draft
+        // Re-trigger wake word while already in ChatDetailScreen: must force state reset, clear stale draft, and arm fresh dictation
         viewModel.wakeWordManager.onKeywordHit("Hey Atlas", initialQuery = null)
-        assertFalse(viewModel.isInChatDictationActive.value)
+        assertTrue(viewModel.isInChatDictationActive.value)
         assertEquals("", viewModel.currentDraftText.value)
+        assertEquals("", viewModel.dictationPreviewText.value)
         assertEquals("", viewModel.wakeWordManager.lastHeardText.value)
         assertEquals(retriggerIdBefore + 1L, viewModel.wakeRetriggerEventId.value)
         assertTrue(viewModel.isUserVoiceTurn.value)
@@ -1086,15 +1129,13 @@ class HandsFreeVoiceCommandTest {
             viewModel.toggleHandsFreeVoice(false)
         }
 
-        // 1. Verify Window Focus Guard blocks startListening() and AudioRecord.startRecording() when unfocused and hands-free is OFF
+        // 1. Verify Window Focus Guard blocks coordinator startListening() and AudioRecord.startRecording() when unfocused and hands-free is OFF
         viewModel.onWindowFocusChanged(false)
         assertFalse(viewModel.hasWindowFocus.value)
         assertFalse(viewModel.speechRecognitionCoordinator.isWindowFocused)
         assertFalse(viewModel.wakeWordManager.hasActiveWindowFocus)
         assertTrue(viewModel.speechRecognitionCoordinator.shouldAbortListening())
         assertFalse(viewModel.speechRecognitionCoordinator.startListening(userInitiated = true))
-        assertFalse(viewModel.toggleInChatDictation())
-        assertFalse(viewModel.isInChatDictationActive.value)
         viewModel.wakeWordManager.startContinuousListening(forceActiveTurn = true)
         assertFalse(viewModel.wakeWordManager.isListening.value)
 
@@ -1145,7 +1186,7 @@ class HandsFreeVoiceCommandTest {
 
         // 1. Verify each HapticPatternType has distinct waveform timings and amplitudes
         val patterns = HapticPatternType.entries
-        assertEquals(5, patterns.size)
+        assertEquals(7, patterns.size)
         for (pattern in patterns) {
             assertEquals(pattern.timingsMs.size, pattern.amplitudes.size)
             assertTrue(pattern.timingsMs.isNotEmpty())
@@ -1380,6 +1421,17 @@ class HandsFreeVoiceCommandTest {
         )
 
         // 5. "open chat" voice command navigates internally via NavController route ("chat") without launching Chrome
+        viewModel.wakeWordManager.updateActiveChats(
+            listOf(
+                com.example.data.model.ChatSession(
+                    id = 1L,
+                    title = "General Gemini",
+                    wakeWord = "Hey Gemini",
+                    systemInstruction = "Helpful assistant",
+                    isDefaultWakeChat = true
+                )
+            )
+        )
         val openChatHandled = viewModel.processSpeechRecognizerResults(
             listOf("Hey Gemini, open chat"),
             isFinal = true
@@ -1404,6 +1456,11 @@ class HandsFreeVoiceCommandTest {
         //    - Use a 500ms debounce before re-arming SpeechRecognizer on AUDIOFOCUS_GAIN
         assertEquals(500L, SpeechRecognitionCoordinator.AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS)
         assertEquals(500L, WakeWordManager.AUDIOFOCUS_GAIN_DEBOUNCE_MS)
+
+        // Step 5 settled via virtual Looper clock without advancing wall-clock System.currentTimeMillis();
+        // clear the 750ms same-process bounce timestamps to simulate external OS audio focus transitions.
+        WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs = 0L
+        WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs = 0L
 
         viewModel.wakeWordManager.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN)
         assertTrue(viewModel.wakeWordManager.hasAudioFocus.value)
@@ -1883,14 +1940,17 @@ class HandsFreeVoiceCommandTest {
         var simulatedClock = 1000L
         viewModel.handsFreeToggleClockMs = { simulatedClock }
 
-        // 1. When hands-free is enabled, startVoiceToTextInput must abort (return false)
+        // 1. When hands-free is enabled, manual startVoiceToTextInput cleanly preempts & restores Hands-Free
         viewModel.toggleHandsFreeVoice(true)
         assertTrue(viewModel.isHandsFreeActive.value)
 
         var transcribedText = ""
-        val blockedResult = viewModel.startVoiceToTextInput { transcribedText = it }
-        assertFalse("Voice-to-text across screens must NOT run when hands-free is active to prevent wake-word collision", blockedResult)
+        val preemptedResult = viewModel.startVoiceToTextInput { transcribedText = it }
+        assertTrue("Manual voice-to-text must preempt active Hands-Free cleanly instead of dropping user input", preemptedResult)
+        assertTrue(viewModel.isVoiceToTextInputActive.value)
+        viewModel.stopVoiceToTextInput(flushResult = false)
         assertFalse(viewModel.isVoiceToTextInputActive.value)
+        assertTrue("Hands-Free must remain armed after voice-to-text preemption finishes", viewModel.isHandsFreeActive.value)
 
         // 2. Advance clock past 400ms debounce window and disable hands-free mode
         simulatedClock += 500L

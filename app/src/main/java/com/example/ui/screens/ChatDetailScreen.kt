@@ -1,11 +1,13 @@
 package com.example.ui.screens
 
+import com.example.ui.*
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -21,7 +23,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,9 +35,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -43,6 +50,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -57,6 +65,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -74,6 +83,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Workspaces
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.foundation.Image
@@ -106,6 +116,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -128,9 +139,12 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.launch
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -148,6 +162,9 @@ import androidx.compose.material.icons.filled.Folder
 import com.example.ui.components.SubtleWakeWordWaveformPill
 import com.example.ui.components.VoiceWaveformVisualizer
 import com.example.ui.components.WakeWordListeningStatusBanner
+import com.example.ui.components.ForceImeSendActionScope
+import com.example.ui.components.handleEnterToSend
+import com.example.ui.components.isPlainEnterKey
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
 import com.example.coupler.StagedImageInfo
@@ -359,6 +376,7 @@ fun ChatDetailScreen(
     durationMs: Long = 0L,
     isAudioMuted: Boolean = false,
     sleepTimerMinutes: Int? = null,
+    convertingAudioMessageIds: Set<Long> = emptySet(),
     onReadAloud: (Long) -> Unit = {},
     onToggleAudio: (Long, String) -> Unit = { _, _ -> },
     onSeekAudio: (Float) -> Unit = {},
@@ -372,13 +390,36 @@ fun ChatDetailScreen(
     equalizerPalette: com.example.ui.components.EqualizerPalette = com.example.ui.components.EqualizerPalette.ACCENT,
     equalizerSensitivity: Float = 1.0f,
     onEqualizerSettingsChange: ((com.example.ui.components.EqualizerPalette, Float) -> Unit)? = null,
-    onFlushRamBuffer: () -> Unit = { viewModel?.flushRamAndTransientDiskBuffer() }
+    onFlushRamBuffer: () -> Unit = { viewModel?.flushRamAndTransientDiskBuffer() },
+    smartReplyState: com.example.ai.SmartReplyUiState? = null,
+    onSelectSmartChip: ((com.example.ai.SmartReplyChip) -> Unit)? = null,
+    onRetrySmartChips: (() -> Unit)? = null,
+    onDismissSmartChips: (() -> Unit)? = null,
+    isCloudSyncFlushing: Boolean = false,
+    onFlushToCloud: () -> Unit = { viewModel?.flushActiveChatToCloud(chat.id) },
+    activateTextInputEvent: Long = 0L,
+    isStagingAttachment: Boolean = false,
+    attachmentStagingError: String? = null,
+    onDismissAttachmentStagingError: () -> Unit = { viewModel?.clearAttachmentStagingError() },
+    voiceActivityState: com.example.voice.VoiceActivityIndicatorState? = null,
+    onToggleActivityListening: (() -> Unit)? = null,
+    onCancelPendingActivityConfirmation: () -> Unit = { viewModel?.cancelPendingDictionaryConfirmation() },
+    onOpenVoiceDiagnostics: () -> Unit = {}
 ) {
 
 
     var fallbackChatOptionsDrawerOpen by remember(chat.id) { mutableStateOf(false) }
     val vmChatOptionsDrawerOpen = viewModel?.isChatOptionsDrawerOpen?.collectAsState()?.value
     val isChatOptionsDrawerOpen = vmChatOptionsDrawerOpen ?: fallbackChatOptionsDrawerOpen
+    val inChatAcousticBanner by com.example.profile.AcousticProfileVaultManager.inChatWarningBanner.collectAsState()
+    val localCtxForAcousticBanner = androidx.compose.ui.platform.LocalContext.current
+
+    androidx.compose.runtime.DisposableEffect(chat.id) {
+        com.example.profile.AcousticProfileVaultManager.setChatSessionActive(true)
+        onDispose {
+            com.example.profile.AcousticProfileVaultManager.setChatSessionActive(false)
+        }
+    }
     val openChatOptionsDrawer: () -> Unit = {
         if (viewModel != null) {
             viewModel.openChatOptionsDrawer()
@@ -417,6 +458,37 @@ fun ChatDetailScreen(
     var floatingOffsetX by remember(chat.id) { mutableStateOf(24f) }
     var floatingOffsetY by remember(chat.id) { mutableStateOf(160f) }
     var isComposerInputFocused by remember(chat.id) { mutableStateOf(false) }
+    val composerFocusRequester = remember(chat.id) { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var pendingAutoFocusFloating by remember(chat.id) { mutableStateOf(false) }
+    val vmActivateTextInputEvent = viewModel?.activateTextInputEvent?.collectAsState()?.value ?: 0L
+    val effectiveActivateTextInputEvent = activateTextInputEvent + vmActivateTextInputEvent
+    val vmStagingAttachment = viewModel?.isStagingAttachment?.collectAsState()?.value ?: false
+    val effectiveIsStagingAttachment = isStagingAttachment || vmStagingAttachment
+    val vmStagingError = viewModel?.attachmentStagingError?.collectAsState()?.value
+    val effectiveAttachmentStagingError = attachmentStagingError ?: vmStagingError
+    val activateComposerInput: () -> Unit = {
+        if (isInputFloating && isFloatingCollapsedToDot) {
+            isFloatingCollapsedToDot = false
+            pendingAutoFocusFloating = true
+        } else {
+            runCatching { composerFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+    LaunchedEffect(effectiveActivateTextInputEvent) {
+        if (effectiveActivateTextInputEvent > 0L) {
+            activateComposerInput()
+        }
+    }
+    LaunchedEffect(isInputFloating, isFloatingCollapsedToDot, pendingAutoFocusFloating) {
+        if (pendingAutoFocusFloating && (!isInputFloating || !isFloatingCollapsedToDot)) {
+            kotlinx.coroutines.yield()
+            runCatching { composerFocusRequester.requestFocus() }
+            keyboardController?.show()
+            pendingAutoFocusFloating = false
+        }
+    }
     val isNexusTabVisible by com.example.util.AppSettingsManager.nexusTabVisible.collectAsState()
     val isChatProfileTabVisible by com.example.util.AppSettingsManager.chatProfileTabVisible.collectAsState()
     val isChatProfileTabPinned by com.example.util.AppSettingsManager.chatProfileTabPinned.collectAsState()
@@ -475,36 +547,23 @@ fun ChatDetailScreen(
         }
     }
 
+    val vmClipboardSnapshot by (viewModel?.clipboardSnapshot?.collectAsState()
+        ?: remember { mutableStateOf<com.example.util.ClipboardSnapshot?>(null) })
+
     // Helper to inspect system ClipboardManager.primaryClip for image/png or image/jpeg URI
     val tryPasteImageFromClipboard: (Boolean) -> Boolean = { showFeedbackToast ->
-        val handledByViewModel = onCheckAndStageClipboardImage()
+        val handledByViewModel = if (viewModel != null) {
+            viewModel.checkAndStageClipboardImage(context, forceFromUserAction = showFeedbackToast)
+        } else {
+            onCheckAndStageClipboardImage()
+        }
         if (handledByViewModel) {
             if (showFeedbackToast) {
                 Toast.makeText(context, "Image pasted from clipboard", Toast.LENGTH_SHORT).show()
             }
             true
-        } else {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val clip = clipboard?.primaryClip
-            val desc = clip?.description
-            val hasImageMime = desc != null && (
-                desc.hasMimeType("image/png") ||
-                    desc.hasMimeType("image/jpeg") ||
-                    desc.hasMimeType("image/*")
-                )
-            var foundUri: Uri? = null
-            if (clip != null && clip.itemCount > 0) {
-                for (i in 0 until clip.itemCount) {
-                    val candidateUri = clip.getItemAt(i)?.uri
-                    if (candidateUri != null) {
-                        val resolvedMime = context.contentResolver.getType(candidateUri)?.lowercase().orEmpty()
-                        if (hasImageMime || resolvedMime.startsWith("image/")) {
-                            foundUri = candidateUri
-                            break
-                        }
-                    }
-                }
-            }
+        } else if (viewModel == null) {
+            val foundUri = com.example.util.ClipboardHelper.findReadableImageUri(context)
             if (foundUri != null) {
                 onStageAttachedImageUri(foundUri)
                 if (showFeedbackToast) {
@@ -516,6 +575,27 @@ fun ChatDetailScreen(
                     Toast.makeText(context, "No image (PNG/JPEG) found on clipboard", Toast.LENGTH_SHORT).show()
                 }
                 false
+            }
+        } else {
+            if (showFeedbackToast) {
+                Toast.makeText(context, "No image (PNG/JPEG) found on clipboard", Toast.LENGTH_SHORT).show()
+            }
+            false
+        }
+    }
+
+    LaunchedEffect(
+        chat.id,
+        isComposerInputFocused,
+        attachedImageUri,
+        stagedAttachment,
+        vmClipboardSnapshot?.clipFingerprint
+    ) {
+        if (attachedImageUri == null && stagedAttachment == null) {
+            val snapshotHasImage = vmClipboardSnapshot?.imageUri != null
+            if (isComposerInputFocused || snapshotHasImage) {
+                delay(120L)
+                tryPasteImageFromClipboard(false)
             }
         }
     }
@@ -538,13 +618,21 @@ fun ChatDetailScreen(
     }
 
     // Re-key LaunchedEffect(chat.id) so switching between different chats immediately purges active state & scrolls to fresh thread.
-    // Immediately clear _pendingWakeQuery when entering ChatScreen so it cannot auto-submit or generate unsolicited summary overlays.
+    // Preserve any pending incoming Tellinor Coupler / PROCESS_TEXT prefill without truncation.
     LaunchedEffect(chat.id) {
         viewModel?.onEnterChatScreen(chat.id)
         onConsumePendingWakeQuery()
         isSummaryCardVisible = false
         isSummaryCardExpanded = false
-        inputText = TextFieldValue("")
+        val incomingPrefill = viewModel?.consumePendingComposerPrefillText()
+        inputText = if (!incomingPrefill.isNullOrBlank()) {
+            TextFieldValue(
+                text = incomingPrefill,
+                selection = androidx.compose.ui.text.TextRange(incomingPrefill.length)
+            )
+        } else {
+            TextFieldValue("")
+        }
         isSending = false
         closeChatOptionsDrawer()
         showPromptsBar = false
@@ -553,6 +641,19 @@ fun ChatDetailScreen(
             listState.scrollToItem((headerOffset + isolatedMessages.size - 1).coerceAtLeast(0))
         } else {
             listState.scrollToItem(0)
+        }
+    }
+
+    val livePendingPrefill = viewModel?.pendingComposerPrefillText?.collectAsState()?.value
+    LaunchedEffect(chat.id, livePendingPrefill) {
+        if (!livePendingPrefill.isNullOrBlank()) {
+            val consumed = viewModel.consumePendingComposerPrefillText()
+            if (!consumed.isNullOrBlank()) {
+                inputText = TextFieldValue(
+                    text = consumed,
+                    selection = androidx.compose.ui.text.TextRange(consumed.length)
+                )
+            }
         }
     }
 
@@ -605,9 +706,30 @@ fun ChatDetailScreen(
 
     val density = androidx.compose.ui.platform.LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val isImeOpen = imeBottomPx > 0
     val latestMessage = isolatedMessages.lastOrNull()
     val latestAssistantMessageId = remember(isolatedMessages) {
         isolatedMessages.lastOrNull { !it.sender.equals("user", ignoreCase = true) }?.id
+    }
+    val vmSmartReplyState = viewModel?.smartReplyState?.collectAsState()?.value
+    val resolvedSmartReplyState = smartReplyState ?: vmSmartReplyState ?: com.example.ai.SmartReplyUiState.Idle
+
+    LaunchedEffect(
+        chat.id,
+        isolatedMessages.size,
+        latestMessage?.id,
+        latestMessage?.updatedAt,
+        isGenerating
+    ) {
+        val activeVm = viewModel ?: return@LaunchedEffect
+        if (isGenerating || isolatedMessages.isEmpty()) {
+            activeVm.clearSmartRepliesForActiveTurn()
+        } else {
+            activeVm.requestSmartRepliesForConversation(
+                chatId = chat.id,
+                recentMessages = isolatedMessages
+            )
+        }
     }
 
     LaunchedEffect(chat.id, highlightedMessageId, isolatedMessages, hasMoreOlderMessages) {
@@ -661,7 +783,8 @@ fun ChatDetailScreen(
         latestMessage?.triggeredByWakeWord,
         wakeRetriggerEventId,
         streamingText,
-        imeBottomPx > 0
+        isImeOpen,
+        isolatedMessages.size
     ) {
         if (isolatedMessages.isNotEmpty() || streamingText != null) {
             val headerCount = if (hasMoreOlderMessages) 1 else 0
@@ -728,6 +851,19 @@ fun ChatDetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onKeyEvent { keyEvent ->
+                if (!isComposerInputFocused &&
+                    com.example.ui.components.isPlainEnterKey(keyEvent) &&
+                    keyEvent.nativeKeyEvent.repeatCount == 0
+                ) {
+                    if (keyEvent.type == KeyEventType.KeyDown) {
+                        activateComposerInput()
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
             .pointerInput(chat.id, isChatOptionsDrawerOpen, activeAdventureState.isDrawerOpen) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1046,7 +1182,10 @@ fun ChatDetailScreen(
                         Column(modifier = Modifier.fillMaxWidth()) {
                         TopAppBar(
                 navigationIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(end = 6.dp)
+                    ) {
                         IconButton(
                             onClick = onBack,
                             modifier = Modifier.testTag("chat_back_button")
@@ -1107,25 +1246,6 @@ fun ChatDetailScreen(
                                     )
                                 }
 
-                                // Top Navigation Bar Sync Mode Indicator ('Online Sync' vs 'Offline Cache')
-                                Spacer(modifier = Modifier.width(4.dp))
-                                val globalOfflineQueueing by com.example.util.AppSettingsManager.offlineQuestQueueingEnabled.collectAsState()
-                                val isOfflineCacheMode = activeAdventureState.offlineQueueingModeEnabled || globalOfflineQueueing
-                                com.example.ui.components.TopBarSyncModeStatusIndicator(
-                                    isOfflineCacheMode = isOfflineCacheMode,
-                                    pendingQueuedCount = activeAdventureState.pendingOfflineSyncCount,
-                                    onToggleMode = {
-                                        if (viewModel != null) {
-                                            viewModel.toggleOfflineQuestQueueingMode()
-                                        } else {
-                                            val next = !isOfflineCacheMode
-                                            com.example.util.AppSettingsManager.setOfflineQuestQueueingEnabled(context, next)
-                                            com.example.game.AdventureEngine.playSyncModeSwitchHaptic(context, next)
-                                        }
-                                    },
-                                    testTag = "chat_top_bar_sync_mode_indicator"
-                                )
-
                                 if (isPinnedChat) {
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Icon(
@@ -1176,10 +1296,11 @@ fun ChatDetailScreen(
                     }
                 },
                 actions = {
+                    val isServiceMicInitializedInChat by com.example.voice.WakeWordVoiceService.isMicrophoneInitialized.collectAsStateWithLifecycle()
                     val isActivelyListeningInChat = (
                         isWakeWordListening ||
                             isVoiceRecording ||
-                            isHandsFreeActive
+                            isServiceMicInitializedInChat
                         ) && !isSleepMode
                     val isHandsFreeRadarEnabled = isHandsFreeActive && !isSleepMode
                     val requestHandsFreeRadarToggle = com.example.ui.components.rememberHandsFreeToggleAction(
@@ -1197,20 +1318,12 @@ fun ChatDetailScreen(
 
                     com.example.ui.components.TopBarClockTrackerDrawerButton()
 
-                    // Persistent pulsing green Hands-Free Radar indicator with fluid audio-reactive ripple when passive wake-word listener is active
-                    com.example.ui.components.HandsFreeRadarStatusPill(
-                        isHandsFreeModeEnabled = isHandsFreeRadarEnabled,
-                        isActivelyListeningForWakeWord = isActivelyListeningInChat,
-                        audioRmsDb = audioRmsDb,
-                        onClick = { requestHandsFreeRadarToggle(false) },
-                        modifier = Modifier.padding(start = 4.dp)
-                    )
-
                     // Compact Hands-Free Radar Toggle Pill with RECORD_AUDIO runtime permission check
                     com.example.ui.components.TopBarHandsFreeRadarPill(
                         isActive = isActivelyListeningInChat,
                         audioRmsDb = audioRmsDb,
                         isSleepMode = isSleepMode,
+                        isToggleEnabled = isHandsFreeRadarEnabled,
                         onToggle = {
                             if (isSleepMode) {
                                 requestHandsFreeRadarToggle(true)
@@ -1221,7 +1334,7 @@ fun ChatDetailScreen(
                         testTagPrefix = "chat",
                         modifier = Modifier
                             .padding(start = 4.dp)
-                            .widthIn(max = 98.dp)
+                            .widthIn(min = 48.dp, max = 84.dp)
                     )
 
                     // Persistent Category Filter Toggle + Icon in Chat Interface Header
@@ -1364,38 +1477,143 @@ fun ChatDetailScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 )
             )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 2.dp)
-                                    .testTag("chat_voxbridge_header_bar"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                com.example.voxbridge.ui.LiveGeminiRoutePill(
-                                    networkState = networkState,
-                                    compact = true,
-                                    testTag = "chat_header_gemini_route_pill"
+                            val globalOfflineQueueing by com.example.util.AppSettingsManager.offlineQuestQueueingEnabled.collectAsState()
+                            val isOfflineCacheMode = activeAdventureState.offlineQueueingModeEnabled || globalOfflineQueueing
+                            val effectiveChatActivityState = voiceActivityState
+                                ?: com.example.voice.VoiceActivityStateResolver.resolve(
+                                    isHandsFreeEnabled = isHandsFreeActive,
+                                    isListening = isWakeWordListening || isInChatDictationActive || isVoiceRecording,
+                                    isSleepMode = isSleepMode,
+                                    isProcessing = isGenerating,
+                                    isNetworkConnected = networkState != NetworkConnectionState.OFFLINE,
+                                    audioRmsDb = audioRmsDb
                                 )
-                                com.example.voxbridge.ui.SessionE2eeLockChip(
-                                    chatId = chat.id,
-                                    testTag = "chat_session_e2ee_lock_chip"
-                                )
-                                Spacer(modifier = Modifier.weight(1f))
-                                com.example.voxbridge.ui.OpenInSeparateWindowButton(
-                                    chatId = chat.id,
-                                    chatTitle = chat.title,
-                                    testTag = "chat_open_separate_window_button"
+                            val toggleChatActivity: () -> Unit = {
+                                if (onToggleActivityListening != null) {
+                                    onToggleActivityListening()
+                                } else if (viewModel != null) {
+                                    viewModel.toggleActivityListeningPauseResume()
+                                } else {
+                                    onToggleHandsFree()
+                                }
+                            }
+                            if (isImeOpen) {
+                                // Keyboard open: collapse secondary toolbars into a single compact icon-strip header (~32dp)
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            IconButton(
+                                                onClick = openChatOptionsDrawer,
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .testTag("chat_options_drawer_toggle_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Tune,
+                                                    contentDescription = "Open Chat Options",
+                                                    tint = accentColor,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            com.example.ui.components.TopBarVoiceActivityBadge(
+                                                activityState = effectiveChatActivityState,
+                                                onToggleListening = toggleChatActivity,
+                                                onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
+                                                onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
+                                                testTag = "chat_top_bar_voice_activity_badge"
+                                            )
+                                            com.example.ui.components.TopBarSyncModeStatusIndicator(
+                                                isOfflineCacheMode = isOfflineCacheMode,
+                                                pendingQueuedCount = activeAdventureState.pendingOfflineSyncCount,
+                                                onToggleMode = {
+                                                    if (viewModel != null) {
+                                                        viewModel.toggleOfflineQuestQueueingMode()
+                                                    } else {
+                                                        val next = !isOfflineCacheMode
+                                                        com.example.util.AppSettingsManager.setOfflineQuestQueueingEnabled(context, next)
+                                                        com.example.game.AdventureEngine.playSyncModeSwitchHaptic(context, next)
+                                                    }
+                                                },
+                                                testTag = "chat_top_bar_sync_mode_indicator"
+                                            )
+                                        }
+                                        com.example.ui.components.CollapsibleSyncNowPill(
+                                            isFlushing = isCloudSyncFlushing,
+                                            onFlush = onFlushToCloud,
+                                            isKeyboardOpen = true,
+                                            testTag = "chat_top_bar_sync_now_button"
+                                        )
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            com.example.ui.components.TopBarVoiceActivityBadge(
+                                                activityState = effectiveChatActivityState,
+                                                onToggleListening = toggleChatActivity,
+                                                onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
+                                                onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
+                                                testTag = "chat_top_bar_voice_activity_badge"
+                                            )
+                                            com.example.ui.components.TopBarSyncModeStatusIndicator(
+                                                isOfflineCacheMode = isOfflineCacheMode,
+                                                pendingQueuedCount = activeAdventureState.pendingOfflineSyncCount,
+                                                onToggleMode = {
+                                                    if (viewModel != null) {
+                                                        viewModel.toggleOfflineQuestQueueingMode()
+                                                    } else {
+                                                        val next = !isOfflineCacheMode
+                                                        com.example.util.AppSettingsManager.setOfflineQuestQueueingEnabled(context, next)
+                                                        com.example.game.AdventureEngine.playSyncModeSwitchHaptic(context, next)
+                                                    }
+                                                },
+                                                testTag = "chat_top_bar_sync_mode_indicator"
+                                            )
+                                        }
+                                        com.example.ui.components.CollapsibleSyncNowPill(
+                                            isFlushing = isCloudSyncFlushing,
+                                            onFlush = onFlushToCloud,
+                                            isKeyboardOpen = false,
+                                            testTag = "chat_top_bar_sync_now_button"
+                                        )
+                                    }
+                                }
+                                ChatSecondaryControlsStrip(
+                                    chat = chat,
+                                    accentColor = accentColor,
+                                    isAutoSpeakEnabled = isAutoSpeakEnabled,
+                                    isSleepMode = isSleepMode,
+                                    isNexusTabVisible = isNexusTabVisible,
+                                    onOpenDrawer = openChatOptionsDrawer
                                 )
                             }
-                            ChatSecondaryControlsStrip(
-                                chat = chat,
-                                accentColor = accentColor,
-                                isAutoSpeakEnabled = isAutoSpeakEnabled,
-                                isSleepMode = isSleepMode,
-                                isNexusTabVisible = isNexusTabVisible,
-                                onOpenDrawer = openChatOptionsDrawer
-                            )
                         }
                     },
         bottomBar = {
@@ -1431,51 +1649,84 @@ fun ChatDetailScreen(
                     }
                 }
 
-                // Multimodal & Vision Tool Row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AssistChip(
-                        onClick = {
-                            analyzeMediaPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
+                if (!isImeOpen) {
+                    // Multimodal & Vision Tool Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AssistChip(
+                            onClick = {
+                                analyzeMediaPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            label = { Text("Analyze Photo", style = MaterialTheme.typography.labelSmall) },
+                            leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                            border = null,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("analyze_photo_chip")
+                        )
+                        AssistChip(
+                            onClick = {
+                                analyzeMediaPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                )
+                            },
+                            label = { Text("Analyze Video", style = MaterialTheme.typography.labelSmall) },
+                            leadingIcon = { Icon(Icons.Default.VideoFile, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                            border = null,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("analyze_video_chip")
+                        )
+                        AssistChip(
+                            onClick = onOpenImageGeneration,
+                            label = { Text("Generate", style = MaterialTheme.typography.labelSmall) },
+                            leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                labelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            border = null,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("open_image_gen_chip")
+                        )
+                    }
+
+                    com.example.ui.components.SmartChipsRow(
+                        state = resolvedSmartReplyState,
+                        enabled = !isGenerating && !isSending,
+                        accentColor = accentColor,
+                        onSelectChip = { chip ->
+                            if (onSelectSmartChip != null) {
+                                onSelectSmartChip(chip)
+                            } else if (inputText.text.isBlank() && !isVoiceRecording) {
+                                if (!isSending && !isGenerating) {
+                                    isSending = true
+                                    viewModel?.clearSmartRepliesForActiveTurn()
+                                    onSendMessage(chip.promptText)
+                                    isSending = false
+                                }
+                            } else {
+                                val combined = "${inputText.text.trimEnd()} ${chip.promptText}".trim()
+                                inputText = TextFieldValue(
+                                    text = combined,
+                                    selection = androidx.compose.ui.text.TextRange(combined.length)
+                                )
+                            }
                         },
-                        label = { Text("Analyze Photo", style = MaterialTheme.typography.labelSmall) },
-                        leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                        border = null,
-                        shape = CircleShape,
-                        modifier = Modifier.testTag("analyze_photo_chip")
-                    )
-                    AssistChip(
-                        onClick = {
-                            analyzeMediaPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
+                        onRetry = onRetrySmartChips ?: viewModel?.let { vm ->
+                            { vm.retrySmartRepliesForActiveChat(chat.id, isolatedMessages) }
                         },
-                        label = { Text("Analyze Video", style = MaterialTheme.typography.labelSmall) },
-                        leadingIcon = { Icon(Icons.Default.VideoFile, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                        border = null,
-                        shape = CircleShape,
-                        modifier = Modifier.testTag("analyze_video_chip")
-                    )
-                    AssistChip(
-                        onClick = onOpenImageGeneration,
-                        label = { Text("Generate", style = MaterialTheme.typography.labelSmall) },
-                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                            labelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        border = null,
-                        shape = CircleShape,
-                        modifier = Modifier.testTag("open_image_gen_chip")
+                        onDismiss = onDismissSmartChips ?: viewModel?.let { vm ->
+                            { vm.dismissSmartReplies() }
+                        }
                     )
                 }
 
@@ -1504,7 +1755,8 @@ fun ChatDetailScreen(
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                 modifier = Modifier
-                                    .height(32.dp)
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("bottom_bar_redock_button")
                             ) {
                                 Icon(
@@ -1527,13 +1779,28 @@ fun ChatDetailScreen(
                             if (updated.text != inputText.text) {
                                 viewModel?.onComposerManualInputDuringDictation()
                             }
-                            inputText = updated
+                            if (updated.text.length > 4000) {
+                                viewModel?.stagePastedText(updated.text)
+                                inputText = TextFieldValue("")
+                            } else {
+                                inputText = updated
+                            }
                         },
                         onSend = {
-                            val messageToSend = inputText.text.trim().ifBlank { draftSpokenText.trim() }
-                            if ((messageToSend.isNotBlank() || attachedImageUri != null || stagedAttachment != null || isVoiceRecording) && !isSending) {
+                            val rawTyped = inputText.text.trim().ifBlank { draftSpokenText.trim() }
+                            val staged = viewModel?.stagedPastedText?.value
+                            val messageToSend = if (!staged.isNullOrBlank()) {
+                                if (rawTyped.isNotBlank()) "$rawTyped\n\n```\n$staged\n```" else staged
+                            } else {
+                                rawTyped
+                            }
+                            val hasMedia = attachedImageUri != null ||
+                                stagedAttachment != null ||
+                                (viewModel?.attachedMediaUris?.value?.isNotEmpty() == true)
+                            if ((messageToSend.isNotBlank() || hasMedia || isVoiceRecording) && !isSending && !isGenerating) {
                                 isSending = true
                                 inputText = TextFieldValue("")
+                                viewModel?.clearStagedPastedText()
                                 onSendMessage(messageToSend)
                                 isSending = false
                             }
@@ -1593,7 +1860,10 @@ fun ChatDetailScreen(
                                 isSending = false
                             }
                         },
-                        onCancelVoiceRecording = onCancelVoiceRecording,
+                        onCancelVoiceRecording = {
+                            inputText = TextFieldValue("")
+                            onCancelVoiceRecording()
+                        },
                         networkState = networkState,
                         onRefreshNetwork = onRefreshNetwork,
                         onUndockToFloating = {
@@ -1603,7 +1873,7 @@ fun ChatDetailScreen(
                         onTextInputFocusChanged = { focused ->
                             isComposerInputFocused = focused
                             if (focused) {
-                                tryPasteImageFromClipboard(false)
+                                viewModel?.dismissInChatAcousticWarningBanner()
                             }
                             onTextInputFocusChanged(focused)
                         },
@@ -1611,7 +1881,11 @@ fun ChatDetailScreen(
                         isWakeWordListening = isWakeWordListening,
                         isHandsFreeActive = isHandsFreeActive,
                         isSleepMode = isSleepMode,
-                        accentColor = accentColor
+                        accentColor = accentColor,
+                        isStagingAttachment = effectiveIsStagingAttachment,
+                        attachmentStagingError = effectiveAttachmentStagingError,
+                        onDismissAttachmentStagingError = onDismissAttachmentStagingError,
+                        inputFocusRequester = composerFocusRequester
                     )
                 }
             }
@@ -1718,6 +1992,24 @@ fun ChatDetailScreen(
                 onWakeUpTap = onExitSleepMode
             )
 
+            if (!isImeOpen) {
+                com.example.ui.components.InChatAcousticWarningBanner(
+                    bannerState = inChatAcousticBanner,
+                    onUndoAutoSwap = {
+                        com.example.profile.AcousticProfileVaultManager.undoLastAutoSwap(localCtxForAcousticBanner)
+                    },
+                    onOpenCalibration = {
+                        viewModel?.dismissInChatAcousticWarningBanner()
+                            ?: com.example.profile.AcousticProfileVaultManager.dismissInChatBanner()
+                        viewModel?.navigateToScreen(com.example.Screen.WakeWordCalibration)
+                    },
+                    onDismiss = {
+                        viewModel?.dismissInChatAcousticWarningBanner()
+                            ?: com.example.profile.AcousticProfileVaultManager.dismissInChatBanner()
+                    }
+                )
+            }
+
             // Collapsible Top Summary & Wake Telemetry Drawer (collapsed by default behind chat_header_summary_toggle_button)
             val resolvedWakeSummary = remember(wakeConversationSummary, triggerBanner, isSummaryCardVisible, chat, isolatedMessages) {
                 wakeConversationSummary ?: if (triggerBanner != null || isSummaryCardVisible) {
@@ -1731,7 +2023,7 @@ fun ChatDetailScreen(
                 }
             }
             AnimatedVisibility(
-                visible = isSummaryCardVisible && isSummaryCardExpanded,
+                visible = !isImeOpen && isSummaryCardVisible && isSummaryCardExpanded,
                 enter = fadeIn() + slideInVertically { -it / 2 },
                 exit = fadeOut() + slideOutVertically { -it / 2 }
             ) {
@@ -1747,10 +2039,11 @@ fun ChatDetailScreen(
                             .fillMaxWidth()
                             .padding(bottom = 6.dp)
                     ) {
+                        val isBannerServiceMicInitialized by com.example.voice.WakeWordVoiceService.isMicrophoneInitialized.collectAsStateWithLifecycle()
                         val showWakeWaveformBanner = (
                             isWakeWordListening ||
                                 isVoiceRecording ||
-                                (isHandsFreeActive && handsFreeVoiceState == HandsFreeVoiceState.LISTENING)
+                                isBannerServiceMicInitialized
                             ) && !isSleepMode
                         WakeWordListeningStatusBanner(
                             isListening = showWakeWaveformBanner,
@@ -1829,7 +2122,7 @@ fun ChatDetailScreen(
 
 
             // Pinned Contextual Reminders Bar inside each Chat
-            if (chatReminders.isNotEmpty()) {
+            if (!isImeOpen && chatReminders.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
@@ -1927,7 +2220,7 @@ fun ChatDetailScreen(
             }
 
             // Automatic Reminder Phrase Detection Confirmation Chip / Banner
-            if (pendingReminderCandidate != null) {
+            if (!isImeOpen && pendingReminderCandidate != null) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -1996,7 +2289,7 @@ fun ChatDetailScreen(
             }
 
             // Pinned Custom Chat Greeting Banner
-            if (chat.greetingMessage.isNotBlank()) {
+            if (!isImeOpen && chat.greetingMessage.isNotBlank()) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2105,7 +2398,7 @@ fun ChatDetailScreen(
 
             // 20-Minute Save Sentinel In-App Quick Save Snackbar Banner
             AnimatedVisibility(
-                visible = activeAdventureState.isSaveSentinelAlertVisible,
+                visible = !isImeOpen && activeAdventureState.isSaveSentinelAlertVisible,
                 enter = fadeIn() + slideInVertically { -it / 2 },
                 exit = fadeOut() + slideOutVertically { -it / 2 }
             ) {
@@ -2177,6 +2470,11 @@ fun ChatDetailScreen(
                 }
             }
 
+            // Live Neural TTS Sentiment & Haptic Intensity Banner
+            if (!isImeOpen) {
+                com.example.ui.components.ChatLiveTtsSentimentBanner()
+            }
+
             // Message List (Minimalist High-Density Full-Width Text Stream for 412dp Galaxy Note 20 5G & Lenovo IdeaTab Gen 2)
             com.example.ui.components.ChatResponseDazzlerViewportBox(
                 chatId = chat.id,
@@ -2243,12 +2541,7 @@ fun ChatDetailScreen(
                         message = message,
                         messageCategory = effectiveMessageCategory,
                         isJumpHighlighted = pulsingJumpMessageId == message.id,
-                        onCopy = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val clip = ClipData.newPlainText("Gemini Message", message.content)
-                            clipboard.setPrimaryClip(clip)
-                            Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-                        },
+                        onCopy = {},
                         onSpeak = {
                             onSpeakText(message.content)
                         },
@@ -2274,6 +2567,7 @@ fun ChatDetailScreen(
                         durationMs = durationMs,
                         isAudioMuted = isAudioMuted,
                         sleepTimerMinutes = sleepTimerMinutes,
+                        convertingAudioMessageIds = convertingAudioMessageIds,
                         onReadAloud = onReadAloud,
                         onToggleAudio = onToggleAudio,
                         onSeekAudio = onSeekAudio,
@@ -2296,7 +2590,8 @@ fun ChatDetailScreen(
                     item(key = "streaming_in_progress_bubble") {
                         GeminiStreamingBubble(
                             text = streamingText,
-                            accentColor = accentColor
+                            accentColor = accentColor,
+                            onOpenLink = onOpenChatLink
                         )
                     }
                 }
@@ -2325,6 +2620,16 @@ fun ChatDetailScreen(
                                         color = MaterialTheme.colorScheme.onErrorContainer
                                     )
                                 }
+                                FilledTonalButton(
+                                    onClick = {
+                                        viewModel?.reloadLastResponse(chat.id)
+                                    },
+                                    modifier = Modifier
+                                        .padding(start = 8.dp)
+                                        .testTag("chat_error_retry_button")
+                                ) {
+                                    Text("Retry")
+                                }
                             }
                         }
                     }
@@ -2340,13 +2645,28 @@ fun ChatDetailScreen(
                         if (updated.text != inputText.text) {
                             viewModel?.onComposerManualInputDuringDictation()
                         }
-                        inputText = updated
+                        if (updated.text.length > 4000) {
+                            viewModel?.stagePastedText(updated.text)
+                            inputText = TextFieldValue("")
+                        } else {
+                            inputText = updated
+                        }
                     },
                     onSend = {
-                        val messageToSend = inputText.text.trim().ifBlank { draftSpokenText.trim() }
-                        if ((messageToSend.isNotBlank() || stagedAttachment != null || isVoiceRecording) && !isSending) {
+                        val rawTyped = inputText.text.trim().ifBlank { draftSpokenText.trim() }
+                        val staged = viewModel?.stagedPastedText?.value
+                        val messageToSend = if (!staged.isNullOrBlank()) {
+                            if (rawTyped.isNotBlank()) "$rawTyped\n\n```\n$staged\n```" else staged
+                        } else {
+                            rawTyped
+                        }
+                        val hasMedia = attachedImageUri != null ||
+                            stagedAttachment != null ||
+                            (viewModel?.attachedMediaUris?.value?.isNotEmpty() == true)
+                        if ((messageToSend.isNotBlank() || hasMedia || isVoiceRecording) && !isSending && !isGenerating) {
                             isSending = true
                             inputText = TextFieldValue("")
+                            viewModel?.clearStagedPastedText()
                             onSendMessage(messageToSend)
                             isSending = false
                         }
@@ -2374,6 +2694,9 @@ fun ChatDetailScreen(
                     },
                     isGenerating = isGenerating,
                     isSending = isSending,
+                    isStagingAttachment = effectiveIsStagingAttachment,
+                    attachmentStagingError = effectiveAttachmentStagingError,
+                    onDismissAttachmentStagingError = onDismissAttachmentStagingError,
                     isCollapsedToDot = isFloatingCollapsedToDot,
                     onToggleCollapseToDot = { isFloatingCollapsedToDot = !isFloatingCollapsedToDot },
                     onDockToBottomBar = {
@@ -2410,10 +2733,14 @@ fun ChatDetailScreen(
                     },
                     onTextInputFocusChanged = { focused ->
                         isComposerInputFocused = focused
+                        if (focused) {
+                            viewModel?.dismissInChatAcousticWarningBanner()
+                        }
                         onTextInputFocusChanged(focused)
                     },
                     isWakeWordListening = isWakeWordListening || isHandsFreeActive,
-                    isSleepMode = isSleepMode
+                    isSleepMode = isSleepMode,
+                    inputFocusRequester = composerFocusRequester
                 )
             }
 
@@ -2496,7 +2823,9 @@ fun ChatDetailScreen(
             onOpenThemeCustomization = { showThemeCustomizationDialog = true },
             onClearHistory = onClearHistory,
             onPowerExit = onPowerExit,
-            onUpdateChatTheme = onUpdateChatTheme
+            onUpdateChatTheme = onUpdateChatTheme,
+            isCloudSyncFlushing = isCloudSyncFlushing,
+            onFlushToCloud = onFlushToCloud
         )
     }
 }
@@ -2517,6 +2846,7 @@ fun ChatMessageBubble(
     durationMs: Long = 0L,
     isAudioMuted: Boolean = false,
     sleepTimerMinutes: Int? = null,
+    convertingAudioMessageIds: Set<Long> = emptySet(),
     onReadAloud: (Long) -> Unit = {},
     onToggleAudio: (Long, String) -> Unit = { _, _ -> },
     onSeekAudio: (Float) -> Unit = {},
@@ -2536,16 +2866,7 @@ fun ChatMessageBubble(
 
 
     val isUser = message.sender == "user"
-    val bubbleContext = LocalContext.current
-    val vaultRevision by com.example.voxbridge.crypto.VoxCryptoVaultManager.vaultRevision.collectAsState()
-    val isVxbEnvelope = com.example.voxbridge.crypto.VoxCryptoVaultManager.isEncryptedEnvelope(message.content)
-    val resolvedPlainContent = remember(message.content, message.chatId, vaultRevision) {
-        com.example.voxbridge.crypto.VoxCryptoVaultManager.resolveDisplayText(
-            context = bubbleContext,
-            chatId = message.chatId,
-            content = message.content
-        )
-    }
+    val resolvedPlainContent = message.content
     val parsedAdventure = remember(resolvedPlainContent) {
         com.example.game.AdventureEngine.parseInlineMarkers(resolvedPlainContent)
     }
@@ -2579,12 +2900,17 @@ fun ChatMessageBubble(
     val textSizeMode by AppSettingsManager.chatTextSizeMode.collectAsState()
     val pinnedMessageIds by AppSettingsManager.pinnedMessageIds.collectAsState()
     val isMessagePinned = message.id > 0L && message.id in pinnedMessageIds
+    val extendedColors = com.example.ui.theme.LocalGemiExtendedColors.current
+    val telegramLinkColor = com.example.ui.theme.resolveTelegramLinkColor(
+        palette = extendedColors.palette,
+        darkTheme = extendedColors.isDark
+    )
     val slateAccent = Color(0xFF64748B)
     val slateLabelColor = Color(0xFF94A3B8)
 
     if (isUser) {
         val context = LocalContext.current
-        val rawTranscribedText = if (isVxbEnvelope) resolvedPlainContent else message.sanitizedTextContent
+        val rawTranscribedText = message.sanitizedTextContent
         val hasVisibleAttachment = message.hasVisibleNonAudioAttachment
         val isPdfAttachment = com.example.cache.ChatMemoryBufferManager.isPdfAttachment(
             fileName = message.attachmentName,
@@ -2734,6 +3060,53 @@ fun ChatMessageBubble(
                                         )
                                     }
                                 }
+                                if (hasTranscribedText && message.audioTrackUri.isNullOrBlank()) {
+                                    val isConvertingAudio = message.id in convertingAudioMessageIds
+                                    AssistChip(
+                                        onClick = {
+                                            if (!isConvertingAudio) {
+                                                onReadAloud(message.id)
+                                            }
+                                        },
+                                        enabled = !isConvertingAudio,
+                                        label = {
+                                            Text(
+                                                text = stringResource(
+                                                    if (isConvertingAudio) {
+                                                        R.string.neural_audio_converting_label
+                                                    } else {
+                                                        R.string.neural_audio_read_aloud_label
+                                                    }
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            if (isConvertingAudio) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(11.dp),
+                                                    strokeWidth = 1.6.dp,
+                                                    color = accentColor
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                                    contentDescription = stringResource(R.string.neural_audio_convert_desc),
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
+                                        },
+                                        colors = AssistChipDefaults.assistChipColors(
+                                            containerColor = accentColor.copy(alpha = 0.12f),
+                                            labelColor = accentColor
+                                        ),
+                                        border = null,
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .height(22.dp)
+                                            .testTag("read_aloud_chip_${message.id}")
+                                    )
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(5.dp),
                                     color = if (userMessageCopied) {
@@ -2744,9 +3117,13 @@ fun ChatMessageBubble(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(5.dp))
                                         .clickable {
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                             val rawText = resolvedPlainContent.ifBlank { transcribedText }
-                                            clipboard.setPrimaryClip(ClipData.newPlainText("Chat Message", rawText))
+                                            com.example.util.ClipboardHelper.copyPlainText(
+                                                context = context,
+                                                label = "Chat Message",
+                                                text = rawText,
+                                                toastMessage = "Copied to clipboard"
+                                            )
                                             userMessageCopied = true
                                         }
                                         .testTag("copy_message_button_${message.id}")
@@ -2895,9 +3272,9 @@ fun ChatMessageBubble(
                                                     maxLines = 1,
                                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                                 )
-                                                if (message.attachmentSizeBytes != null) {
+                                                message.attachmentSizeBytes?.let { sizeBytes ->
                                                     Text(
-                                                        text = formatFileSize(message.attachmentSizeBytes),
+                                                        text = formatFileSize(sizeBytes),
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
@@ -2914,13 +3291,44 @@ fun ChatMessageBubble(
                         MarkdownMessageContent(
                             content = transcribedText,
                             textColor = MaterialTheme.colorScheme.onSurface,
-                            linkColor = accentColor,
+                            linkColor = telegramLinkColor,
                             messageId = message.id,
                             onOpenLink = onOpenLink,
                             wrapInSelectionContainer = false,
                             textSizeMode = textSizeMode,
                             modifier = Modifier.testTag("user_message_text_${message.id}")
                         )
+                    }
+
+                    val userAudioTrackUri = message.audioTrackUri
+                    if (!userAudioTrackUri.isNullOrBlank()) {
+                        DisableSelection {
+                            com.example.ui.components.InlineAudioPlayer(
+                                isPlaying = currentlyPlayingMessageId == message.id && isAudioTrackPlaying,
+                                progress = if (currentlyPlayingMessageId == message.id) playbackProgress else 0f,
+                                playbackSpeed = playbackSpeed,
+                                currentPositionMs = if (currentlyPlayingMessageId == message.id) currentPositionMs else 0L,
+                                durationMs = if (currentlyPlayingMessageId == message.id) durationMs else 0L,
+                                isMuted = isAudioMuted,
+                                sleepTimerMinutes = sleepTimerMinutes,
+                                trackTitle = derivedTrackTitle,
+                                trackArtist = derivedTrackArtist,
+                                onTogglePlay = { onToggleAudio(message.id, userAudioTrackUri) },
+                                onSeek = onSeekAudio,
+                                onSpeedChange = onPlaybackSpeedChange,
+                                onToggleMute = onToggleAudioMute,
+                                onSkipBackward = onSkipBackward,
+                                onSkipForward = onSkipForward,
+                                onSetSleepTimer = onSetSleepTimer,
+                                recentHistory = recentHistory,
+                                onSelectHistoryTrack = onSelectHistoryTrack,
+                                equalizerPalette = equalizerPalette,
+                                equalizerSensitivity = equalizerSensitivity,
+                                onEqualizerSettingsChange = onEqualizerSettingsChange,
+                                audioUri = userAudioTrackUri,
+                                accentColor = accentColor
+                            )
+                        }
                     }
                 }
             }
@@ -3035,6 +3443,12 @@ fun ChatMessageBubble(
                                         )
                                     }
                                 }
+                                if (resolvedPlainContent.isNotBlank()) {
+                                    com.example.ui.components.ChatMessageSentimentHapticPill(
+                                        messageId = message.id,
+                                        content = resolvedPlainContent
+                                    )
+                                }
                                 Text(
                                     text = timeFormatted,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
@@ -3070,20 +3484,40 @@ fun ChatMessageBubble(
                                 }
 
                                 if (message.audioTrackUri.isNullOrBlank()) {
+                                    val isConvertingAudio = message.id in convertingAudioMessageIds
                                     AssistChip(
-                                        onClick = { onReadAloud(message.id) },
+                                        onClick = {
+                                            if (!isConvertingAudio) {
+                                                onReadAloud(message.id)
+                                            }
+                                        },
+                                        enabled = !isConvertingAudio,
                                         label = {
                                             Text(
-                                                text = "Read Aloud",
+                                                text = stringResource(
+                                                    if (isConvertingAudio) {
+                                                        R.string.neural_audio_converting_label
+                                                    } else {
+                                                        R.string.neural_audio_read_aloud_label
+                                                    }
+                                                ),
                                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
                                             )
                                         },
                                         leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(12.dp)
-                                            )
+                                            if (isConvertingAudio) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(11.dp),
+                                                    strokeWidth = 1.6.dp,
+                                                    color = accentColor
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                                    contentDescription = stringResource(R.string.neural_audio_convert_desc),
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
                                         },
                                         colors = AssistChipDefaults.assistChipColors(
                                             containerColor = accentColor.copy(alpha = 0.10f),
@@ -3121,8 +3555,12 @@ fun ChatMessageBubble(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(5.dp))
                                         .clickable {
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            clipboard.setPrimaryClip(ClipData.newPlainText("Gemini Message", resolvedPlainContent))
+                                            com.example.util.ClipboardHelper.copyPlainText(
+                                                context = context,
+                                                label = "Gemini Message",
+                                                text = resolvedPlainContent,
+                                                toastMessage = "Copied to clipboard"
+                                            )
                                             copied = true
                                             onCopy()
                                         }
@@ -3242,7 +3680,7 @@ fun ChatMessageBubble(
                     MarkdownMessageContent(
                         content = parsedAdventure.cleanedText,
                         textColor = MaterialTheme.colorScheme.onSurface,
-                        linkColor = accentColor,
+                        linkColor = telegramLinkColor,
                         messageId = message.id,
                         onOpenLink = onOpenLink,
                         wrapInSelectionContainer = false,
@@ -3323,7 +3761,8 @@ fun ChatMessageBubble(
                         }
                     }
 
-                    if (!message.audioTrackUri.isNullOrBlank()) {
+                    val assistantAudioTrackUri = message.audioTrackUri
+                    if (!assistantAudioTrackUri.isNullOrBlank()) {
                         DisableSelection {
                             com.example.ui.components.InlineAudioPlayer(
                                 isPlaying = currentlyPlayingMessageId == message.id && isAudioTrackPlaying,
@@ -3335,7 +3774,7 @@ fun ChatMessageBubble(
                                 sleepTimerMinutes = sleepTimerMinutes,
                                 trackTitle = derivedTrackTitle,
                                 trackArtist = derivedTrackArtist,
-                                onTogglePlay = { onToggleAudio(message.id, message.audioTrackUri) },
+                                onTogglePlay = { onToggleAudio(message.id, assistantAudioTrackUri) },
                                 onSeek = onSeekAudio,
                                 onSpeedChange = onPlaybackSpeedChange,
                                 onToggleMute = onToggleAudioMute,
@@ -3347,6 +3786,7 @@ fun ChatMessageBubble(
                                 equalizerPalette = equalizerPalette,
                                 equalizerSensitivity = equalizerSensitivity,
                                 onEqualizerSettingsChange = onEqualizerSettingsChange,
+                                audioUri = assistantAudioTrackUri,
                                 accentColor = accentColor
                             )
                         }
@@ -3371,7 +3811,7 @@ fun LinkifiedMessageText(
     onOpenLink: (String, String?) -> Unit
 ) {
     val textSizeMode by AppSettingsManager.chatTextSizeMode.collectAsState()
-    val links = remember(text) { WebLinkHistoryManager.extractLinksFromText(text) }
+    val links = remember(text) { WebLinkHistoryManager.extractAllLinkOccurrencesFromText(text) }
     val compactTextStyle = MaterialTheme.typography.bodyMedium.copy(
         fontSize = textSizeMode.bodyFontSizeSp.sp,
         lineHeight = textSizeMode.bodyLineHeightSp.sp,
@@ -3427,9 +3867,15 @@ fun LinkifiedMessageText(
 @Composable
 fun GeminiStreamingBubble(
     text: String,
-    accentColor: Color = Color(0xFF38BDF8)
+    accentColor: Color = Color(0xFF38BDF8),
+    onOpenLink: (String, String?) -> Unit = { _, _ -> }
 ) {
     val textSizeMode by AppSettingsManager.chatTextSizeMode.collectAsState()
+    val extendedColors = com.example.ui.theme.LocalGemiExtendedColors.current
+    val telegramLinkColor = com.example.ui.theme.resolveTelegramLinkColor(
+        palette = extendedColors.palette,
+        darkTheme = extendedColors.isDark
+    )
     val infiniteTransition = rememberInfiniteTransition(label = "dots")
     val alpha by infiniteTransition.animateFloat(
         initialValue = 0.25f,
@@ -3500,7 +3946,8 @@ fun GeminiStreamingBubble(
                     MarkdownMessageContent(
                         content = text,
                         textColor = MaterialTheme.colorScheme.onSurface,
-                        linkColor = accentColor,
+                        linkColor = telegramLinkColor,
+                        onOpenLink = onOpenLink,
                         wrapInSelectionContainer = false,
                         textSizeMode = textSizeMode
                     )
@@ -3557,15 +4004,23 @@ fun ChatBottomInputBar(
     isWakeWordListening: Boolean = false,
     isHandsFreeActive: Boolean = false,
     isSleepMode: Boolean = false,
-    accentColor: Color? = null
+    accentColor: Color? = null,
+    isStagingAttachment: Boolean = false,
+    attachmentStagingError: String? = null,
+    onDismissAttachmentStagingError: () -> Unit = {},
+    inputFocusRequester: FocusRequester = remember { FocusRequester() }
 ) {
     val context = LocalContext.current
-    val hasStagedPreview = attachedImageUri != null || stagedAttachment != null
+    val activeAttachedMediaUris = viewModel?.attachedMediaUris?.collectAsState()?.value ?: emptyList()
+    val hasStagedPreview = attachedImageUri != null || stagedAttachment != null || activeAttachedMediaUris.isNotEmpty()
     val resolvedAccentColor = accentColor ?: MaterialTheme.colorScheme.primary
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .wrapContentHeight()
+            .navigationBarsPadding()
+            .imePadding()
             .testTag("chat_bottom_composer_surface"),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 4.dp
@@ -3573,14 +4028,15 @@ fun ChatBottomInputBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                .padding(top = 4.dp)
+                .wrapContentHeight()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Compact Bottom Bar Utility Strip: Network Status Icon + Paste Image + Floating Input Anchor Toggle
+            // Compact Top Utility Strip: Network Status Icon + Secondary Quick Actions (Options, Photo Picker, Paste Image, Float Input)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .testTag("chat_bottom_utility_strip"),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -3588,15 +4044,84 @@ fun ChatBottomInputBar(
                     networkState = networkState,
                     onRefreshNetwork = onRefreshNetwork
                 )
+                Spacer(modifier = Modifier.width(6.dp))
                 Row(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    com.example.voxbridge.ui.ContinuousHandsFreeComposerChip(
-                        onToggleContinuous = { wantEnabled ->
-                            viewModel?.setContinuousComposerAutoSend(wantEnabled)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (showPromptsBar) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                        },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(enabled = !isSending) { onTogglePromptsBar() }
+                            .testTag("toggle_custom_prompts_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Quick Prompts",
+                                tint = if (showPromptsBar) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Options",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (showPromptsBar) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
-                    )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(enabled = !isSending) { onPickImage() }
+                            .testTag("attach_image_picker_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Image,
+                                contentDescription = "Attach Image",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Photo",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
@@ -3606,7 +4131,7 @@ fun ChatBottomInputBar(
                             .testTag("paste_clipboard_image_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -3619,7 +4144,9 @@ fun ChatBottomInputBar(
                             Text(
                                 text = "Paste Image",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -3633,16 +4160,16 @@ fun ChatBottomInputBar(
                             .testTag("toggle_floating_input_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.primary)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Icon(
                                 imageVector = Icons.Default.OpenWith,
                                 contentDescription = "Float Input Box with Anchor Dot",
@@ -3653,8 +4180,115 @@ fun ChatBottomInputBar(
                             Text(
                                 text = "Float Input",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                softWrap = false
                             )
+                        }
+                    }
+                }
+            }
+
+            // Attachment Staging Progress Indicator
+            AnimatedVisibility(
+                visible = isStagingAttachment,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .testTag("staging_attachment_chip"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = stringResource(R.string.attachment_staging_in_progress),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Dismissible Attachment Validation / Upload Error Banner
+            AnimatedVisibility(
+                visible = !attachmentStagingError.isNullOrBlank(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                if (!attachmentStagingError.isNullOrBlank()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .testTag("attachment_staging_error_banner"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = stringResource(R.string.attachment_error_banner_title),
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = attachmentStagingError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    onDismissAttachmentStagingError()
+                                    onBrowseFiles()
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("attachment_error_retry_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.attachment_error_retry_button),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                            IconButton(
+                                onClick = onDismissAttachmentStagingError,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("dismiss_attachment_error_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.attachment_error_dismiss_cd),
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -3890,7 +4524,7 @@ fun ChatBottomInputBar(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .wrapContentHeight(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 // Multimodal Attached Media Thumbnail Carousel (Images & Videos with Play Badge)
@@ -3996,42 +4630,88 @@ fun ChatBottomInputBar(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(22.dp))
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(24.dp))
                             .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f))
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = onCancelVoiceRecording,
+                            onClick = {
+                                onInputChange(TextFieldValue(""))
+                                if (viewModel != null) {
+                                    viewModel.cancelVoiceRecording()
+                                } else {
+                                    onCancelVoiceRecording()
+                                }
+                            },
                             modifier = Modifier
-                                .size(36.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.errorContainer)
                                 .testTag("cancel_voice_button")
                         ) {
-                            Icon(Icons.Default.Close, null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Cancel voice dictation and discard turn",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
 
                         // Compact Waveform
                         VoiceWaveformVisualizer(
                             isListening = true,
                             audioRmsDb = audioRmsDb,
-                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                             height = 24.dp,
-                            barCount = 14
+                            barCount = 12
                         )
+
+                        TextButton(
+                            onClick = {
+                                if (viewModel != null) {
+                                    val preserved = viewModel.stopDictationFromSilencePrompt()
+                                    if (preserved.isNotBlank() && inputText.text.isBlank()) {
+                                        onInputChange(
+                                            TextFieldValue(
+                                                text = preserved,
+                                                selection = androidx.compose.ui.text.TextRange(preserved.length)
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    onToggleInChatDictation()
+                                }
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("stop_dictation_immediate_button")
+                        ) {
+                            Text(
+                                text = "Stop Mic",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
 
                         IconButton(
                             onClick = onSendVoiceRecording,
                             enabled = !isSending,
                             modifier = Modifier
-                                .size(36.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary)
                                 .testTag("send_voice_button")
                         ) {
-                            Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = "Send dictated message",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -4046,6 +4726,70 @@ fun ChatBottomInputBar(
                     val showDockedSilencePrompt = effectiveInChatMicActive &&
                         vmSilencePromptActive &&
                         vmSilenceThresholdSec > 0
+
+                    AnimatedVisibility(
+                        visible = effectiveInChatMicActive && !isVoiceRecording && !isInChatDictationActive && !showDockedSilencePrompt,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    onInputChange(TextFieldValue(""))
+                                    if (viewModel != null) {
+                                        viewModel.cancelVoiceRecording()
+                                    } else {
+                                        onCancelVoiceRecording()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.errorContainer)
+                                    .testTag("cancel_dictation_immediate_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Cancel dictation and discard turn",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (viewModel != null) {
+                                        val preserved = viewModel.stopDictationFromSilencePrompt()
+                                        if (preserved.isNotBlank() && inputText.text.isBlank()) {
+                                            onInputChange(
+                                                TextFieldValue(
+                                                    text = preserved,
+                                                    selection = androidx.compose.ui.text.TextRange(preserved.length)
+                                                )
+                                            )
+                                        }
+                                    } else {
+                                        onToggleInChatDictation()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("stop_dictation_coordinator_button")
+                            ) {
+                                Text(
+                                    text = "Stop Mic",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                        }
+                    }
 
                     AnimatedVisibility(
                         visible = showDockedSilencePrompt,
@@ -4082,63 +4826,92 @@ fun ChatBottomInputBar(
                         )
                     }
 
-                    // STANDARD INPUT ROW (Always stays visible during manual in-chat dictation so live transcript populates in real time)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = onTogglePromptsBar,
-                            enabled = !isSending,
+                    val stagedPastedTextState by (viewModel?.stagedPastedText?.collectAsState()
+                        ?: remember { mutableStateOf<String?>(null) })
+                    if (!stagedPastedTextState.isNullOrBlank()) {
+                        val stagedText = stagedPastedTextState!!
+                        val charCount = stagedText.length
+                        val lineCount = stagedText.lines().size
+                        val kChars = String.format(java.util.Locale.US, "%.1fk", charCount / 1000f)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    if (showPromptsBar) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceVariant
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .testTag("staged_pasted_text_chip")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Description,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                .size(40.dp)
-                                .testTag("toggle_custom_prompts_button")
-                        ) {
-                            Icon(Icons.Default.Tune, "Quick Prompts", tint = if (showPromptsBar) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Staged Log / Text ($kChars chars, $lineCount lines)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                IconButton(
+                                    onClick = { viewModel?.clearStagedPastedText() },
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .testTag("clear_staged_text_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear staged text",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
                         }
+                    }
 
-                        Spacer(modifier = Modifier.width(4.dp))
-
-                        // Dedicated Attach Image button (PickVisualMedia)
-                        IconButton(
-                            onClick = onPickImage,
-                            enabled = !isSending,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .size(40.dp)
-                                .testTag("attach_image_picker_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Image,
-                                contentDescription = "Attach Image",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(4.dp))
-
+                    // MAIN BOTTOM COMPOSER ROW: ONLY [ + ], [ weight(1f) "Ask Gemini..." TextField ], [ 48.dp Primary Big Mic ], and [ 48.dp Send ]
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_bottom_main_composer_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Box {
                             var showAttachmentMenu by remember { mutableStateOf(false) }
                             IconButton(
                                 onClick = { showAttachmentMenu = true },
                                 enabled = !isSending,
                                 modifier = Modifier
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .size(40.dp)
                                     .testTag("attachment_button")
                             ) {
-                                Icon(Icons.Default.Add, "More attachments", tint = MaterialTheme.colorScheme.primary)
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "More attachments and options",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
                             }
                             DropdownMenu(expanded = showAttachmentMenu, onDismissRequest = { showAttachmentMenu = false }) {
                                 DropdownMenuItem(
-                                    text = { Text("Pick Image from Gallery") },
+                                    text = { Text("Quick Prompts") },
+                                    leadingIcon = { Icon(Icons.Default.Tune, null) },
+                                    onClick = { showAttachmentMenu = false; onTogglePromptsBar() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Pick Photo or Video") },
                                     leadingIcon = { Icon(Icons.Default.Image, null) },
                                     onClick = { showAttachmentMenu = false; onPickImage() }
                                 )
@@ -4160,49 +4933,77 @@ fun ChatBottomInputBar(
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(6.dp))
-
                         var wasChatInputFocused by remember { mutableStateOf(false) }
 
-                        OutlinedTextField(
-                            value = inputText,
-                            onValueChange = onInputChange,
-                            enabled = !isSending,
-                            placeholder = {
-                                if (showDockedSilencePrompt) {
-                                    Text(
-                                        text = androidx.compose.ui.res.stringResource(
-                                            com.example.R.string.dictation_silence_inline_hint_format,
-                                            vmSilenceThresholdSec.coerceAtLeast(1)
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                } else {
-                                    Text("Ask Gemini...")
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .onFocusChanged { focusState ->
-                                    if (focusState.isFocused != wasChatInputFocused) {
-                                        wasChatInputFocused = focusState.isFocused
-                                        onTextInputFocusChanged(focusState.isFocused)
+                        ForceImeSendActionScope {
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = onInputChange,
+                                enabled = !isSending,
+                                placeholder = {
+                                    if (showDockedSilencePrompt) {
+                                        Text(
+                                            text = androidx.compose.ui.res.stringResource(
+                                                com.example.R.string.dictation_silence_inline_hint_format,
+                                                vmSilenceThresholdSec.coerceAtLeast(1)
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Ask Gemini...",
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .widthIn(min = 120.dp)
+                                    .heightIn(min = 48.dp, max = 160.dp)
+                                    .focusRequester(inputFocusRequester)
+                                    .handleEnterToSend(
+                                        canSend = { !isSending && !isGenerating },
+                                        onSend = onSend
+                                    )
+                                    .onFocusChanged { focusState ->
+                                        if (focusState.isFocused != wasChatInputFocused) {
+                                            wasChatInputFocused = focusState.isFocused
+                                            onTextInputFocusChanged(focusState.isFocused)
+                                        }
+                                    }
+                                    .testTag("chat_input_textfield"),
+                                shape = RoundedCornerShape(24.dp),
+                                singleLine = false,
+                                maxLines = 6,
+                                keyboardOptions = KeyboardOptions(
+                                    imeAction = ImeAction.Send,
+                                    autoCorrectEnabled = false
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        if (!isSending && !isGenerating) {
+                                            onSend()
+                                        }
+                                    }
+                                )
+                            )
+                        }
+
+                        val dockedExtendedColors = com.example.ui.theme.LocalGemiExtendedColors.current
+                        val dockedMicPermController = com.example.ui.components.rememberPrimaryMicPermissionController(
+                            onGrantedTap = {
+                                if (viewModel != null) {
+                                    viewModel.onUserTappedInChatMicButton(inputText.text)
+                                } else {
+                                    onToggleInChatDictation()
                                 }
-                                .testTag("chat_input_textfield"),
-                            shape = RoundedCornerShape(24.dp),
-                            maxLines = 4,
-                            keyboardOptions = KeyboardOptions(
-                                imeAction = ImeAction.Send,
-                                autoCorrectEnabled = false
-                            ),
-                            keyboardActions = KeyboardActions(onSend = { onSend() })
+                            }
                         )
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
                         var suppressNextDockedMicClickAfterHold by remember { mutableStateOf(false) }
 
                         IconButton(
@@ -4211,17 +5012,29 @@ fun ChatBottomInputBar(
                                     suppressNextDockedMicClickAfterHold = false
                                     return@IconButton
                                 }
-                                if (viewModel != null) {
-                                    viewModel.onUserTappedInChatMicButton(inputText.text)
+                                if (effectiveInChatMicActive) {
+                                    if (viewModel != null) {
+                                        viewModel.onUserTappedInChatMicButton(inputText.text)
+                                    } else {
+                                        onToggleInChatDictation()
+                                    }
                                 } else {
-                                    onToggleInChatDictation()
+                                    dockedMicPermController.onMicTap()
                                 }
                             },
                             enabled = !isGenerating && !isSending,
                             modifier = Modifier
+                                .size(48.dp)
                                 .minimumInteractiveComponentSize()
-                                .pointerInput(isGenerating, isSending, viewModel) {
-                                    if (isGenerating || isSending || viewModel == null) return@pointerInput
+                                .pointerInput(
+                                    isGenerating,
+                                    isSending,
+                                    viewModel,
+                                    dockedMicPermController.isMicPermissionGranted
+                                ) {
+                                    if (isGenerating || isSending) return@pointerInput
+                                    val canRunHoldDictation = dockedMicPermController.isMicPermissionGranted && viewModel != null
+                                    val holdThresholdMs = if (canRunHoldDictation) 240L else 420L
                                     awaitEachGesture {
                                         var downSeen = false
                                         while (!downSeen) {
@@ -4231,7 +5044,7 @@ fun ChatBottomInputBar(
                                             }
                                         }
                                         var releasedEarly = false
-                                        val quickUp = withTimeoutOrNull(240L) {
+                                        val quickUp = withTimeoutOrNull(holdThresholdMs) {
                                             while (true) {
                                                 val ev = awaitPointerEvent(PointerEventPass.Initial)
                                                 if (ev.changes.none { it.pressed }) {
@@ -4241,15 +5054,26 @@ fun ChatBottomInputBar(
                                             }
                                         }
                                         if (quickUp == null && !releasedEarly) {
-                                            viewModel.onManualMicHoldStarted("chat_bottom_mic_button")
-                                            while (true) {
-                                                val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                                if (ev.changes.none { it.pressed }) {
-                                                    break
+                                            if (canRunHoldDictation) {
+                                                viewModel?.onManualMicHoldStarted("chat_bottom_mic_button")
+                                                while (true) {
+                                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                                    if (ev.changes.none { it.pressed }) {
+                                                        break
+                                                    }
+                                                }
+                                                suppressNextDockedMicClickAfterHold = true
+                                                viewModel?.onManualMicHoldReleased("chat_bottom_mic_button", inputText.text)
+                                            } else {
+                                                suppressNextDockedMicClickAfterHold = true
+                                                dockedMicPermController.onMicLongPress()
+                                                while (true) {
+                                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                                    if (ev.changes.none { it.pressed }) {
+                                                        break
+                                                    }
                                                 }
                                             }
-                                            suppressNextDockedMicClickAfterHold = true
-                                            viewModel.onManualMicHoldReleased("chat_bottom_mic_button", inputText.text)
                                         }
                                     }
                                 }
@@ -4263,41 +5087,61 @@ fun ChatBottomInputBar(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(42.dp)
                                     .wakeWordListeningAmbientGlow(
                                         enabled = showDockedWakeAmbientGlow,
                                         accentColor = resolvedAccentColor
                                     )
                                     .clip(CircleShape)
-                                    .background(
-                                        if (effectiveInChatMicActive) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.surfaceVariant
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .border(
+                                        width = if (effectiveInChatMicActive) 2.dp else 1.5.dp,
+                                        color = if (effectiveInChatMicActive) {
+                                            dockedExtendedColors.wakeWordHighlight
+                                        } else {
+                                            dockedExtendedColors.micHighlightRing
+                                        },
+                                        shape = CircleShape
                                     )
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Mic,
-                                    contentDescription = if (effectiveInChatMicActive) "Stop in-chat voice dictation" else "In-chat voice dictation",
-                                    tint = if (effectiveInChatMicActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                                    contentDescription = if (effectiveInChatMicActive) {
+                                        "Stop in-chat voice dictation"
+                                    } else if (!dockedMicPermController.isMicPermissionGranted) {
+                                        "Grant microphone permission"
+                                    } else {
+                                        "In-chat voice dictation"
+                                    },
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        val canSend = (inputText.text.isNotBlank() || hasBufferedSpeech || hasStagedPreview) && !isGenerating && !isSending
+                        val canSend = (inputText.text.isNotBlank() || !stagedPastedTextState.isNullOrBlank() || hasBufferedSpeech || hasStagedPreview) && !isGenerating && !isSending
                         IconButton(
                             onClick = onSend,
                             enabled = canSend,
                             modifier = Modifier
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
-                                .size(40.dp)
                                 .testTag("send_message_button")
                         ) {
                             if (isGenerating) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             } else {
-                                Icon(Icons.AutoMirrored.Filled.Send, "Send message", tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Send message",
+                                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(22.dp)
+                                )
                             }
                         }
                     }

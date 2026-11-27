@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "Gemi"
 
 include(":app")
+include(":database")

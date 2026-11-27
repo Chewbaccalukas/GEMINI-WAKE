@@ -24,17 +24,33 @@ private const val TAG = "SnippetAudioPlayer"
  * AudioTrack + MediaPlayer player for auditioning and previewing wake word snippets
  * (.wav, .pcm, and .m4a files or in-memory transition ring buffers) in the training screen,
  * providing playback progress, duration tracking, pause/resume, and sequential playback ("Audition All").
+ *
+ * Coordinates user-initiated playback with [AudioStateMediator] so active Hands-Free mic capture
+ * pauses BEFORE playback starts and is guaranteed to resume via `releaseUserPlaybackSession(...)`
+ * inside `try/finally`, `MediaPlayer.OnCompletionListener`, `MediaPlayer.OnErrorListener`,
+ * `stop()`, and `release()`.
  */
 class SnippetAudioPlayer(
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main + SupervisorJob()),
+    private val playbackLeaseCoordinator: UserPlaybackLeaseCoordinator = AudioStateMediator
 ) {
 
     private var audioTrack: AudioTrack? = null
     private var audioTrackJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
     private var progressJob: Job? = null
+    private var sequenceJob: Job? = null
     private var sequenceIndex: Int = 0
     private var currentPlaylist: List<File> = emptyList()
+
+    @Volatile
+    private var activePlaybackLeaseToken: Long = 0L
+
+    @Volatile
+    private var isSequenceLeaseActive: Boolean = false
+
+    @Volatile
+    internal var mediaPlayerFactoryForTest: (() -> MediaPlayer)? = null
 
     @Volatile
     var lastPlayedPcmBytes: ByteArray = ByteArray(0)
@@ -62,6 +78,28 @@ class SnippetAudioPlayer(
     val isPlaying: Boolean
         get() = _currentPlayingPath.value != null && !_isPaused.value
 
+    private fun acquireLease(source: String): Long {
+        releaseLease("superseded_by:$source")
+        val token = playbackLeaseCoordinator.acquireUserPlaybackSession(source)
+        activePlaybackLeaseToken = token
+        return token
+    }
+
+    private fun releaseLease(reason: String) {
+        val token = activePlaybackLeaseToken
+        if (token > 0L) {
+            activePlaybackLeaseToken = 0L
+            isSequenceLeaseActive = false
+            playbackLeaseCoordinator.releaseUserPlaybackSession(token, reason)
+        }
+    }
+
+    private fun releaseLeaseIfMatches(token: Long, reason: String) {
+        if (token > 0L && activePlaybackLeaseToken == token) {
+            releaseLease(reason)
+        }
+    }
+
     /**
      * Plays raw 16-bit Little-Endian mono PCM or RIFF/WAVE bytes directly through AudioTrack
      * at [sampleRate] Hz so recorded wake snippets and transition buffers are clearly audible.
@@ -73,81 +111,116 @@ class SnippetAudioPlayer(
         label: String = "snippet_buffer",
         onComplete: () -> Unit = {}
     ) {
-        stop()
+        playPcmOrWavBytesInternal(
+            bytes = bytes,
+            sampleRate = sampleRate,
+            label = label,
+            manageLease = true,
+            onComplete = onComplete
+        )
+    }
+
+    @Synchronized
+    private fun playPcmOrWavBytesInternal(
+        bytes: ByteArray,
+        sampleRate: Int = WakeWordManager.SAMPLE_RATE_HZ,
+        label: String = "snippet_buffer",
+        manageLease: Boolean = true,
+        onComplete: () -> Unit = {}
+    ) {
+        stopInternal(releaseLease = manageLease)
 
         val rawPcm = WakeWordManager.extractPcmFromWavOrRaw(bytes)
         if (rawPcm.isEmpty()) {
             Log.w(TAG, "Cannot play PCM/WAV snippet; buffer is empty")
+            if (manageLease) {
+                releaseLease("pcm_empty:$label")
+            }
             return
         }
 
-        lastPlayedPcmBytes = rawPcm
-        val bytesPerMs = ((sampleRate * 2) / 1000).coerceAtLeast(1)
-        val totalDurationMs = (rawPcm.size / bytesPerMs).coerceAtLeast(1)
-
-        _currentPlayingPath.value = label
-        _isPaused.value = false
-        _playbackDurationMs.value = totalDurationMs
-        _playbackPositionMs.value = 0
-        _playbackProgress.value = 0f
-
+        val leaseToken = if (manageLease) acquireLease("snippet_pcm:$label") else activePlaybackLeaseToken
+        var handedOffToCoroutine = false
         try {
-            val minBuf = AudioTrack.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            val bufferSize = maxOf(minBuf, rawPcm.size.coerceAtMost(sampleRate * 2), 4096)
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setSampleRate(sampleRate)
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(bufferSize)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
+            lastPlayedPcmBytes = rawPcm
+            val bytesPerMs = ((sampleRate * 2) / 1000).coerceAtLeast(1)
+            val totalDurationMs = (rawPcm.size / bytesPerMs).coerceAtLeast(1)
 
-            track.setVolume(currentVolume)
-            track.play()
-            audioTrack = track
-        } catch (e: Exception) {
-            Log.w(TAG, "AudioTrack hardware init fallback during snippet playback: ${e.message}")
-        }
+            _currentPlayingPath.value = label
+            _isPaused.value = false
+            _playbackDurationMs.value = totalDurationMs
+            _playbackPositionMs.value = 0
+            _playbackProgress.value = 0f
 
-        audioTrackJob = scope.launch {
-            val chunkBytes = (sampleRate * 2 / 25).coerceAtLeast(640) // ~40ms chunks
-            var offset = 0
-            while (isActive && offset < rawPcm.size && _currentPlayingPath.value == label) {
-                if (_isPaused.value) {
-                    delay(40)
-                    continue
-                }
-                val toWrite = (rawPcm.size - offset).coerceAtMost(chunkBytes)
-                try {
-                    audioTrack?.write(rawPcm, offset, toWrite)
-                } catch (e: Exception) {
-                    Log.w(TAG, "AudioTrack write warning: ${e.message}")
-                }
-                offset += toWrite
-                val currentMs = (offset / bytesPerMs).coerceAtMost(totalDurationMs)
-                _playbackPositionMs.value = currentMs
-                _playbackProgress.value = (offset.toFloat() / rawPcm.size.toFloat()).coerceIn(0f, 1f)
-                delay(35)
+            try {
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                val bufferSize = maxOf(minBuf, rawPcm.size.coerceAtMost(sampleRate * 2), 4096)
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(sampleRate)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufferSize)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                track.setVolume(currentVolume)
+                track.play()
+                audioTrack = track
+            } catch (e: Exception) {
+                Log.w(TAG, "AudioTrack hardware init fallback during snippet playback: ${e.message}")
             }
-            if (isActive && _currentPlayingPath.value == label) {
-                _playbackPositionMs.value = totalDurationMs
-                _playbackProgress.value = 1f
-                stop()
-                onComplete()
+
+            audioTrackJob = scope.launch {
+                try {
+                    val chunkBytes = (sampleRate * 2 / 25).coerceAtLeast(640) // ~40ms chunks
+                    var offset = 0
+                    while (isActive && offset < rawPcm.size && _currentPlayingPath.value == label) {
+                        if (_isPaused.value) {
+                            delay(40)
+                            continue
+                        }
+                        val toWrite = (rawPcm.size - offset).coerceAtMost(chunkBytes)
+                        try {
+                            audioTrack?.write(rawPcm, offset, toWrite)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "AudioTrack write warning: ${e.message}")
+                        }
+                        offset += toWrite
+                        val currentMs = (offset / bytesPerMs).coerceAtMost(totalDurationMs)
+                        _playbackPositionMs.value = currentMs
+                        _playbackProgress.value = (offset.toFloat() / rawPcm.size.toFloat()).coerceIn(0f, 1f)
+                        delay(35)
+                    }
+                    if (isActive && _currentPlayingPath.value == label) {
+                        _playbackPositionMs.value = totalDurationMs
+                        _playbackProgress.value = 1f
+                        stopInternal(releaseLease = manageLease)
+                        onComplete()
+                    }
+                } finally {
+                    if (manageLease) {
+                        releaseLeaseIfMatches(leaseToken, "pcm_coroutine_finally:$label")
+                    }
+                }
+            }
+            handedOffToCoroutine = true
+        } finally {
+            if (!handedOffToCoroutine && manageLease) {
+                releaseLeaseIfMatches(leaseToken, "pcm_setup_failed:$label")
             }
         }
     }
@@ -158,10 +231,22 @@ class SnippetAudioPlayer(
      */
     @Synchronized
     fun play(file: File, onComplete: () -> Unit = {}) {
-        stop()
+        playInternal(file = file, manageLease = true, onComplete = onComplete)
+    }
+
+    @Synchronized
+    private fun playInternal(
+        file: File,
+        manageLease: Boolean = true,
+        onComplete: () -> Unit = {}
+    ) {
+        stopInternal(releaseLease = manageLease)
 
         if (!file.exists() || file.length() == 0L) {
             Log.w(TAG, "Cannot play snippet; file missing or empty: ${file.absolutePath}")
+            if (manageLease) {
+                releaseLease("file_missing:${file.name}")
+            }
             return
         }
 
@@ -179,17 +264,24 @@ class SnippetAudioPlayer(
             rawBytes[3] == 'F'.code.toByte()
 
         if (lowerName.endsWith(".wav") || lowerName.endsWith(".pcm") || isWavHeader) {
-            playPcmOrWavBytes(
+            playPcmOrWavBytesInternal(
                 bytes = rawBytes,
                 sampleRate = WakeWordManager.SAMPLE_RATE_HZ,
                 label = file.absolutePath,
+                manageLease = manageLease,
                 onComplete = onComplete
             )
             return
         }
 
+        val leaseToken = if (manageLease) acquireLease("snippet_media_player:${file.name}") else activePlaybackLeaseToken
+        var startedMediaPlayer = false
+        var handedOffToPcmFallback = false
+        var playerInstance: MediaPlayer? = null
         try {
-            val player = MediaPlayer().apply {
+            val createdPlayer = mediaPlayerFactoryForTest?.invoke() ?: MediaPlayer()
+            playerInstance = createdPlayer
+            createdPlayer.apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -198,38 +290,61 @@ class SnippetAudioPlayer(
                 )
                 setDataSource(file.absolutePath)
                 setOnCompletionListener {
-                    stop()
-                    onComplete()
+                    try {
+                        stopInternal(releaseLease = manageLease)
+                        onComplete()
+                    } finally {
+                        if (manageLease) {
+                            releaseLeaseIfMatches(leaseToken, "media_player_completed:${file.name}")
+                        }
+                    }
                 }
                 setOnErrorListener { _, what, extra ->
                     Log.e(TAG, "MediaPlayer error: what=$what, extra=$extra")
-                    stop()
+                    try {
+                        stopInternal(releaseLease = manageLease)
+                    } finally {
+                        if (manageLease) {
+                            releaseLeaseIfMatches(leaseToken, "media_player_error_${what}_${extra}:${file.name}")
+                        }
+                    }
                     true
                 }
                 prepare()
                 setVolume(currentVolume, currentVolume)
                 start()
             }
-            mediaPlayer = player
+            mediaPlayer = createdPlayer
             _currentPlayingPath.value = file.absolutePath
             _isPaused.value = false
-            _playbackDurationMs.value = player.duration.coerceAtLeast(0)
+            _playbackDurationMs.value = createdPlayer.duration.coerceAtLeast(0)
             _playbackPositionMs.value = 0
             _playbackProgress.value = 0f
+            startedMediaPlayer = true
 
             startProgressTracker()
-            Log.d(TAG, "Started playback preview: ${file.name} (duration=${player.duration}ms)")
+            Log.d(TAG, "Started playback preview: ${file.name} (duration=${createdPlayer.duration}ms)")
         } catch (e: Exception) {
             Log.w(TAG, "MediaPlayer failed on ${file.name}, falling back to AudioTrack PCM playback: ${e.message}")
-            if (rawBytes.isNotEmpty()) {
-                playPcmOrWavBytes(
+            runCatching {
+                playerInstance?.reset()
+                playerInstance?.release()
+            }
+            if (rawBytes.isNotEmpty() && !lowerName.endsWith(".m4a")) {
+                handedOffToPcmFallback = true
+                playPcmOrWavBytesInternal(
                     bytes = rawBytes,
                     sampleRate = WakeWordManager.SAMPLE_RATE_HZ,
                     label = file.absolutePath,
+                    manageLease = manageLease,
                     onComplete = onComplete
                 )
             } else {
-                stop()
+                stopInternal(releaseLease = manageLease)
+            }
+        } finally {
+            if (!startedMediaPlayer && !handedOffToPcmFallback && manageLease) {
+                releaseLeaseIfMatches(leaseToken, "media_player_setup_failed:${file.name}")
             }
         }
     }
@@ -245,26 +360,47 @@ class SnippetAudioPlayer(
             return
         }
 
+        val seqToken = acquireLease("snippet_sequence:${validFiles.size}")
+        isSequenceLeaseActive = true
         currentPlaylist = validFiles
         sequenceIndex = 0
 
         fun playNext() {
+            if (!isSequenceLeaseActive || activePlaybackLeaseToken != seqToken) {
+                return
+            }
             if (sequenceIndex < currentPlaylist.size) {
                 val nextFile = currentPlaylist[sequenceIndex]
                 sequenceIndex++
-                play(nextFile) {
-                    scope.launch {
-                        delay(200) // Brief natural pause between wake word samples
-                        playNext()
+                playInternal(nextFile, manageLease = false) {
+                    sequenceJob?.cancel()
+                    sequenceJob = scope.launch {
+                        try {
+                            delay(200) // Brief natural pause between wake word samples
+                            playNext()
+                        } catch (t: Throwable) {
+                            releaseLeaseIfMatches(seqToken, "sequence_delay_cancelled")
+                            throw t
+                        }
                     }
                 }
             } else {
-                stop()
-                onComplete()
+                try {
+                    stopInternal(releaseLease = true)
+                    onComplete()
+                } finally {
+                    releaseLeaseIfMatches(seqToken, "sequence_completed")
+                }
             }
         }
 
-        playNext()
+        try {
+            playNext()
+        } catch (t: Throwable) {
+            stopInternal(releaseLease = true)
+            releaseLeaseIfMatches(seqToken, "sequence_start_failed")
+            throw t
+        }
     }
 
     /**
@@ -333,14 +469,24 @@ class SnippetAudioPlayer(
     }
 
     /**
-     * Stops any in-progress snippet playback.
+     * Stops any in-progress snippet playback and guarantees the active playback lease is released.
      */
     @Synchronized
     fun stop() {
+        stopInternal(releaseLease = true)
+    }
+
+    @Synchronized
+    private fun stopInternal(releaseLease: Boolean) {
         progressJob?.cancel()
         progressJob = null
         audioTrackJob?.cancel()
         audioTrackJob = null
+        if (releaseLease) {
+            sequenceJob?.cancel()
+            sequenceJob = null
+            isSequenceLeaseActive = false
+        }
         try {
             audioTrack?.let { track ->
                 try {
@@ -362,11 +508,17 @@ class SnippetAudioPlayer(
 
         try {
             mediaPlayer?.let { player ->
-                if (player.isPlaying) {
-                    player.stop()
-                }
-                player.reset()
-                player.release()
+                try {
+                    if (player.isPlaying) {
+                        player.stop()
+                    }
+                } catch (_: Exception) {}
+                try {
+                    player.reset()
+                } catch (_: Exception) {}
+                try {
+                    player.release()
+                } catch (_: Exception) {}
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error stopping MediaPlayer", e)
@@ -377,17 +529,20 @@ class SnippetAudioPlayer(
             _playbackProgress.value = 0f
             _playbackPositionMs.value = 0
             _playbackDurationMs.value = 0
-            currentPlaylist = emptyList()
-            sequenceIndex = 0
+            if (releaseLease) {
+                currentPlaylist = emptyList()
+                sequenceIndex = 0
+                releaseLease("snippet_stop")
+            }
         }
     }
 
     /**
-     * Releases AudioTrack and MediaPlayer resources.
+     * Releases AudioTrack and MediaPlayer resources and releases any active playback lease.
      */
     @Synchronized
     fun release() {
-        stop()
+        stopInternal(releaseLease = true)
     }
 
     private fun startProgressTracker() {

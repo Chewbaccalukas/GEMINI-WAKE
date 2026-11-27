@@ -325,10 +325,11 @@ object StudioStorageLifecycleLogger {
         val content = (logTextOverride ?: readLogText(context)).ifBlank {
             "No Studio storage pruning or auto-upload events recorded yet."
         }
-        runCatching {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            clipboard?.setPrimaryClip(ClipData.newPlainText(clipLabel, content))
-        }
+        ClipboardHelper.copyPlainText(
+            context = context,
+            label = clipLabel,
+            text = content
+        )
         return content
     }
 

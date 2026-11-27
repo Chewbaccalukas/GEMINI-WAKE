@@ -624,5 +624,154 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(channelId) && isValidId(chunkId);
       }
     }
+
+    // Validation Blueprint 12: VoicePackSyncStateDoc (/users/{userId}/voice_packs/sync_state)
+    function isValidVoicePackSyncStateDoc(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.downloadedPackIds is list && data.downloadedPackIds.size() <= 50 &&
+             data.activeVoicePersona is string && data.activeVoicePersona.size() <= 160 &&
+             data.regionalLanguageTag is string && data.regionalLanguageTag.size() <= 32 &&
+             data.originatingDeviceLabel is string && data.originatingDeviceLabel.size() >= 1 && data.originatingDeviceLabel.size() <= 80 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 10. Multi-Device OfflineVoicePacks Metadata Cloud-Sync
+    match /users/{userId}/voice_packs/{syncDocId} {
+      allow get: if isOwner(userId) && isValidId(userId) && syncDocId == 'sync_state';
+      allow list: if isOwner(userId) && isValidId(userId);
+
+      allow create, update: if isOwner(userId) &&
+                               isValidId(userId) &&
+                               syncDocId == 'sync_state' &&
+                               incoming().keys().hasAll([
+                                 'userId', 'downloadedPackIds', 'activeVoicePersona',
+                                 'regionalLanguageTag', 'originatingDeviceLabel', 'updatedAtMs', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'userId', 'downloadedPackIds', 'activeVoicePersona',
+                                 'regionalLanguageTag', 'originatingDeviceLabel', 'updatedAtMs', 'updatedAt'
+                               ]) &&
+                               isValidVoicePackSyncStateDoc(incoming(), userId);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && syncDocId == 'sync_state';
+    }
+
+    // Validation Blueprint 13: DeviceProfileDoc (/users/{userId}/device_profiles/{hardwareKey})
+    function isValidDeviceProfileDoc(data, userId, hardwareKey) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.hardwareKey is string &&
+             data.hardwareKey == hardwareKey &&
+             (data.hardwareKey == 'LENOVO_TB336FU' || data.hardwareKey == 'SAMSUNG_SM_N981U' || data.hardwareKey == 'GENERAL_ANDROID') &&
+             data.profileSchemaVersion is int && data.profileSchemaVersion >= 1 && data.profileSchemaVersion <= 10 &&
+             data.profileRevision is int && data.profileRevision >= 0 &&
+             data.lkgEpochMs is int && data.lkgEpochMs >= 0 &&
+             data.autonomousTuningEnabled is bool &&
+             data.usagePosture is string && data.usagePosture.size() >= 1 && data.usagePosture.size() <= 64 &&
+             data.primaryInputMode is string && data.primaryInputMode.size() >= 1 && data.primaryInputMode.size() <= 64 &&
+             data.roomAcousticsIntent is string && data.roomAcousticsIntent.size() >= 1 && data.roomAcousticsIntent.size() <= 64 &&
+             (data.rmsNoiseGateDb is float || data.rmsNoiseGateDb is int) &&
+             data.rmsNoiseGateDb >= -90.0 && data.rmsNoiseGateDb <= 24.0 &&
+             data.silenceThresholdMs is int &&
+             (data.silenceThresholdMs == 0 || (data.silenceThresholdMs >= 1500 && data.silenceThresholdMs <= 15000)) &&
+             (data.wakeSensitivityThreshold is float || data.wakeSensitivityThreshold is int) &&
+             data.wakeSensitivityThreshold >= 0.40 && data.wakeSensitivityThreshold <= 0.98 &&
+             data.passiveListeningEnabled is bool &&
+             data.preferBuiltInMic is bool &&
+             data.enableLandscapeTwoPane is bool &&
+             data.enableSPenQuickActions is bool &&
+             (data.floatingPillNormX is float || data.floatingPillNormX is int) &&
+             data.floatingPillNormX >= 0.0 && data.floatingPillNormX <= 1.0 &&
+             (data.floatingPillNormY is float || data.floatingPillNormY is int) &&
+             data.floatingPillNormY >= 0.0 && data.floatingPillNormY <= 1.0 &&
+              (data.overlayScaleFactor is float || data.overlayScaleFactor is int) &&
+             data.overlayScaleFactor >= 0.75 && data.overlayScaleFactor <= 1.50 &&
+             data.activeAcousticSlot is string &&
+             (data.activeAcousticSlot == 'GENERAL' || data.activeAcousticSlot == 'AUTO_QUIET' || data.activeAcousticSlot == 'AUTO_NOISY' || data.activeAcousticSlot == 'DEVELOPER') &&
+             data.silentAutoSwapEnabled is bool &&
+             (data.quietSlotConfidence is float || data.quietSlotConfidence is int) &&
+             data.quietSlotConfidence >= 0.0 && data.quietSlotConfidence <= 1.0 &&
+             (data.noisySlotConfidence is float || data.noisySlotConfidence is int) &&
+             data.noisySlotConfidence >= 0.0 && data.noisySlotConfidence <= 1.0 &&
+             data.blacklistedDeltaHashes is list && data.blacklistedDeltaHashes.size() <= 20 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 11. Hardware-Specific Last Known Good (LKG) Device Profiles (v58.1)
+    match /users/{userId}/device_profiles/{hardwareKey} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(hardwareKey);
+      allow list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(hardwareKey) &&
+                       incoming().keys().hasAll([
+                         'userId', 'hardwareKey', 'profileSchemaVersion', 'profileRevision', 'lkgEpochMs',
+                         'autonomousTuningEnabled', 'usagePosture', 'primaryInputMode', 'roomAcousticsIntent',
+                         'rmsNoiseGateDb', 'silenceThresholdMs', 'wakeSensitivityThreshold',
+                         'passiveListeningEnabled', 'preferBuiltInMic', 'enableLandscapeTwoPane',
+                         'enableSPenQuickActions', 'floatingPillNormX', 'floatingPillNormY',
+                         'overlayScaleFactor', 'activeAcousticSlot', 'silentAutoSwapEnabled',
+                         'quietSlotConfidence', 'noisySlotConfidence', 'blacklistedDeltaHashes',
+                         'updatedAtMs', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'hardwareKey', 'profileSchemaVersion', 'profileRevision', 'lkgEpochMs',
+                         'autonomousTuningEnabled', 'usagePosture', 'primaryInputMode', 'roomAcousticsIntent',
+                         'rmsNoiseGateDb', 'silenceThresholdMs', 'wakeSensitivityThreshold',
+                         'passiveListeningEnabled', 'preferBuiltInMic', 'enableLandscapeTwoPane',
+                         'enableSPenQuickActions', 'floatingPillNormX', 'floatingPillNormY',
+                         'overlayScaleFactor', 'activeAcousticSlot', 'silentAutoSwapEnabled',
+                         'quietSlotConfidence', 'noisySlotConfidence', 'blacklistedDeltaHashes',
+                         'updatedAtMs', 'updatedAt'
+                       ]) &&
+                       isValidDeviceProfileDoc(incoming(), userId, hardwareKey);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(hardwareKey) &&
+                       incoming().keys().hasAll([
+                         'userId', 'hardwareKey', 'profileSchemaVersion', 'profileRevision', 'lkgEpochMs',
+                         'autonomousTuningEnabled', 'usagePosture', 'primaryInputMode', 'roomAcousticsIntent',
+                         'rmsNoiseGateDb', 'silenceThresholdMs', 'wakeSensitivityThreshold',
+                         'passiveListeningEnabled', 'preferBuiltInMic', 'enableLandscapeTwoPane',
+                         'enableSPenQuickActions', 'floatingPillNormX', 'floatingPillNormY',
+                         'overlayScaleFactor', 'activeAcousticSlot', 'silentAutoSwapEnabled',
+                         'quietSlotConfidence', 'noisySlotConfidence', 'blacklistedDeltaHashes',
+                         'updatedAtMs', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'hardwareKey', 'profileSchemaVersion', 'profileRevision', 'lkgEpochMs',
+                         'autonomousTuningEnabled', 'usagePosture', 'primaryInputMode', 'roomAcousticsIntent',
+                         'rmsNoiseGateDb', 'silenceThresholdMs', 'wakeSensitivityThreshold',
+                         'passiveListeningEnabled', 'preferBuiltInMic', 'enableLandscapeTwoPane',
+                         'enableSPenQuickActions', 'floatingPillNormX', 'floatingPillNormY',
+                         'overlayScaleFactor', 'activeAcousticSlot', 'silentAutoSwapEnabled',
+                         'quietSlotConfidence', 'noisySlotConfidence', 'blacklistedDeltaHashes',
+                         'updatedAtMs', 'updatedAt'
+                       ]) &&
+                       isValidDeviceProfileDoc(incoming(), userId, hardwareKey) &&
+                       incoming().userId == existing().userId &&
+                       incoming().hardwareKey == existing().hardwareKey &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'profileSchemaVersion', 'profileRevision', 'lkgEpochMs',
+                         'autonomousTuningEnabled', 'usagePosture', 'primaryInputMode', 'roomAcousticsIntent',
+                         'rmsNoiseGateDb', 'silenceThresholdMs', 'wakeSensitivityThreshold',
+                         'passiveListeningEnabled', 'preferBuiltInMic', 'enableLandscapeTwoPane',
+                         'enableSPenQuickActions', 'floatingPillNormX', 'floatingPillNormY',
+                         'overlayScaleFactor', 'activeAcousticSlot', 'silentAutoSwapEnabled',
+                         'quietSlotConfidence', 'noisySlotConfidence', 'blacklistedDeltaHashes',
+                         'updatedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(hardwareKey);
+    }
   }
 }

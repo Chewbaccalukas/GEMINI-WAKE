@@ -7,6 +7,12 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -94,6 +100,7 @@ import com.example.util.StudioStorageLogSummary
 import com.example.util.VoiceCrashlyticsMonitor
 import com.example.util.WakeWordEnvironmentPreset
 import com.example.voice.SpeechRecognitionCoordinator
+import com.example.voice.VoicePackCloudSyncManager
 import com.example.voice.WakeEvaluationOutcome
 import com.example.voice.WakeNearMissDiagnosticEntry
 import com.example.voice.WakeNearMissDiagnosticsRegistry
@@ -156,6 +163,31 @@ fun SettingsDiagnosticsTabContent(
 
     var pendingExportText by remember { mutableStateOf("") }
     var lastUnifiedLogActionStatus by remember { mutableStateOf<String?>(null) }
+
+    var pendingVoiceGestureExportText by remember { mutableStateOf("") }
+    var pendingVoiceGestureExportMime by remember { mutableStateOf("text/plain") }
+    val createVoiceGestureDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(pendingVoiceGestureExportMime)
+    ) { uri ->
+        if (uri != null) {
+            val payload = pendingVoiceGestureExportText
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { os ->
+                        os.write(payload.toByteArray(StandardCharsets.UTF_8))
+                        os.flush()
+                    }
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Voice gesture logs exported successfully!", Toast.LENGTH_SHORT).show()
+                    }
+                }.onFailure { e ->
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Export failed: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
     val createTxtDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
@@ -256,7 +288,7 @@ fun SettingsDiagnosticsTabContent(
         selectedCategory = selectedCategory
     )
     val showWakeSensitivityAndNearMissCard = SettingsSearchMatcher.matchesDiagnosticsCard(
-        cardTitleAndKeywords = "far-field wake sensitivity vad near-miss evaluation log gemi jimmy jamie gemma jenny semi alias posture threshold rms",
+        cardTitleAndKeywords = "far-field wake sensitivity manual vad silence threshold offset noisy environment near-miss evaluation log copy export gemi jimmy jamie gemma jenny semi alias posture threshold rms",
         cardCategories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
         query = globalSearchQuery,
         selectedCategory = selectedCategory
@@ -267,10 +299,32 @@ fun SettingsDiagnosticsTabContent(
         query = globalSearchQuery,
         selectedCategory = selectedCategory
     )
+    val showBridge60mDashboardCard = SettingsSearchMatcher.matchesDiagnosticsCard(
+        cardTitleAndKeywords = "60-minute chrome bridge latency websocket stability firestore sync performance telemetry graph chart probe",
+        cardCategories = setOf(SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.UI_DISPLAY, SettingsFilterCategory.NOTIFICATIONS),
+        query = globalSearchQuery,
+        selectedCategory = selectedCategory
+    )
+    val showPacketFlowCard = SettingsSearchMatcher.matchesDiagnosticsCard(
+        cardTitleAndKeywords = "live packet verification flow d3 websocket bridge firestore sync animated checksum",
+        cardCategories = setOf(SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.UI_DISPLAY),
+        query = globalSearchQuery,
+        selectedCategory = selectedCategory
+    )
     val isSilentHudEnabled by AppSettingsManager.silentDebugOverlayEnabled.collectAsStateWithLifecycle()
     val latencySnapshot by LatencyTelemetryTracker.metrics.collectAsStateWithLifecycle()
     val nearMissEntries by WakeNearMissDiagnosticsRegistry.entriesFlow.collectAsStateWithLifecycle()
-    val anyDiagnosticsCardVisible = showPlayStoreCard ||
+    val voicePackSyncState by VoicePackCloudSyncManager.syncUiState.collectAsStateWithLifecycle()
+    val showVoicePackSyncCard = SettingsSearchMatcher.matchesDiagnosticsCard(
+        cardTitleAndKeywords = "offline voice pack cloud sync multi-device persona firestore sync available ${voicePackSyncState.originatingDeviceLabel} ${voicePackSyncState.activeVoicePersona}",
+        cardCategories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
+        query = globalSearchQuery,
+        selectedCategory = selectedCategory
+    )
+    val anyDiagnosticsCardVisible = showBridge60mDashboardCard ||
+        showPacketFlowCard ||
+        showPlayStoreCard ||
+        showVoicePackSyncCard ||
         showCrashlyticsCard ||
         showSilentHudCard ||
         showUiRoutingScannerCard ||
@@ -287,6 +341,39 @@ fun SettingsDiagnosticsTabContent(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item(key = "voice_gesture_settings_card") {
+            VoiceGestureSettingsCard(
+                modifier = Modifier.testTag("settings_voice_gesture_settings_card")
+            )
+        }
+        item(key = "voice_gesture_log_card") {
+            VoiceGestureLogCard(
+                onExportTxt = {
+                    pendingVoiceGestureExportText = com.example.voice.VoiceGestureManager.exportLogsAsTxt()
+                    pendingVoiceGestureExportMime = "text/plain"
+                    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                    createVoiceGestureDocLauncher.launch("gemi_voice_gesture_logs_$stamp.txt")
+                },
+                onExportMd = {
+                    pendingVoiceGestureExportText = com.example.voice.VoiceGestureManager.exportLogsAsMd()
+                    pendingVoiceGestureExportMime = "text/markdown"
+                    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                    createVoiceGestureDocLauncher.launch("gemi_voice_gesture_logs_$stamp.md")
+                },
+                modifier = Modifier.testTag("settings_voice_gesture_log_card")
+            )
+        }
+        item(key = "voice_diagnostic_rolling_log_card") {
+            VoiceDiagnosticRollingLogCard(
+                modifier = Modifier.testTag("settings_voice_diagnostic_rolling_log_card")
+            )
+        }
+        item(key = "quick_command_reference_card") {
+            QuickCommandReferenceCard(
+                modifier = Modifier.testTag("settings_quick_command_reference_card")
+            )
+        }
+
         if (!anyDiagnosticsCardVisible) {
             item(key = "diagnostics_search_empty_state") {
                 Card(
@@ -336,6 +423,21 @@ fun SettingsDiagnosticsTabContent(
                         }
                     }
                 }
+            }
+        }
+
+        // =====================================================================
+        // 0. 60-Minute Chrome Bridge, WebSocket Stability & Firestore Dashboard
+        // =====================================================================
+        if (showBridge60mDashboardCard) {
+            item(key = "diagnostics_60m_bridge_dashboard_card") {
+                SixtyMinuteBridgeAndFirestoreDiagnosticsCard()
+            }
+        }
+
+        if (showPacketFlowCard) {
+            item(key = "diagnostics_animated_packet_flow_card") {
+                AnimatedBridgeFirestorePacketFlowCard()
             }
         }
 
@@ -447,7 +549,7 @@ fun SettingsDiagnosticsTabContent(
         }
 
         // =====================================================================
-        // 0. Google Play Store Update Readiness (v45.0 / versionCode 45)
+        // 0. Google Play Store Update Readiness (v53.0 / versionCode 53)
         // =====================================================================
         if (showPlayStoreCard) item(key = "diagnostics_play_store_readiness_card") {
             val targetSdk = context.applicationInfo?.targetSdkVersion ?: 36
@@ -529,6 +631,150 @@ fun SettingsDiagnosticsTabContent(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.testTag("diagnostics_play_store_version_text")
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // 0A-2. Multi-Device Offline Voice Pack Cloud Sync (Firestore)
+        // =====================================================================
+        if (showVoicePackSyncCard) item(key = "diagnostics_voice_pack_cloud_sync_card") {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("diagnostics_voice_pack_cloud_sync_card"),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                ),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (voicePackSyncState.hasSyncAvailable) {
+                        androidx.compose.ui.graphics.Color(0xFF0EA5E9).copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    }
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.voice_pack_sync_card_title),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = stringResource(R.string.voice_pack_sync_card_subtitle),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (voicePackSyncState.hasSyncAvailable) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = androidx.compose.ui.graphics.Color(0xFF0EA5E9).copy(alpha = 0.18f),
+                                modifier = Modifier.testTag("diagnostics_voice_pack_sync_available_badge")
+                            ) {
+                                Text(
+                                    text = "${stringResource(R.string.voice_pack_sync_badge)} (${voicePackSyncState.syncAvailablePackIds.size})",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = androidx.compose.ui.graphics.Color(0xFF0284C7),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (voicePackSyncState.isListening) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainerHighest
+                            ) {
+                                Text(
+                                    text = if (voicePackSyncState.isListening) "LIVE" else "LOCAL",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (voicePackSyncState.isListening) MaterialTheme.colorScheme.onPrimaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Status: ${voicePackSyncState.lastSyncStatus}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("diagnostics_voice_pack_sync_status_text")
+                            )
+                            Text(
+                                text = "Persona: ${voicePackSyncState.activeVoicePersona.ifBlank { "Default" }} (${voicePackSyncState.regionalLanguageTag}) • Device: ${voicePackSyncState.originatingDeviceLabel.ifBlank { VoicePackCloudSyncManager.resolveDeviceLabel() }}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (voicePackSyncState.hasSyncAvailable) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val pulled = VoicePackCloudSyncManager.pullMissingSyncedPacks(context)
+                                        Toast.makeText(
+                                            context,
+                                            if (pulled > 0) "Downloaded $pulled synced voice pack(s)" else "Voice packs already synced",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("diagnostics_voice_pack_pull_button")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.voice_pack_sync_pull_missing))
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                VoicePackCloudSyncManager.pushLocalState(context)
+                                Toast.makeText(context, "Voice pack metadata synced", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("diagnostics_voice_pack_sync_now_button")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.voice_pack_sync_now))
                         }
                     }
                 }
@@ -1570,8 +1816,12 @@ fun WakeSensitivityAndAliasesCard(
     val context = LocalContext.current
     val sensitivityThreshold by AppSettingsManager.wakeWordSensitivityThresholdState.collectAsStateWithLifecycle()
     val environmentPreset by AppSettingsManager.wakeWordEnvironmentPresetState.collectAsStateWithLifecycle()
+    val manualVadOffsetEnabled by AppSettingsManager.manualVadOffsetEnabledState.collectAsStateWithLifecycle()
+    val manualVadTargetDb by AppSettingsManager.manualVadOffsetTargetDbState.collectAsStateWithLifecycle()
+    val noiseFloorOffsetDb by AppSettingsManager.ambientNoiseFloorOffsetDbState.collectAsStateWithLifecycle()
     val customAliases by AppSettingsManager.customWakeAliasesState.collectAsStateWithLifecycle()
     var aliasInput by remember { mutableStateOf("") }
+    val effectiveVadFloorDb = environmentPreset.minVadRmsDb + if (manualVadOffsetEnabled) noiseFloorOffsetDb else 0f
 
     Card(
         modifier = modifier
@@ -1636,11 +1886,202 @@ fun WakeSensitivityAndAliasesCard(
             }
 
             Text(
-                text = "Active VAD Gate: >= ${String.format(Locale.US, "%.1f", environmentPreset.minVadRmsDb)} dB RMS • ${environmentPreset.displayLabel}",
+                text = "Active VAD Gate: >= ${String.format(Locale.US, "%.1f", effectiveVadFloorDb)} dB RMS " +
+                    "(Base ${String.format(Locale.US, "%.0f", environmentPreset.minVadRmsDb)} + " +
+                    if (manualVadOffsetEnabled) {
+                        "Manual Offset +${String.format(Locale.US, "%.0f", noiseFloorOffsetDb)} dB"
+                    } else {
+                        "Auto Preset"
+                    } +
+                    ") • ${environmentPreset.displayLabel}",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.testTag("${tagPrefix}_wake_vad_gate_readout")
             )
+
+            // Dedicated UI Toggle for Manual VAD Silence Threshold Offset (0..24 dB)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (manualVadOffsetEnabled) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("${tagPrefix}_wake_manual_vad_offset_container")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                AppSettingsManager.setManualVadOffsetEnabled(
+                                    context,
+                                    !manualVadOffsetEnabled
+                                )
+                            }
+                            .padding(vertical = 2.dp)
+                            .testTag("${tagPrefix}_wake_manual_vad_offset_row"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.wake_manual_vad_offset_toggle_title),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (manualVadOffsetEnabled) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    }
+                                ) {
+                                    Text(
+                                        text = if (manualVadOffsetEnabled) {
+                                            "+${String.format(Locale.US, "%.0f", noiseFloorOffsetDb)} dB"
+                                        } else {
+                                            "AUTO"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = if (manualVadOffsetEnabled) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                            .testTag("${tagPrefix}_wake_manual_vad_offset_badge")
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.wake_manual_vad_offset_toggle_subtitle),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = manualVadOffsetEnabled,
+                            onCheckedChange = { enabled ->
+                                AppSettingsManager.setManualVadOffsetEnabled(context, enabled)
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("${tagPrefix}_wake_manual_vad_offset_switch")
+                        )
+                    }
+
+                    if (!manualVadOffsetEnabled) {
+                        Text(
+                            text = "Preset floor active (remembered manual offset: +${String.format(Locale.US, "%.0f", manualVadTargetDb)} dB). Toggle on to manually tune for fans, HVAC, or noisy rooms.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("${tagPrefix}_wake_manual_vad_auto_note")
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = manualVadOffsetEnabled,
+                        enter = fadeIn(animationSpec = tween(200)) + expandVertically(animationSpec = tween(220)),
+                        exit = fadeOut(animationSpec = tween(160)) + shrinkVertically(animationSpec = tween(180))
+                    ) {
+                        // Ambient Noise Floor Offset (0..24 dB) for broadband fan / A/C environments
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("${tagPrefix}_wake_noise_floor_offset_section"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.wake_noise_floor_offset_label,
+                                    noiseFloorOffsetDb
+                                ),
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.testTag("${tagPrefix}_wake_noise_floor_offset_label")
+                            )
+                            Text(
+                                text = stringResource(R.string.wake_noise_floor_offset_subtitle),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf(0f, 6f, 12f, 18f).forEach { presetOffsetDb ->
+                                    val offsetInt = presetOffsetDb.toInt()
+                                    FilterChip(
+                                        selected = kotlin.math.abs(noiseFloorOffsetDb - presetOffsetDb) < 0.5f,
+                                        onClick = {
+                                            AppSettingsManager.setAmbientNoiseFloorOffsetDb(context, presetOffsetDb)
+                                        },
+                                        label = {
+                                            Text(
+                                                text = if (offsetInt == 0) "+0 dB" else "+$offsetInt dB",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .testTag("${tagPrefix}_wake_noise_floor_chip_$offsetInt")
+                                            .minimumInteractiveComponentSize()
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    )
+                                }
+                            }
+                            Slider(
+                                value = noiseFloorOffsetDb.coerceIn(
+                                    AppSettingsManager.MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB,
+                                    AppSettingsManager.MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB
+                                ),
+                                onValueChange = { rawOffset ->
+                                    val stepped = kotlin.math.round(rawOffset)
+                                        .coerceIn(
+                                            AppSettingsManager.MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB,
+                                            AppSettingsManager.MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB
+                                        )
+                                    AppSettingsManager.setAmbientNoiseFloorOffsetDb(context, stepped)
+                                },
+                                valueRange = AppSettingsManager.MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB..AppSettingsManager.MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB,
+                                steps = 23,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("${tagPrefix}_wake_noise_floor_offset_slider")
+                                    .minimumInteractiveComponentSize()
+                                    .defaultMinSize(minHeight = 48.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
             // Sensitivity Threshold Slider (0.40f..0.95f, default 0.60f)
             Text(
@@ -1769,7 +2210,9 @@ fun WakeNearMissDiagnosticsCard(
     onClearEntries: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+    var nearMissActionStatus by remember { mutableStateOf<String?>(null) }
 
     Card(
         modifier = modifier
@@ -1825,8 +2268,76 @@ fun WakeNearMissDiagnosticsCard(
                 )
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(
+                    onClick = {
+                        val copied = WakeNearMissDiagnosticsRegistry.copyDiagnosticLogToClipboard(context)
+                        nearMissActionStatus = if (copied) {
+                            "Copied ${entries.size} near-miss entries & VAD JSON summary to clipboard"
+                        } else {
+                            "Unable to access system clipboard"
+                        }
+                        Toast.makeText(
+                            context,
+                            if (copied) "Wake near-miss diagnostic log copied!" else "Unable to copy log.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("diagnostics_near_miss_copy_button")
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.wake_near_miss_copy_button),
+                        maxLines = 1
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        val exportedFile = WakeNearMissDiagnosticsRegistry.saveDiagnosticLogToCache(context)
+                        val shareIntent = WakeNearMissDiagnosticsRegistry.createShareDiagnosticLogIntent(context)
+                        nearMissActionStatus = "Exported ${entries.size} near-miss entries (${exportedFile.name})"
+                        runCatching {
+                            context.startActivity(shareIntent)
+                        }.onFailure {
+                            Toast.makeText(
+                                context,
+                                "Saved diagnostic log: ${exportedFile.name}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(0.75f)
+                        .testTag("diagnostics_near_miss_export_button")
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.wake_near_miss_export_button),
+                        maxLines = 1
+                    )
+                }
+            }
+
             OutlinedButton(
-                onClick = onClearEntries,
+                onClick = {
+                    onClearEntries()
+                    nearMissActionStatus = "Cleared near-miss diagnostic log"
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("diagnostics_near_miss_clear_button")
@@ -1836,6 +2347,27 @@ fun WakeNearMissDiagnosticsCard(
                 Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(stringResource(R.string.wake_near_miss_clear_button))
+            }
+
+            if (!nearMissActionStatus.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = nearMissActionStatus!!,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("diagnostics_near_miss_action_status_text")
+                    )
+                }
             }
 
             if (entries.isEmpty()) {
@@ -1966,12 +2498,19 @@ object DiagnosticsUnifiedLogExporter {
                     appendLine("  #${idx + 1} [${entry.formattedTimestamp}] ${entry.component}::${entry.operation} (${entry.exceptionClass}): ${entry.message}")
                 }
             }
+            val srTraceEntries = SpeechRecognitionCoordinator.getLatestSrTraceRingBufferSnapshot()
+            if (srTraceEntries.isNotEmpty()) {
+                appendLine("--- [SR-Trace] Ring Buffer (${srTraceEntries.size}/${SpeechRecognitionCoordinator.MAX_DIAGNOSTIC_REPORT_ENTRIES}) ---")
+                srTraceEntries.takeLast(50).forEachIndexed { idx, traceLine ->
+                    appendLine("  #${idx + 1} $traceLine")
+                }
+            }
             if (crashlyticsSnap.recentBreadcrumbs.isNotEmpty()) {
                 appendLine("--- Recent SR & Audio Focus Breadcrumbs ---")
                 crashlyticsSnap.recentBreadcrumbs.takeLast(40).forEachIndexed { idx, crumb ->
                     appendLine("  #${idx + 1} $crumb")
                 }
-            } else {
+            } else if (srTraceEntries.isEmpty()) {
                 appendLine("(No SpeechRecognizer or Crashlytics breadcrumbs recorded yet)")
             }
             appendLine()
@@ -1992,19 +2531,16 @@ object DiagnosticsUnifiedLogExporter {
     }
 
     fun copyUnifiedLogToClipboard(context: Context, logText: String): Boolean {
-        val bounded = logText.take(SpeechRecognitionCoordinator.MAX_CLIPBOARD_CHARS)
-        return try {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                ?: return false
-            val clip = ClipData.newPlainText(
-                "Gemi Unified Diagnostics Log v${BuildConfig.VERSION_NAME}",
-                bounded
-            )
-            clipboard.setPrimaryClip(clip)
-            true
-        } catch (_: Exception) {
-            false
-        }
+        val bounded = com.example.util.ClipboardHelper.boundForClipboard(
+            logText,
+            SpeechRecognitionCoordinator.MAX_CLIPBOARD_CHARS
+        )
+        return com.example.util.ClipboardHelper.copyPlainText(
+            context = context,
+            label = "Gemi Unified Diagnostics Log v${BuildConfig.VERSION_NAME}",
+            text = bounded,
+            maxChars = SpeechRecognitionCoordinator.MAX_CLIPBOARD_CHARS
+        )
     }
 
     fun saveUnifiedLogSnapshotToCache(context: Context, logText: String): File {
@@ -2044,4 +2580,319 @@ object DiagnosticsUnifiedLogExporter {
         }
     }
 }
+
+/**
+ * Diagnostic UI card displaying the contents of the local filesDir rolling voice log in real-time,
+ * real-time counter cards for ERROR_RECOGNIZER_BUSY (8) and ERROR_NO_MATCH (7), and Copy, Share,
+ * Export, and Reset actions.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun VoiceDiagnosticRollingLogCard(
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val eventCounts by com.example.util.VoiceDiagnosticLogManager.eventCountsState.collectAsStateWithLifecycle()
+    var refreshNonce by remember { mutableIntStateOf(0) }
+    var autoRefreshEnabled by remember { mutableStateOf(false) }
+    var selectedFilter by remember { mutableStateOf("ALL") }
+
+    // Auto-refresh ticker every 5 seconds when enabled
+    androidx.compose.runtime.LaunchedEffect(autoRefreshEnabled) {
+        if (autoRefreshEnabled) {
+            while (true) {
+                kotlinx.coroutines.delay(5000L)
+                refreshNonce++
+            }
+        }
+    }
+
+    val rollingLogText = remember(refreshNonce, eventCounts, selectedFilter) {
+        com.example.util.VoiceDiagnosticLogManager.readFilteredRollingLog(context, selectedFilter)
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.BugReport,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "SpeechRecognizer Rolling Voice Log & Error Monitor",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "Tracks ERROR_RECOGNIZER_BUSY (8) & ERROR_NO_MATCH (7)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Auto-refresh toggle switch + status in top header section above error counters
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Auto-Refresh (5s ticker)",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Switch(
+                    checked = autoRefreshEnabled,
+                    onCheckedChange = { autoRefreshEnabled = it },
+                    modifier = Modifier
+                        .testTag("diagnostics_voice_autorefresh_switch")
+                        .minimumInteractiveComponentSize()
+                )
+            }
+
+            // Filter toggle chips (ALL vs BUSY vs NO_MATCH)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf("ALL" to "All Events", "BUSY" to "BUSY (8)", "NO_MATCH" to "NO_MATCH (7)").forEach { (key, label) ->
+                    FilterChip(
+                        selected = selectedFilter.equals(key, ignoreCase = true),
+                        onClick = { selectedFilter = key },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier
+                            .testTag("diagnostics_voice_filter_${key.lowercase()}")
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minHeight = 48.dp)
+                    )
+                }
+            }
+
+            // Real-time counter cards for ERROR_RECOGNIZER_BUSY (8) and ERROR_NO_MATCH (7)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "BUSY (8)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = "${eventCounts.first}",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("diagnostics_error_busy_count")
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "NO_MATCH (7)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                        Text(
+                            text = "${eventCounts.second}",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.testTag("diagnostics_error_nomatch_count")
+                        )
+                    }
+                }
+            }
+
+            // Responsive FlowRow with minimum 48dp touch targets for Copy, Share, TXT, CSV, Reset
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = {
+                        val copied = com.example.util.VoiceDiagnosticLogManager.copyReportToClipboard(context)
+                        Toast.makeText(
+                            context,
+                            if (copied) "Voice diagnostic report copied to clipboard!" else "Failed to copy report.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 100.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("diagnostics_voice_copy_button")
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Copy")
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        runCatching {
+                            val intent = com.example.util.VoiceDiagnosticLogManager.createShareReportIntent(context)
+                            context.startActivity(intent)
+                        }.onFailure { e ->
+                            Toast.makeText(context, "Share failed: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 100.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("diagnostics_voice_share_button")
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Share")
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            val savedFilename = com.example.util.VoiceDiagnosticLogManager.exportSnapshotToPublicDownloads(context)
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    if (savedFilename != null) "Exported: $savedFilename" else "Export failed.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 100.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("diagnostics_voice_export_button")
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("TXT")
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            val savedCsv = com.example.util.VoiceDiagnosticLogManager.exportSnapshotToCsv(context)
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    if (savedCsv != null) "Exported CSV: $savedCsv" else "CSV Export failed.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 100.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("diagnostics_voice_export_csv_button")
+                ) {
+                    Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("CSV")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        com.example.util.VoiceDiagnosticLogManager.resetCountersAndLog(context)
+                        refreshNonce++
+                        Toast.makeText(context, "Voice diagnostic log & counters reset.", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 100.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("diagnostics_voice_reset_button")
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Reset")
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp)
+                        .testTag("diagnostics_voice_rolling_log_list"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    item {
+                        Text(
+                            text = rollingLogText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("diagnostics_voice_rolling_log_content")
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 

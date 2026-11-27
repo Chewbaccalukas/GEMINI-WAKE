@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,11 +77,11 @@ fun BottomBarNetworkStatusIcon(
         NetworkConnectionState.OFFLINE -> Icons.Default.WifiOff
     }
 
-    Row(
+    Box(
         modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(14.dp))
-            .background(statusColor.copy(alpha = 0.14f))
-            .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
             .clickable {
                 onRefreshNetwork()
                 showConnectionLabel = !showConnectionLabel
@@ -89,40 +91,48 @@ fun BottomBarNetworkStatusIcon(
                     Toast.LENGTH_SHORT
                 ).show()
             }
-            .padding(horizontal = 8.dp, vertical = 5.dp)
             .testTag("bottom_bar_network_status_icon"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+        contentAlignment = Alignment.Center
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(statusColor)
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Icon(
-            imageVector = iconVector,
-            contentDescription = "Network status: ${networkState.displayLabel}",
-            tint = statusColor,
-            modifier = Modifier.size(15.dp)
-        )
-        AnimatedVisibility(
-            visible = showConnectionLabel,
-            enter = fadeIn(),
-            exit = fadeOut()
+                .clip(RoundedCornerShape(14.dp))
+                .background(statusColor.copy(alpha = 0.14f))
+                .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = networkState.shortLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp
-                    ),
-                    color = statusColor,
-                    modifier = Modifier.testTag("network_status_label_text")
-                )
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(statusColor)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = iconVector,
+                contentDescription = "Network status: ${networkState.displayLabel}",
+                tint = statusColor,
+                modifier = Modifier.size(15.dp)
+            )
+            AnimatedVisibility(
+                visible = showConnectionLabel,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = networkState.shortLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        ),
+                        color = statusColor,
+                        modifier = Modifier.testTag("network_status_label_text")
+                    )
+                }
             }
         }
     }

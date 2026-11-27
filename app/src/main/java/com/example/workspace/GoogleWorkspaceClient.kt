@@ -218,6 +218,44 @@ open class GoogleWorkspaceClient(
                 .put("count", filesArray.length())
                 .put("files", filesArray)
         } catch (e: Exception) {
+            if (context != null && isUnauthorizedHttpException(e)) {
+                val refreshed = runCatching { GoogleAuthManager.refreshWorkspaceAccessTokenSilently(context) }.getOrNull()
+                if (!refreshed.isNullOrBlank()) {
+                    return@withContext runCatching {
+                        val retryDrive = createDriveService(refreshed)
+                        val escapedQuery = cleanQuery.replace("\\", "\\\\").replace("'", "\\'")
+                        val driveQuery = "trashed = false and (name contains '$escapedQuery' or fullText contains '$escapedQuery')"
+                        val fileList = retryDrive.files().list()
+                            .setQ(driveQuery)
+                            .setPageSize(maxResults.coerceIn(1, 25))
+                            .setFields("files(id, name, mimeType, modifiedTime, webViewLink, description)")
+                            .setOrderBy("modifiedTime desc")
+                            .execute()
+                        val filesArray = JSONArray()
+                        for (file in fileList.files.orEmpty()) {
+                            filesArray.put(
+                                JSONObject()
+                                    .put("fileId", file.id.orEmpty())
+                                    .put("name", file.name.orEmpty())
+                                    .put("mimeType", file.mimeType.orEmpty())
+                                    .put("modifiedTime", file.modifiedTime?.toString().orEmpty())
+                                    .put("webViewLink", file.webViewLink.orEmpty())
+                            )
+                        }
+                        JSONObject()
+                            .put("status", "ok")
+                            .put("query", cleanQuery)
+                            .put("count", filesArray.length())
+                            .put("files", filesArray)
+                    }.getOrElse { retryErr ->
+                        JSONObject()
+                            .put("status", "error")
+                            .put("query", cleanQuery)
+                            .put("error", retryErr.localizedMessage ?: "Failed to search Google Drive after token refresh.")
+                            .put("files", JSONArray())
+                    }
+                }
+            }
             Log.e(TAG, "searchGoogleDrive failed for query='$cleanQuery'", e)
             JSONObject()
                 .put("status", "error")
@@ -225,6 +263,12 @@ open class GoogleWorkspaceClient(
                 .put("error", e.localizedMessage ?: "Failed to search Google Drive.")
                 .put("files", JSONArray())
         }
+    }
+
+    private fun isUnauthorizedHttpException(e: Throwable): Boolean {
+        if (e is com.google.api.client.http.HttpResponseException && e.statusCode == 401) return true
+        val msg = e.message.orEmpty()
+        return msg.contains("401") && msg.contains("Unauthorized", ignoreCase = true)
     }
 
     /**

@@ -20,30 +20,11 @@ enum class WebLinkSourceType(val displayLabel: String) {
     EXTERNAL_LINK("Opened Link")
 }
 
-enum class VoiceCommandType(val displayLabel: String) {
-    WAKE_WORD("Wake Word"),
-    DICTATE("Voice Dictation"),
-    VOICE_SEND("Voice Send"),
-    VOICE_TURN("Voice Turn"),
-    HEARTBEAT("Voice Heartbeat"),
-    SLEEP("Sleep Mode"),
-    WAKE_UP("Wake Up")
-}
-
 data class WebLinkHistoryEntry(
     val id: String = UUID.randomUUID().toString(),
     val titleOrQuery: String,
     val url: String,
     val sourceType: WebLinkSourceType,
-    val chatTitle: String? = null,
-    val timestamp: Long = System.currentTimeMillis()
-)
-
-data class VoiceCommandHistoryEntry(
-    val id: String = UUID.randomUUID().toString(),
-    val commandType: VoiceCommandType,
-    val triggerPhrase: String,
-    val recognizedTranscript: String,
     val chatTitle: String? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
@@ -84,6 +65,7 @@ class WebLinkHistoryManager(
     val voiceCommandEntries: StateFlow<List<VoiceCommandHistoryEntry>> = _voiceCommandEntries.asStateFlow()
 
     init {
+        registerInstance(this)
         ioScope.launch {
             try {
                 if (asyncInitialLoad) {
@@ -184,6 +166,7 @@ class WebLinkHistoryManager(
             val updated = _historyEntries.value.filterNot { it.id == id }
             _historyEntries.value = updated
             saveToPrefs(updated)
+            broadcastHistoryUpdate(updated, sender = this)
         } catch (_: Throwable) {}
     }
 
@@ -191,6 +174,7 @@ class WebLinkHistoryManager(
         try {
             _historyEntries.value = emptyList()
             prefs.edit().remove(KEY_HISTORY_JSON).apply()
+            broadcastHistoryUpdate(emptyList(), sender = this)
         } catch (_: Throwable) {}
     }
 
@@ -414,7 +398,8 @@ class WebLinkHistoryManager(
 
     private fun upsertEntry(newEntry: WebLinkHistoryEntry) {
         try {
-            val current = _historyEntries.value.toMutableList()
+            val baseList = _historyEntries.value.ifEmpty { loadFromPrefs() }
+            val current = baseList.toMutableList()
             // Remove duplicate URL + sourceType or duplicate ID to bubble most recent to top
             current.removeAll {
                 it.id == newEntry.id ||
@@ -425,6 +410,7 @@ class WebLinkHistoryManager(
             val capped = current.take(MAX_HISTORY_ITEMS)
             _historyEntries.value = capped
             saveToPrefs(capped)
+            broadcastHistoryUpdate(capped, sender = this)
         } catch (_: Throwable) {}
     }
 
@@ -514,6 +500,25 @@ class WebLinkHistoryManager(
         private const val KEY_VOICE_COMMAND_HISTORY_JSON = "voice_command_history_json"
         private const val MAX_HISTORY_ITEMS = 100
 
+        private val activeInstances = java.util.concurrent.CopyOnWriteArrayList<java.lang.ref.WeakReference<WebLinkHistoryManager>>()
+
+        private fun registerInstance(instance: WebLinkHistoryManager) {
+            activeInstances.removeAll { it.get() == null }
+            activeInstances.add(java.lang.ref.WeakReference(instance))
+        }
+
+        private fun broadcastHistoryUpdate(
+            updated: List<WebLinkHistoryEntry>,
+            sender: WebLinkHistoryManager
+        ) {
+            activeInstances.forEach { ref ->
+                val target = ref.get()
+                if (target != null && target !== sender) {
+                    target._historyEntries.value = updated
+                }
+            }
+        }
+
         private val MARKDOWN_LINK_REGEX = Regex("""\[([^\]]+)]\((https?://[^\s)]+|www\.[^\s)]+)\)""")
         private val RAW_URL_REGEX = Regex("""(?i)\b((?:https?://|www\.)[^\s<>()"'`]+)""")
         private val DOMAIN_PATTERN = Regex("""^(?:https?://)?(?:www\.)?[a-zA-Z0-9-]+(?:\.[a-zA-Z]{2,})+(?:/[^\s]*)?$""")
@@ -563,10 +568,10 @@ class WebLinkHistoryManager(
         }
 
         /**
-         * Extracts both Markdown [title](url) links and standalone http/https/www URLs
-         * from a Gemini chat message turn.
+         * Internal helper extracting all non-overlapping Markdown `[title](url)` links and standalone
+         * `http`/`https`/`www` URLs sorted by character offset without deduplicating repeated URLs.
          */
-        fun extractLinksFromText(text: String): List<ExtractedChatLink> {
+        private fun extractLinkOccurrencesInternal(text: String): List<ExtractedChatLink> {
             if (text.isBlank()) return emptyList()
             val results = mutableListOf<ExtractedChatLink>()
             val occupiedRanges = mutableListOf<IntRange>()
@@ -608,7 +613,24 @@ class WebLinkHistoryManager(
                 }
             }
 
-            return results.sortedBy { it.startIndex }.distinctBy { it.url }
+            return results.sortedBy { it.startIndex }
+        }
+
+        /**
+         * Extracts every non-overlapping Markdown `[title](url)` and standalone `http`/`https`/`www`
+         * occurrence in [text] sorted by [ExtractedChatLink.startIndex], preserving duplicates so all
+         * inline spans in chat and coupler bubbles remain clickable.
+         */
+        fun extractAllLinkOccurrencesFromText(text: String): List<ExtractedChatLink> {
+            return extractLinkOccurrencesInternal(text)
+        }
+
+        /**
+         * Extracts both Markdown [title](url) links and standalone http/https/www URLs
+         * from a Gemini chat message turn, deduplicated by normalized URL for summary chips.
+         */
+        fun extractLinksFromText(text: String): List<ExtractedChatLink> {
+            return extractLinkOccurrencesInternal(text).distinctBy { it.url }
         }
 
         /**

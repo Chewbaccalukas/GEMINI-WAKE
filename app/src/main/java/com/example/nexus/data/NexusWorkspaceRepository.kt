@@ -235,11 +235,12 @@ class NexusWorkspaceRepository(
     }
 
     fun readVaultNotePlaintext(note: TaskAndNoteEntity): String {
-        if (!note.isEncrypted || note.encryptedPayloadBase64.isNullOrBlank()) {
+        val encrypted = note.encryptedPayloadBase64
+        if (!note.isEncrypted || encrypted.isNullOrBlank()) {
             return note.plainContent
         }
         return runCatching {
-            VaultSessionManager.decryptBase64ToUtf8(context, note.encryptedPayloadBase64)
+            VaultSessionManager.decryptBase64ToUtf8(context, encrypted)
         }.getOrElse { "[Encrypted AES-256-GCM payload — unlock Vault to view]" }
     }
 

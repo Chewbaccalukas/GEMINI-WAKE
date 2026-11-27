@@ -38,6 +38,7 @@ import com.example.nexus.ui.NexusQuickAccessItem
 import com.example.nexus.ui.NexusWorkspaceTab
 import com.example.nexus.ui.NexusWorkspaceViewModel
 import com.example.nexus.ui.buildNexusQuickAccessItems
+import com.example.ui.*
 import com.example.ui.MainViewModel
 import com.example.ui.components.ChatTextSizeSelectorRow
 import com.example.ui.screens.ChatMessageBubble
@@ -303,8 +304,8 @@ class NexusQuickAccessBottomBarTest {
             composeRule.onNodeWithTag("nexus_quick_bar_container").assertDoesNotExist()
 
             // Version invariants remain strictly intact
-            assertEquals(47, BuildConfig.VERSION_CODE)
-            assertEquals("47.0", BuildConfig.VERSION_NAME)
+            assertEquals(59, BuildConfig.VERSION_CODE)
+            assertEquals("58.1", BuildConfig.VERSION_NAME)
         } finally {
             controller.pause().stop().destroy()
             db.close()

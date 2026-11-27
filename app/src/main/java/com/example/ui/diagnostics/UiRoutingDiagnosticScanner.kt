@@ -36,10 +36,16 @@ object SettingsSearchMatcher {
             keywords = "sleep mode wake up standby pause listening"
         ),
         SettingsCardMetadata(
+            id = "theme_color_palette",
+            title = "Color Palette & Appearance",
+            categories = setOf(SettingsFilterCategory.UI_DISPLAY),
+            keywords = "color palette theme appearance hunter green yellow blue royal sunlit gold midnight blue teal dark cyber amoled light system mode"
+        ),
+        SettingsCardMetadata(
             id = "microphone_permission",
             title = "Microphone & SAF File Access Permissions",
             categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
-            keywords = "microphone record audio permission saf file picker storage access"
+            keywords = "microphone record audio permission mic ready saf file picker storage access"
         ),
         SettingsCardMetadata(
             id = "hardware_vault",
@@ -61,9 +67,9 @@ object SettingsSearchMatcher {
         ),
         SettingsCardMetadata(
             id = "gemini_model_tier",
-            title = "Gemini Model Intelligence Tier",
+            title = "Gemini Model Intelligence Tier & Processing Mode",
             categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
-            keywords = "gemini model tier flash lite argon high thinking low latency intelligence"
+            keywords = "gemini model tier flash lite argon high thinking low latency intelligence online offline local on device cloud processing mode toggle"
         ),
         SettingsCardMetadata(
             id = "chat_text_size",
@@ -78,16 +84,16 @@ object SettingsSearchMatcher {
             keywords = "chrome background sync relay wifi network workmanager sqlite"
         ),
         SettingsCardMetadata(
-            id = "wake_word_menu",
-            title = "Wake Word Settings & Custom PCM Training",
-            categories = setOf(SettingsFilterCategory.VOICE_AUDIO),
-            keywords = "wake word settings predefined custom phrase pcm audio template train hey gemini"
+            id = "wake_word_gateway",
+            title = "Wake Word & Voice Sensitivity",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.NOTIFICATIONS, SettingsFilterCategory.UI_DISPLAY),
+            keywords = "wake word settings predefined custom phrase pcm audio template train hey gemini default chat wake smart routing last active pinned favorite custom wake word datastore sensitivity threshold simulate detection far-field vad preset relaxed balanced strict gemi jimmy jamie gemma jenny semi custom alias firestore cloud multi sync speech recognition trigger live mic monitor rms decibel add configured samples snippet hands free command triggers dictate send heartbeat ping contextual favorite fallback category"
         ),
         SettingsCardMetadata(
-            id = "default_chat_on_wake",
-            title = "Default Chat on Wake (Smart Routing)",
-            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
-            keywords = "default chat wake smart routing last active pinned favorite create new"
+            id = "keyword_dictionary_gateway",
+            title = "Spoken Keyword Dictionary & Debug Log Catalog",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
+            keywords = "keyword dictionary keywords chat id mapped functions navigation voice commands utterance shape filter search log catalog export copy share save txt md markdown json csv docx docs pdf"
         ),
         SettingsCardMetadata(
             id = "location_and_workspace",
@@ -96,64 +102,10 @@ object SettingsSearchMatcher {
             keywords = "location background audio routing google workspace drive docs oauth tools"
         ),
         SettingsCardMetadata(
-            id = "custom_wake_datastore",
-            title = "Custom Wake Word DataStore & Sensitivity",
-            categories = setOf(SettingsFilterCategory.VOICE_AUDIO),
-            keywords = "custom wake word datastore sensitivity threshold simulate detection"
-        ),
-        SettingsCardMetadata(
-            id = "wake_sensitivity_aliases",
-            title = "Far-Field Wake Sensitivity & Custom Aliases",
-            categories = setOf(SettingsFilterCategory.VOICE_AUDIO),
-            keywords = "far-field wake sensitivity vad preset relaxed balanced strict gemi jimmy jamie gemma jenny semi custom alias"
-        ),
-        SettingsCardMetadata(
-            id = "firestore_wake_selector",
-            title = "Cloud Firestore Multi-Sync Wake Target",
-            categories = setOf(SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.VOICE_AUDIO),
-            keywords = "firestore cloud chat sessions multi sync wake target"
-        ),
-        SettingsCardMetadata(
             id = "low_power_and_offline",
             title = "Low Power Mode & Offline Room Queueing",
-            categories = setOf(SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.UI_DISPLAY, SettingsFilterCategory.NOTIFICATIONS),
-            keywords = "low power battery saver screen off polling offline room queueing mah"
-        ),
-        SettingsCardMetadata(
-            id = "trigger_sensitivity_live_mic",
-            title = "Speech Recognition Trigger Sensitivity & Live Mic Monitor",
-            categories = setOf(SettingsFilterCategory.VOICE_AUDIO),
-            keywords = "speech recognition trigger sensitivity live mic monitor rms decibel"
-        ),
-        SettingsCardMetadata(
-            id = "add_custom_wake_word",
-            title = "Add New Custom Wake Word",
-            categories = setOf(SettingsFilterCategory.VOICE_AUDIO),
-            keywords = "add new custom wake word phrase chat link"
-        ),
-        SettingsCardMetadata(
-            id = "configured_wake_words",
-            title = "Configured Custom Wake Words & Primary Chat Wake Words",
-            categories = setOf(SettingsFilterCategory.VOICE_AUDIO),
-            keywords = "configured custom wake words samples snippet primary chat session wake word"
-        ),
-        SettingsCardMetadata(
-            id = "hands_free_triggers",
-            title = "Hands-Free Voice Command Triggers",
-            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.NOTIFICATIONS),
-            keywords = "hands free command triggers dictate send heartbeat ping"
-        ),
-        SettingsCardMetadata(
-            id = "target_wake_chat",
-            title = "Target Chat to Open on Wake Word Detection",
-            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
-            keywords = "target chat open wake word detection existing new"
-        ),
-        SettingsCardMetadata(
-            id = "smart_contextual_routing",
-            title = "Smart Contextual Wake Routing & Favorites",
-            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
-            keywords = "smart contextual wake routing favorite chats fallback category"
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.UI_DISPLAY, SettingsFilterCategory.NOTIFICATIONS),
+            keywords = "low power battery saver 15% threshold wake word real-time status active disabled screen off polling offline room queueing mah"
         ),
         SettingsCardMetadata(
             id = "loopback_relay_hygiene",
@@ -168,10 +120,22 @@ object SettingsSearchMatcher {
             keywords = "voice response delay wait latency wake word audio stream bluetooth bt builtin 0 1000 ms 180"
         ),
         SettingsCardMetadata(
+            id = "neural_voices_gateway",
+            title = "Neural Voices & TTS Voice Packs",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
+            keywords = "neural voices tts voice packs download additional speech rate pitch prosody wavenet neural2 offline local cloud google speech services samsung tts engine preview sample"
+        ),
+        SettingsCardMetadata(
+            id = "custom_dictation_gateway",
+            title = "Custom Dictation & Voice Training",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
+            keywords = "custom dictation training words audio pattern aes 256 gcm encrypted storage silence threshold prompt timeout auto send manual mic vocabulary"
+        ),
+        SettingsCardMetadata(
             id = "voice_output_persistence",
-            title = "Voice Output, Recording Duration & Session Persistence",
+            title = "Voice & TTS, Cloud Voice Packs, Built-In Mic & Haptics",
             categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.NOTIFICATIONS, SettingsFilterCategory.STORAGE_LOGS),
-            keywords = "voice output tts volume auto stop recording duration dictation silence threshold prompt timeout preset slider auto send manual mic draft session persistence cache"
+            keywords = "voice output tts unified neural cloud voice packs download preview voice haptic feedback wake word engine switch orion fenrir charon aoede puck kore google speech services install voice data download required test voice prefer built in mic bluetooth sco microphone routing volume auto stop recording duration session persistence cache"
         ),
         SettingsCardMetadata(
             id = "studio_storage_limit",
@@ -184,6 +148,12 @@ object SettingsSearchMatcher {
             title = "RAM & Context Buffer (Two-Tier Memory Buffer Settings)",
             categories = setOf(SettingsFilterCategory.STORAGE_LOGS),
             keywords = "ram context buffer two tier memory buffer hot ram window ephemeral disk cache user turn limit watermark floor 50 high 80 100 flush"
+        ),
+        SettingsCardMetadata(
+            id = "bridge_firestore_packet_flow",
+            title = "Live Packet Verification Flow",
+            categories = setOf(SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.UI_DISPLAY, SettingsFilterCategory.NOTIFICATIONS),
+            keywords = "packet verification flow d3 websocket bridge firestore live sync animated checksum sha"
         )
     ).associateBy { it.id }
 
@@ -295,12 +265,17 @@ object UiRoutingDiagnosticScanner {
             "route_home" to (Screen.Home to "Screen.Home"),
             "route_chat" to (Screen.Chat(1L) to "Screen.Chat(chatId)"),
             "route_settings" to (Screen.Settings to "Screen.Settings"),
+            "route_wake_word_settings" to (Screen.WakeWordSettings to "Screen.WakeWordSettings"),
+            "route_wake_word_calibration" to (Screen.WakeWordCalibration to "Screen.WakeWordCalibration"),
+            "route_neural_voices_settings" to (Screen.NeuralVoicesSettings to "Screen.NeuralVoicesSettings"),
+            "route_custom_dictation_settings" to (Screen.CustomDictationSettings to "Screen.CustomDictationSettings"),
             "route_studio" to (Screen.WakeWordStudio to "Screen.WakeWordStudio"),
             "route_history" to (Screen.History to "Screen.History"),
             "route_voice_history" to (Screen.VoiceInteractionHistory to "Screen.VoiceInteractionHistory"),
             "route_diagnostics_log" to (Screen.DiagnosticLog to "Screen.DiagnosticLog"),
             "route_cloud_vault" to (Screen.CloudBackupVault to "Screen.CloudBackupVault"),
-            "route_voxbridge_studio" to (Screen.VoxBridgeStudio to "Screen.VoxBridgeStudio")
+            "route_reddit_studio" to (Screen.RedditPostStudio to "Screen.RedditPostStudio"),
+            "route_reddit_watcher" to (Screen.RedditWatchedPosts to "Screen.RedditWatchedPosts")
         )
         for ((id, pair) in coreRoutes) {
             val (screenInstance, label) = pair
@@ -344,6 +319,16 @@ object UiRoutingDiagnosticScanner {
         // 3. Audit Left Main Side Panel (Google Login beside Quit/Exit) & Right Universal Quick-Action Drawer
         val requiredControls = listOf(
             "main_left_side_panel" to "Left Main Side Panel (Nav + Google Auth + Quit/Exit)",
+            "side_nav_wake_word_settings" to "Side Panel Wake Word & Sensitivity Route (>= 48dp)",
+            "side_nav_neural_voices_settings" to "Side Panel Neural Voices & TTS Packs Route (>= 48dp)",
+            "side_nav_custom_dictation_settings" to "Side Panel Custom Dictation & Training Route (>= 48dp)",
+            "side_nav_reddit_studio" to "Side Panel Reddit Post Studio Route (>= 48dp)",
+            "side_nav_reddit_watcher" to "Side Panel Reddit Reply Watcher Route (>= 48dp)",
+            "settings_open_wake_word_settings_button" to "General Settings Wake Word & Sensitivity Gateway (>= 48dp)",
+            "settings_open_neural_voices_button" to "General Settings Neural Voices & Voice Packs Gateway (>= 48dp)",
+            "settings_open_custom_dictation_button" to "General Settings Custom Dictation & Training Gateway (>= 48dp)",
+            "custom_dictation_record_button" to "Custom Dictation Record Sample Control (>= 48dp)",
+            "custom_dictation_train_button" to "Custom Dictation Model Training Control (>= 48dp)",
             "side_panel_google_auth_card" to "Side Panel Google Sign-In / Sign-Out Control",
             "side_panel_quit_exit_button" to "Side Panel Quit / Exit Control",
             "top_bar_clock_tracker_drawer_button" to "Top-Bar Clock/Tracker Drawer Trigger",
@@ -362,7 +347,28 @@ object UiRoutingDiagnosticScanner {
             "chat_import_button" to "Chat Drawer Import Chat / Context Action",
             "chat_control_sheet_button" to "Chat Drawer Gemini Control & Settings Action",
             "chat_menu_customize_theme" to "Chat Drawer Palette & Background Customizer",
-            "chat_power_exit_button" to "Chat Drawer Power Off / Exit Action"
+            "chat_power_exit_button" to "Chat Drawer Power Off / Exit Action",
+            "movable_hands_free_pill_drag_grip" to "Movable Hands-Free Pill Drag Grip & Reset Handle (>= 48dp)",
+            "movable_hands_free_pill_toggle_button" to "Movable Hands-Free Pill Toggle Button (>= 48dp)",
+            "settings_prefer_built_in_mic_switch" to "General Settings Prefer Built-In Microphone Toggle (>= 48dp)",
+            "tts_install_voice_data_button" to "General Settings Install TTS Voice Data Button (>= 48dp)",
+            "tts_test_voice_button" to "General Settings Test Neural TTS Voice Button (>= 48dp)",
+            "home_processing_mode_toggle" to "HomeScreen Quick-Access Online/Offline Mode Toggle (>= 48dp)",
+            "settings_processing_mode_toggle" to "Settings Quick-Access Online/Offline Mode Toggle (>= 48dp)",
+            "sync_status_pill_toggle_button" to "Persistent Draggable Online/Offline Sync Pill Toggle (>= 48dp)",
+            "sync_status_pill_drag_handle" to "Persistent Draggable Sync Pill Drag Handle (>= 48dp)",
+            "ws_bridge_pill_status_chip" to "Draggable Chrome WebSocket Bridge Health Pill (>= 48dp)",
+            "settings_packet_flow_test_button" to "Settings Packet Verification Flow Probe Button (>= 48dp)",
+            "diagnostics_60m_run_probe_button" to "Diagnostics 60m Bridge & Firestore Live Probe Button (>= 48dp)",
+            "diagnostics_60m_copy_button" to "Diagnostics 60m Header Copy Diagnostics JSON Button (>= 48dp)",
+            "diagnostics_wake_manual_vad_offset_switch" to "Diagnostics Manual VAD Silence Threshold Offset Switch (>= 48dp)",
+            "diagnostics_near_miss_copy_button" to "Diagnostics Wake-Word Near-Miss Copy Log Button (>= 48dp)",
+            "home_wake_radar_toggle_button" to "Home Top-Bar Wake Radar Toggle Chip (>= 48dp)",
+            "home_wake_radar_close_button" to "Home Wake Radar Panel Close Button (>= 48dp)",
+            "home_wake_radar_settings_button" to "Home Wake Radar Panel Wake Settings Route (>= 48dp)",
+            "open_wake_word_studio_button" to "Home Wake Radar Panel Wake Studio Route (>= 48dp)",
+            "home_sleep_mode_toggle_button" to "Home Wake Radar Panel Sleep Toggle (>= 48dp)",
+            "diagnostics_near_miss_export_button" to "Diagnostics Wake-Word Near-Miss Export Button (>= 48dp)"
         )
         for ((tag, label) in requiredControls) {
             val measured = measuredTouchTargetsDp[tag] ?: 48f

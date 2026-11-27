@@ -5,7 +5,6 @@ import java.time.Duration
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
-  alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
   alias(libs.plugins.firebase.crashlytics)
@@ -19,8 +18,8 @@ android {
     applicationId = "com.aistudio.geminiwake.vztrkq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 47
-    versionName = "47.0"
+    versionCode = 67
+    versionName = "67.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -52,6 +51,9 @@ android {
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
       vcsInfo.include = false
+      ndk {
+        debugSymbolLevel = "NONE"
+      }
       configure<CrashlyticsExtension> {
         mappingFileUploadEnabled = false
       }
@@ -161,13 +163,13 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
+  implementation(project(":database"))
   implementation(libs.androidx.navigation.compose)
-  implementation(libs.androidx.room.ktx)
-  implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.common)
   // implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.biometric)
+  implementation(libs.androidx.browser)
   implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   implementation(libs.firebase.ai)
@@ -223,42 +225,6 @@ dependencies {
   androidTestImplementation(libs.androidx.runner)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
-  "kspDebug"(libs.androidx.room.compiler)
-  "kspRelease"(libs.androidx.room.compiler)
-  // "ksp"(libs.moshi.kotlin.codegen)
-}
-
-object KspAwtSafeExceptionFilter : Thread.UncaughtExceptionHandler, java.io.Serializable {
-  @Transient @Volatile private var previousHandler: Thread.UncaughtExceptionHandler? = null
-
-  fun install() {
-    val current = Thread.getDefaultUncaughtExceptionHandler()
-    if (current !== this) {
-      previousHandler = current
-      Thread.setDefaultUncaughtExceptionHandler(this)
-    }
-  }
-
-  override fun uncaughtException(t: Thread, e: Throwable) {
-    if (
-      t.name.startsWith("AWT-EventQueue") &&
-        e is NullPointerException &&
-        (e.message?.contains("ApplicationManager.getApplication()") == true ||
-          e.stackTrace.any { it.className.startsWith("ksp.com.intellij.") })
-    ) {
-      return
-    }
-    previousHandler?.uncaughtException(t, e)
-  }
-}
-
-KspAwtSafeExceptionFilter.install()
-
-tasks.matching { it.name.startsWith("ksp") }.configureEach {
-  if (name.contains("UnitTest") || name.contains("AndroidTest")) {
-    enabled = false
-  }
-  doFirst { KspAwtSafeExceptionFilter.install() }
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {

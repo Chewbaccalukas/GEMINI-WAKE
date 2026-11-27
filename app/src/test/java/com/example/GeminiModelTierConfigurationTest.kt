@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.GeminiRepository
+import com.example.ui.*
 import com.example.ui.MainViewModel
 import com.example.util.AppSettingsManager
 import com.example.util.GeminiModelTier

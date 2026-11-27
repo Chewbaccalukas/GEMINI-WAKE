@@ -93,22 +93,42 @@ class HeartbeatAlarmReceiver : BroadcastReceiver() {
             "Your scheduled session timer completed. Tap to resume chat."
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val audioGated = com.example.voice.AudioStateMediator.shouldSuppressAudibleFeedback()
+        val builder = NotificationCompat.Builder(
+            context,
+            if (audioGated) SILENT_GATED_CHANNEL_ID else CHANNEL_ID
+        )
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(titleText)
             .setContentText(bodyText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .addAction(
                 android.R.drawable.ic_menu_send,
                 "Open Chat",
                 pendingIntent
             )
-            .build()
+
+        if (audioGated) {
+            builder.setPriority(NotificationCompat.PRIORITY_LOW)
+                .setSound(null)
+                .setVibrate(longArrayOf(0L))
+                .setSilent(true)
+            com.example.voice.AudioStateMediator.dispatchSystemCue(
+                context = context,
+                category = "TIMER_ALARM",
+                summary = titleText,
+                hapticPattern = com.example.voice.HapticPatternType.VOICE_COMMAND_TRIGGERED,
+                emitVisualBanner = true,
+                audibleAction = {}
+            )
+        } else {
+            builder.setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+        }
+        val notification = builder.build()
 
         try {
             val notificationManager = NotificationManagerCompat.from(context)
@@ -124,7 +144,9 @@ class HeartbeatAlarmReceiver : BroadcastReceiver() {
     companion object {
         const val TAG = "HeartbeatAlarmReceiver"
         const val CHANNEL_ID = "gemini_wake_heartbeat_alarms"
+        const val SILENT_GATED_CHANNEL_ID = "gemini_wake_heartbeat_alarms_visual"
         const val CHANNEL_NAME = "Gemini Wake Timer & Alarms"
+        const val SILENT_GATED_CHANNEL_NAME = "Gemini Wake Timer & Alarms (Visual)"
 
         const val ACTION_HEARTBEAT_PING = "com.example.action.HEARTBEAT_PING"
         const val ACTION_TIMER_ALARM_EXPIRATION = "com.example.action.TIMER_ALARM_EXPIRATION"
@@ -140,8 +162,7 @@ class HeartbeatAlarmReceiver : BroadcastReceiver() {
         fun createNotificationChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                val existingChannel = notificationManager?.getNotificationChannel(CHANNEL_ID)
-                if (existingChannel == null) {
+                if (notificationManager?.getNotificationChannel(CHANNEL_ID) == null) {
                     val channel = NotificationChannel(
                         CHANNEL_ID,
                         CHANNEL_NAME,
@@ -152,6 +173,18 @@ class HeartbeatAlarmReceiver : BroadcastReceiver() {
                         enableLights(true)
                     }
                     notificationManager?.createNotificationChannel(channel)
+                }
+                if (notificationManager?.getNotificationChannel(SILENT_GATED_CHANNEL_ID) == null) {
+                    val silentChannel = NotificationChannel(
+                        SILENT_GATED_CHANNEL_ID,
+                        SILENT_GATED_CHANNEL_NAME,
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = "Visual-only timer alerts while voice microphone capture is active."
+                        setSound(null, null)
+                        enableVibration(false)
+                    }
+                    notificationManager?.createNotificationChannel(silentChannel)
                 }
             }
         }

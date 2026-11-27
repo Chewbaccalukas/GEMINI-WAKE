@@ -250,6 +250,14 @@
     <!-- Bare Home In-Place Wake Handoff, Latched Radar/Analytics & Far-Field Sensitivity -->
     <string name="home_wake_radar_toggle_desc">Toggle Wake Radar Panel</string>
     <string name="home_wake_radar_panel_title">Wake Radar</string>
+    <string name="home_wake_radar_close_desc">Close Wake Word Radar Panel</string>
+    <string name="home_wake_radar_settings_button">Wake Settings</string>
+    <string name="home_wake_radar_studio_button">Wake Studio</string>
+    <string name="wake_radar_card_active_label">RADAR ACTIVE</string>
+    <string name="wake_radar_card_reconnecting_label">RECONNECTING</string>
+    <string name="wake_radar_card_paused_label">RADAR PAUSED</string>
+    <string name="wake_radar_card_settings_hint">Tap for wake settings &amp; sensitivity</string>
+    <string name="wake_radar_card_reconnecting_hint">Restoring mic • Tap for settings</string>
     <string name="home_analytics_drawer_toggle_desc">Toggle Analytics &amp; Cloud Summary Drawer</string>
     <string name="home_analytics_drawer_panel_title">Analytics &amp; Cloud Summary</string>
     <string name="wake_sensitivity_card_title">Far-Field Wake Sensitivity &amp; Aliases</string>
@@ -310,18 +318,333 @@
     <string name="history_tab_conversations">Conversations</string>
     <string name="history_tab_messages">Messages</string>
 
-    <!-- v47.0 VoxBridge Studio Unified Workspace, E2EE, Multi-Window & Hybrid Route Pill -->
-    <string name="voxbridge_studio_title">VoxBridge Studio</string>
-    <string name="voxbridge_studio_subtitle">Neural Voice Channels, Productivity &amp; RFC-6455 WebSocket Bridge</string>
-    <string name="voxbridge_tab_voice_channels">Voice &amp; Channels</string>
-    <string name="voxbridge_tab_tasks_productivity">Tasks &amp; Productivity</string>
-    <string name="voxbridge_tab_websocket_bridge">WebSocket Bridge</string>
-    <string name="voxbridge_popout_window_label">Gemi Chat Window</string>
-    <string name="voxbridge_open_separate_window_desc">Open chat in separate multi-window</string>
-    <string name="voxbridge_e2ee_verify_title">Verify Session AES-256-GCM E2EE</string>
-    <string name="voxbridge_route_cloud_gemini">CLOUD GEMINI</string>
-    <string name="voxbridge_route_on_device_nano">ON-DEVICE NANO</string>
-    <string name="voxbridge_route_local_assist">LOCAL ASSIST</string>
+    <!-- v50.0 Dedicated Wake Word & Voice Sensitivity Screen & Settings Deduplication -->
+    <string name="wake_word_settings_screen_title">Wake Word &amp; Voice Sensitivity</string>
+    <string name="wake_word_settings_screen_subtitle">Custom wake phrases, sensitivity calibration, chat routing &amp; command triggers</string>
+    <string name="settings_general_title">App &amp; Audio Settings</string>
+    <string name="settings_general_subtitle">Voice output, display dazzler, sync relay, storage &amp; diagnostics</string>
+    <string name="settings_wake_gateway_title">Wake Word &amp; Voice Sensitivity</string>
+    <string name="settings_wake_gateway_subtitle">Configure custom wake phrases, trigger thresholds, wake-to-chat routing, hands-free commands &amp; live mic calibration</string>
+    <string name="settings_wake_gateway_button">Configure Wake Word &amp; Sensitivity</string>
+    <string name="side_nav_wake_word_settings_label">Wake Word &amp; Sensitivity</string>
+    <string name="side_nav_general_settings_label">App &amp; Audio Settings</string>
+
+    <!-- Dual Selectable Material 3 Color Palettes & Compact Mic Ready Pills -->
+    <string name="settings_color_palette_title">Color Palette &amp; Appearance</string>
+    <string name="settings_color_palette_subtitle">Choose Hunter Green, Yellow &amp; Blue or Midnight Blue &amp; Teal across System, Cyber-AMOLED Dark, and Light modes</string>
+    <string name="settings_palette_hunter_title">Hunter Green, Yellow &amp; Blue</string>
+    <string name="settings_palette_hunter_subtitle">Default • Hunter Green canvas, Blue controls &amp; Sunlit Yellow wake/RMS accents</string>
+    <string name="settings_palette_midnight_title">Midnight Blue &amp; Teal</string>
+    <string name="settings_palette_midnight_subtitle">Alternate • Midnight Blue / Warm Yellow canvas &amp; Electric/Deep Teal controls</string>
+    <string name="settings_appearance_mode_label">Appearance Mode</string>
+    <string name="settings_theme_mode_system">System</string>
+    <string name="settings_theme_mode_dark">Dark (AMOLED)</string>
+    <string name="settings_theme_mode_light">Light</string>
+    <string name="mic_status_pill_ready">Mic Ready</string>
+    <string name="mic_status_pill_grant">Grant Mic</string>
+    <string name="mic_status_pill_saf">SAF Files</string>
+    <string name="mic_status_pill_settings">Settings</string>
+
+    <!-- Context-Aware Smart Chips Quick Replies -->
+    <string name="smart_chips_row_content_desc">Context-aware smart reply suggestions</string>
+    <string name="smart_chips_loading_label">Suggesting replies…</string>
+    <string name="smart_chips_retry_label">Retry Smart Replies</string>
+    <string name="smart_chips_error_prefix">Smart replies unavailable</string>
+    <string name="smart_chips_dismiss_desc">Dismiss smart reply suggestions</string>
+    <string name="smart_chip_send_content_desc">Send quick reply: %1$s</string>
+
+    <!-- Dedicated Neural Voices & TTS Voice Packs Settings Screen -->
+    <string name="neural_voices_screen_title">Neural Voices &amp; Voice Packs</string>
+    <string name="neural_voices_screen_subtitle">Discover neural TTS voices, tune prosody &amp; download additional voice packs</string>
+    <string name="neural_voices_back_desc">Back to Settings</string>
+    <string name="neural_voices_refresh_desc">Refresh TTS engines and installed voice packs</string>
+    <string name="side_nav_neural_voices_label">Neural Voices &amp; TTS Packs</string>
+    <string name="settings_neural_voices_gateway_title">Neural Voices &amp; TTS Voice Packs</string>
+    <string name="settings_neural_voices_gateway_subtitle">Browse installed neural voices, tune speech rate &amp; pitch, preview sample phrases, and download additional TTS voice packs</string>
+    <string name="settings_neural_voices_gateway_button">Open Neural Voices &amp; Voice Packs</string>
+    <string name="voice_card_open_neural_voices_button">Manage Neural Voices &amp; Download Voice Packs</string>
+    <string name="neural_voices_engine_section_title">Active TTS Engine &amp; Prosody Studio</string>
+    <string name="neural_voices_engine_section_subtitle">Select your Android Text-To-Speech provider and tune real-time speech rate &amp; pitch</string>
+    <string name="neural_voices_install_system_data_button">System TTS Voice Data Installer</string>
+    <string name="neural_voices_speech_rate_label">Speech Rate (%1$sx)</string>
+    <string name="neural_voices_speech_pitch_label">Voice Pitch (%1$sx)</string>
+    <string name="neural_voices_reset_prosody_button">Reset 1.0x</string>
+    <string name="neural_voices_sample_phrase_label">Live Voice Preview Phrase</string>
+    <string name="neural_voices_preview_active_button">Preview Active Voice</string>
+    <string name="neural_voices_stop_preview_button">Stop Preview</string>
+    <string name="neural_voices_search_placeholder">Search neural voices, locales (en-US, en-GB), or packs…</string>
+    <string name="neural_voices_search_clear_desc">Clear voice search query</string>
+    <string name="neural_voices_filter_all">All Voices</string>
+    <string name="neural_voices_filter_installed">Installed</string>
+    <string name="neural_voices_filter_downloadable">Downloadable</string>
+    <string name="neural_voices_filter_neural_hq">Neural / HQ</string>
+    <string name="neural_voices_filter_local">Offline Local</string>
+    <string name="neural_voices_filter_cloud">Cloud Stream</string>
+    <string name="neural_voices_available_header">Engine Voices (%1$d)</string>
+    <string name="neural_voices_available_subtitle">Discovered from active TTS engine • Tap to preview or activate installed voices</string>
+    <string name="neural_voices_empty_engine_title">No Matching Engine Voices</string>
+    <string name="neural_voices_empty_engine_subtitle">Adjust your search filter or launch the System TTS Voice Data Installer to download local neural voices for your device.</string>
+    <string name="neural_voices_packs_header">Additional Neural Voice Packs (%1$d)</string>
+    <string name="neural_voices_packs_subtitle">Download curated Neural2 &amp; WaveNet voice packs locally or install via your system TTS engine</string>
+    <string name="neural_voices_badge_active">ACTIVE</string>
+    <string name="neural_voices_badge_installed">INSTALLED</string>
+    <string name="neural_voices_badge_pack_needed">PACK REQUIRED</string>
+    <string name="neural_voices_action_use_voice">Use Voice</string>
+    <string name="neural_voices_action_selected">Selected</string>
+    <string name="neural_voices_action_download_pack">Download Pack</string>
+    <string name="neural_voices_action_downloading">Downloading…</string>
+    <string name="neural_voices_action_install_engine">Install TTS Data</string>
+    <string name="neural_voices_action_preview_desc">Preview voice %1$s</string>
+    <string name="neural_voices_action_remove_pack_desc">Remove downloaded voice pack %1$s</string>
+
+    <!-- Neural Voice Audio Conversion & WAV Export -->
+    <string name="neural_audio_read_aloud_label">Read Aloud</string>
+    <string name="neural_audio_converting_label">Converting…</string>
+    <string name="neural_audio_convert_desc">Convert message to neural voice WAV audio</string>
+    <string name="inline_audio_save_wav_desc">Save neural voice audio as WAV file</string>
+    <string name="inline_audio_share_desc">Share neural voice WAV audio</string>
+    <string name="inline_audio_save_wav_success">Saved WAV audio (%1$s KB)</string>
+    <string name="inline_audio_save_wav_failed">Unable to export WAV file: %1$s</string>
+    <string name="inline_audio_share_chooser_title">Share Neural Voice WAV</string>
+
+    <!-- v55.0 Chrome Sync Launch, Tellinor Two-Way Coupler, VAD Noise Immunity & Manual Cloud Flush -->
+    <string name="wake_noise_floor_offset_label">Ambient Noise Floor Offset (+%1$.1f dB)</string>
+    <string name="wake_noise_floor_offset_subtitle">Raises the active VAD and wake-word RMS floor to reject steady broadband fan or A/C noise</string>
+    <string name="wake_manual_vad_offset_toggle_title">Manual VAD Silence Threshold Offset</string>
+    <string name="wake_manual_vad_offset_toggle_subtitle">Manually tune the VAD noise-floor offset for reliable wake-word detection in noisy environments</string>
+    <string name="wake_near_miss_copy_button">Copy Near-Miss Log</string>
+    <string name="wake_near_miss_export_button">Export</string>
+    <string name="coupler_send_to_tellinor_button">Send to Tellinor</string>
+    <string name="coupler_copy_tellinor_payload_button">Copy Coupler Payload</string>
+    <string name="sync_now_flush_to_cloud_label">Sync Now / Flush to Cloud</string>
+    <string name="sync_now_flushing_toast">Flushing chat to cloud...</string>
+    <string name="sync_now_synced_toast">Synced to cloud</string>
+
+    <!-- Custom Dictation Word Training & Encrypted Audio Patterns -->
+    <string name="custom_dictation_screen_title">Custom Dictation &amp; Training</string>
+    <string name="custom_dictation_screen_subtitle">Record &amp; train custom words in AES-256-GCM encrypted local storage</string>
+    <string name="custom_dictation_back_desc">Back to Settings</string>
+    <string name="side_nav_custom_dictation_label">Custom Dictation &amp; Training</string>
+    <string name="settings_custom_dictation_gateway_title">Custom Dictation &amp; Voice Training</string>
+    <string name="settings_custom_dictation_gateway_subtitle">Record &amp; train custom words, store AES-256-GCM encrypted audio patterns locally, and configure dictation behavior</string>
+    <string name="settings_custom_dictation_gateway_button">Open Custom Dictation Studio</string>
+    <string name="custom_dictation_auto_apply_title">Apply Trained Custom Words in Dictation</string>
+    <string name="custom_dictation_auto_apply_subtitle">Automatically match encrypted audio patterns &amp; spoken aliases to upgrade future transcripts</string>
+    <string name="custom_dictation_record_start">Record Training Sample</string>
+    <string name="custom_dictation_record_stop">Stop &amp; Encrypt Pattern</string>
+    <string name="custom_dictation_train_button">Train &amp; Calibrate Model</string>
+    <string name="custom_dictation_wipe_vault_button">Wipe Encrypted Vault</string>
+
+    <!-- Online & Offline Gemini Model Processing Mode Quick-Access Toggle -->
+    <string name="gemini_processing_mode_title">Model Processing Mode</string>
+    <string name="gemini_processing_mode_online_label">Online</string>
+    <string name="gemini_processing_mode_offline_label">Offline</string>
+    <string name="gemini_processing_mode_online_desc">Cloud Gemini inference, Firebase AI Logic, web search &amp; Drive tools</string>
+    <string name="gemini_processing_mode_offline_desc">On-device local processing with zero outbound network or cloud calls</string>
+    <string name="gemini_processing_mode_switch_online_cd">Switch Gemini model processing to Online Cloud mode</string>
+    <string name="gemini_processing_mode_switch_offline_cd">Switch Gemini model processing to Offline On-Device mode</string>
+
+    <!-- Draggable Sync Status Pill, Chrome WebSocket Bridge Pill & 60m Diagnostics -->
+    <string name="sync_pill_online_label">Online</string>
+    <string name="sync_pill_online_sub">Firestore Synced</string>
+    <string name="sync_pill_offline_label">Offline</string>
+    <string name="sync_pill_offline_sub">Local-Only</string>
+    <string name="sync_pill_toggle_cd">Toggle between Online Firestore synced and Offline local-only mode</string>
+    <string name="sync_pill_drag_cd">Drag persistent sync status pill (double-tap to reset)</string>
+    <string name="ws_bridge_pill_connected">WS Connected</string>
+    <string name="ws_bridge_pill_standby">WS Listening</string>
+    <string name="ws_bridge_pill_disconnected">WS Disconnected</string>
+    <string name="ws_bridge_pill_offline">Bridge Offline</string>
+    <string name="ws_bridge_pill_drag_cd">Drag Chrome WebSocket bridge health pill (double-tap to reset)</string>
+    <string name="settings_packet_flow_title">Live Packet Verification Flow</string>
+    <string name="settings_packet_flow_subtitle">Real-time packet verification between Chrome WebSocket Bridge and Cloud Firestore</string>
+    <string name="settings_packet_flow_test_button">Send Verification Probe</string>
+    <string name="diagnostics_60m_bridge_dashboard_title">60-Minute Bridge &amp; Firestore Telemetry</string>
+    <string name="diagnostics_60m_bridge_dashboard_subtitle">Graphical summary of Chrome Bridge latency, WebSocket stability, and Firestore sync performance over the last 60 minutes</string>
+    <string name="diagnostics_60m_probe_button">Run Live Bridge Probe</string>
+    <string name="diagnostics_60m_copy_button">Copy Diagnostics</string>
+    <string name="diagnostics_60m_copy_cd">Copy 60-minute connection and sync diagnostics as JSON</string>
+
+    <!-- Wake Word Calibration Tool -->
+    <string name="wake_calibration_title">Wake Word Calibration</string>
+    <string name="wake_calibration_subtitle">Acoustic baseline, 3-clip score &amp; noise interference check</string>
+    <string name="wake_calibration_gateway_title">Calibrate Wake Word &amp; Room Noise</string>
+    <string name="wake_calibration_gateway_subtitle">Measure ambient room noise and record 3 wake-word clips to compute confidence &amp; optimal thresholds</string>
+    <string name="wake_calibration_open_button">Open Wake Word Calibration</string>
+    <string name="wake_calibration_step1_title">Step 1 · Ambient Room Noise Baseline</string>
+    <string name="wake_calibration_step1_desc">Stay quiet for 3 seconds so Gemi can measure your current room floor and check for fan or chatter interference.</string>
+    <string name="wake_calibration_measure_baseline">Measure Room Noise (3s)</string>
+    <string name="wake_calibration_measuring">Measuring Room Noise…</string>
+    <string name="wake_calibration_step2_title">Step 2 · Speak Wake Word (3 Clips)</string>
+    <string name="wake_calibration_step2_desc">Record 3 short clips saying the selected wake word naturally from your normal distance.</string>
+    <string name="wake_calibration_apply_button">Apply Recommended Settings</string>
+    <string name="wake_calibration_applied_badge">Recommended Settings Applied</string>
+
+    <!-- Voice Synthesis Mode Switch & Offline Model Pre-Caching -->
+    <string name="voice_synthesis_mode_title">Voice Synthesis Mode</string>
+    <string name="voice_synthesis_mode_online_label">Online Neural</string>
+    <string name="voice_synthesis_mode_offline_label">Pre-Cached Offline</string>
+    <string name="voice_synthesis_mode_online_desc">Cloud Orion Gemini neural voice streaming with rich studio expressiveness</string>
+    <string name="voice_synthesis_mode_offline_desc">On-device pre-cached neural voice synthesis with instant offline playback</string>
+    <string name="voice_synthesis_precache_button">Re-Cache Models</string>
+
+    <!-- Telegram-Style In-App Browser & WebView Modal Sheet -->
+    <string name="in_app_browser_title_default">In-App Browser</string>
+    <string name="in_app_browser_back_cd">Navigate back in browser history</string>
+    <string name="in_app_browser_forward_cd">Navigate forward in browser history</string>
+    <string name="in_app_browser_refresh_cd">Reload current web page</string>
+    <string name="in_app_browser_share_cd">Share web link</string>
+    <string name="in_app_browser_close_cd">Close in-app browser</string>
+    <string name="in_app_browser_loading_label">Loading page…</string>
+
+    <!-- Multi-Device Voice Pack Cloud Sync -->
+    <string name="voice_pack_sync_badge">Sync Available</string>
+    <string name="voice_pack_sync_card_title">Offline Voice Pack Cloud Sync</string>
+    <string name="voice_pack_sync_card_subtitle">Multi-device neural voice &amp; persona sync via Cloud Firestore</string>
+    <string name="voice_pack_sync_pull_missing">Download Synced Packs</string>
+    <string name="voice_pack_sync_now">Sync Voice State</string>
+
+    <!-- v58.1 Hardware Device Profiles, Probation Watchdog & Sync Checkup -->
+    <string name="device_profile_tab_title">Device Profile</string>
+    <string name="device_profile_header_title">Hardware-Specific Device Profile</string>
+    <string name="device_profile_header_subtitle">Isolated per-device acoustic &amp; posture parameters backed by Last Known Good (LKG) safety</string>
+    <string name="device_profile_sync_checkup_button">Run Sync Checkup Now</string>
+    <string name="device_profile_refresh_signin_button">Refresh Sign-In</string>
+    <string name="device_profile_retry_sync_button">Retry Sync</string>
+    <string name="device_profile_rollback_button">Roll Back</string>
+    <string name="device_profile_rollback_lkg_button">Roll Back to Last Known Good</string>
+    <string name="device_profile_reset_history_button">Reset Calibration History</string>
+    <string name="device_profile_run_ai_calibration_button">Run AI Diagnostic Calibration Now</string>
+    <string name="device_profile_offline_dialog_title">Cloud Sync Unavailable</string>
+    <string name="device_profile_offline_dialog_message">Cloud sync unavailable — apply locally only or cancel?</string>
+    <string name="device_profile_offline_apply_local">Apply Locally</string>
+    <string name="device_profile_offline_cancel">Cancel</string>
+    <string name="device_profile_optin_title">Smart Hardware &amp; Room Tuning (v58.1)</string>
+    <string name="device_profile_optin_subtitle">Enable bark-proof ambient noise floor calibration with automatic Last Known Good (LKG) rollback if wake accuracy dips.</string>
+    <string name="device_profile_optin_enable">Enable Smart Tuning</string>
+    <string name="device_profile_optin_manual">Keep Manual Only</string>
+    <string name="device_profile_resume_mic_button">Resume Mic</string>
+
+    <!-- Per-Device 4-Slot Acoustic Profile Vault, Auto-Swap & Timed Wake Cue Card -->
+    <string name="acoustic_vault_card_title">4-Slot Acoustic Profile Vault &amp; Live Calibration</string>
+    <string name="acoustic_vault_card_subtitle">Isolated per-device slots (General, Auto-Quiet, Auto-Noisy, Developer) with P20 rolling deadband &amp; read-only RMS gauge</string>
+    <string name="acoustic_silent_auto_swap_title">Silent Auto-Swap Across 38–42 dB Deadband</string>
+    <string name="acoustic_silent_auto_swap_verified_sub">Active • Auto-Quiet (%1$d%%) &amp; Auto-Noisy (%2$d%%) verified (&gt;=75%%)</string>
+    <string name="acoustic_silent_auto_swap_pending_sub">Armed • Waiting for &gt;=75%% confidence (Quiet %1$d%% • Noisy %2$d%%)</string>
+    <string name="acoustic_silent_auto_swap_disabled_sub">Disabled • Manual confirmation required on room shifts</string>
+    <string name="acoustic_general_immutable_notice">Factory Baseline Locked • General slot is immutable and always available as an instant fallback.</string>
+    <string name="acoustic_rescue_active_badge">SENSITIVITY RESCUE • 50%% RELAXED</string>
+    <string name="acoustic_dev_sandbox_title">Developer Acoustic Sandbox</string>
+    <string name="acoustic_dev_clone_label">Clone Template From:</string>
+    <string name="acoustic_dev_promote_quiet_button">Promote to Auto-Quiet</string>
+    <string name="acoustic_dev_promote_noisy_button">Promote to Auto-Noisy</string>
+    <string name="acoustic_dev_promote_dialog_title">Promote Developer Acoustic Curve?</string>
+    <string name="acoustic_dev_promote_dialog_body">Copy your tested Developer sensitivity, SNR delta, and noise gate into %1$s for %2$s and mark it verified (&gt;=88%% confidence)? General baseline remains untouched.</string>
+    <string name="acoustic_dev_promote_confirm">Promote Slot</string>
+    <string name="acoustic_calibrate_band_button">Calibrate Active Room Band</string>
+    <string name="acoustic_live_gauge_title">Live Read-Only RMS &amp; Threshold Gauge</string>
+    <string name="acoustic_live_gauge_desc">Read-only observer plotting rolling P20 ambient floor, voice RMS peak, 38 to 42 dB deadband, and wake trigger threshold</string>
+    <string name="acoustic_diagnostics_title">Mode-Tagged Phrase Usage &amp; Near-Miss Diagnostics</string>
+    <string name="acoustic_diagnostics_subtitle">Top vs. least-used wake phrases, 80–95%% near-misses, focus/route interrupts &amp; zero-amp stalls</string>
+    <string name="acoustic_diagnostics_top_header">Top-Used Phrases</string>
+    <string name="acoustic_diagnostics_least_header">Least-Used / Near-Miss Phrases</string>
+    <string name="acoustic_diagnostics_empty">No mode-tagged phrase triggers or near-misses recorded yet.</string>
+    <string name="in_chat_acoustic_undo_button">Undo</string>
+    <string name="in_chat_acoustic_calibrate_button">Calibrate</string>
+    <string name="in_chat_acoustic_dismiss_button">Dismiss</string>
+    <string name="timed_wake_cue_listening_title">Listening — Speak Now or Tap Quick Action</string>
+    <string name="timed_wake_cue_barge_in_sub">3.5s quick-action cue • Collapses instantly on speech</string>
+    <string name="timed_wake_cue_dismiss_cd">Dismiss wake-up quick action cue card</string>
+    <string name="nexus_acoustic_mode_badge_cd">Active acoustic profile mode: %1$s</string>
+
+    <!-- Reddit Post Studio & Specific-Post Reply Watcher -->
+    <string name="reddit_studio_title">Reddit Post Studio</string>
+    <string name="reddit_studio_subtitle">Zero-OAuth Markdown drafting &amp; 1-tap export</string>
+    <string name="reddit_studio_back_cd">Back from Reddit Post Studio</string>
+    <string name="reddit_studio_open_watcher_cd">Open Reddit Reply Watcher (%1$d active)</string>
+    <string name="reddit_studio_watcher_button">Reply Watcher</string>
+    <string name="reddit_studio_brainstorm_label">Idea or Voice Brainstorm</string>
+    <string name="reddit_studio_brainstorm_placeholder">Describe what you want to post (e.g., Asking r/androiddev about WorkManager)…</string>
+    <string name="reddit_studio_dictate_cd">Dictate Reddit post idea</string>
+    <string name="reddit_studio_generate_button">Draft Post</string>
+    <string name="reddit_studio_generating">Drafting…</string>
+    <string name="reddit_studio_subreddit_label">Subreddit</string>
+    <string name="reddit_studio_subreddit_placeholder">Android</string>
+    <string name="reddit_studio_flair_label">Flair (optional)</string>
+    <string name="reddit_studio_flair_placeholder">Discussion</string>
+    <string name="reddit_studio_title_label">Post Title</string>
+    <string name="reddit_studio_title_placeholder">Write a clear, engaging Reddit title…</string>
+    <string name="reddit_studio_body_label">Markdown Body</string>
+    <string name="reddit_studio_body_placeholder">Write or refine your Reddit Markdown post…</string>
+    <string name="reddit_studio_refinements_label">Quick Refinements</string>
+    <string name="reddit_studio_undo_refine">Undo Refine</string>
+    <string name="reddit_studio_copy_title">Copy Title</string>
+    <string name="reddit_studio_copy_markdown">Copy Markdown</string>
+    <string name="reddit_studio_share">Share</string>
+    <string name="reddit_studio_open_reddit">Open in Reddit</string>
+    <string name="reddit_studio_save_draft">Save Draft</string>
+    <string name="reddit_studio_new_draft">New</string>
+    <string name="reddit_studio_saved_drafts_header">Saved Drafts (%1$d)</string>
+    <string name="reddit_studio_saved_drafts_empty">No saved Reddit drafts yet. Brainstorm above or write manually and tap Save Draft.</string>
+    <string name="reddit_studio_draft_load_cd">Load draft %1$s into editor</string>
+    <string name="reddit_studio_draft_copy_cd">Copy Markdown for draft %1$s</string>
+    <string name="reddit_studio_draft_delete_cd">Delete draft %1$s</string>
+    <string name="reddit_watcher_title">Reddit Reply Watcher</string>
+    <string name="reddit_watcher_subtitle">Public .json comment polling • Zero OAuth</string>
+    <string name="reddit_watcher_back_cd">Back from Reddit Reply Watcher</string>
+    <string name="reddit_watcher_refresh_cd">Check all active watched posts now</string>
+    <string name="reddit_watcher_url_label">Published Reddit Post URL</string>
+    <string name="reddit_watcher_url_placeholder">https://www.reddit.com/r/Android/comments/…</string>
+    <string name="reddit_watcher_add_button">Watch Post</string>
+    <string name="reddit_watcher_check_now">Check Now</string>
+    <string name="reddit_watcher_checking">Checking…</string>
+    <string name="reddit_watcher_notif_card_title">Notification Permission Needed</string>
+    <string name="reddit_watcher_notif_card_body">Allow notifications so Gemi can alert you when new replies arrive on watched Reddit posts.</string>
+    <string name="reddit_watcher_notif_grant_button">Allow Notifications</string>
+    <string name="reddit_watcher_empty_title">No Watched Reddit Posts</string>
+    <string name="reddit_watcher_empty_subtitle">Paste any published Reddit post link above. Gemi checks public .json counts every 15 minutes with a compliant User-Agent and alerts you when comments increase.</string>
+    <string name="reddit_watcher_open_post_cd">Open watched post %1$s in browser</string>
+    <string name="reddit_watcher_delete_post_cd">Remove watched post %1$s</string>
+    <string name="reddit_watcher_toggle_cd">Toggle reply notifications for %1$s</string>
+    <string name="side_nav_reddit_studio_label">Reddit Post Studio</string>
+    <string name="side_nav_reddit_watcher_label">Reddit Reply Watcher</string>
+
+    <!-- Attachment Staging Progress & Error Banner -->
+    <string name="attachment_staging_in_progress">Preparing attachment…</string>
+    <string name="attachment_error_banner_title">Unable to Attach File</string>
+    <string name="attachment_error_retry_button">Pick Another</string>
+    <string name="attachment_error_dismiss_cd">Dismiss attachment error</string>
+
+    <!-- Persistent Voice Activity Pill & Health Alerts -->
+    <string name="activity_pill_listening">Listening</string>
+    <string name="activity_pill_paused">Paused</string>
+    <string name="activity_pill_processing">Processing</string>
+    <string name="activity_pill_reconnecting">Reconnecting</string>
+    <string name="activity_pill_error_offline">Offline</string>
+    <string name="activity_pill_tap_cd">Voice activity indicator: %1$s. Tap to toggle listening, long-press for voice diagnostics.</string>
+    <string name="activity_pill_cancel_confirm_cd">Tap to cancel pending navigation to %1$s</string>
+    <string name="voice_health_action_retry">Retry Listening</string>
+    <string name="voice_health_action_diagnostics">Open Diagnostics</string>
+    <string name="voice_health_network_lost_title">Gemi Listening Paused / Offline</string>
+    <string name="voice_health_network_lost_body">Network connectivity dropped while Gemi was listening. Cloud recognition may pause until connection recovers.</string>
+    <string name="voice_health_error_title">Gemi Voice Service Error (%1$s)</string>
+    <string name="voice_health_error_body">Speech recognition encountered %1$s while listening. Tap Retry Listening or inspect Voice Diagnostics.</string>
+
+    <!-- Settings Keyword Dictionary & Log Catalog -->
+    <string name="keyword_dict_tab_title">Keywords</string>
+    <string name="keyword_dict_card_title">Keyword Dictionary &amp; Spoken Navigation</string>
+    <string name="keyword_dict_card_subtitle">Map spoken keywords &amp; aliases to specific Gemini Chat IDs or app functions, protected by Utterance Shape Filter.</string>
+    <string name="keyword_dict_search_placeholder">Search keywords, aliases, Chat IDs, or functions…</string>
+    <string name="keyword_dict_add_rule">Add Rule</string>
+    <string name="keyword_dict_install_presets">Add Presets</string>
+    <string name="keyword_dict_open_wake_link">Open Wake Word &amp; Sensitivity</string>
+    <string name="keyword_dict_log_catalog_title">Applied Keyword Dictionary Log Catalog</string>
+    <string name="keyword_dict_log_catalog_subtitle">Non-blocking debug &amp; match telemetry (exports capped to latest 500 records)</string>
+
+    <!-- Centralized AudioStateMediator Visual/Haptic Gating Banner & Badges -->
+    <string name="audio_gated_visual_haptic_badge">Visual/Haptic Only • Mic Active</string>
+    <string name="audio_gated_mic_paused_playback_badge">Hands-Free Paused • Audio Playing</string>
+    <string name="audio_gated_banner_dismiss_cd">Dismiss visual alert banner</string>
 </resources>
 
 

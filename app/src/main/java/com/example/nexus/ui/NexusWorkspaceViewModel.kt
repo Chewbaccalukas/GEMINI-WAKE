@@ -235,6 +235,29 @@ class NexusWorkspaceViewModel(application: Application) : AndroidViewModel(appli
         setPosture(next)
     }
 
+    /**
+     * Opens the attached Nexus Workspace prominently from navigation drawers or quick actions:
+     * restores tab visibility if hidden, selects `FLOATING_WINDOW` on expanded tablets (`>= 600.dp`,
+     * e.g. Lenovo IdeaTab Gen 2) and `SWIPE_SHEET_HALF` on compact handhelds (`SM-N981U`).
+     */
+    fun openWorkspaceProminently(
+        isExpandedScreen: Boolean = false,
+        initialTab: NexusWorkspaceTab? = null
+    ) {
+        if (!isTabVisible.value) {
+            restoreTabFromSliver()
+        }
+        if (initialTab != null) {
+            _selectedTab.value = initialTab
+        }
+        val targetPosture = if (isExpandedScreen) {
+            NexusOverlayPosture.FLOATING_WINDOW
+        } else {
+            NexusOverlayPosture.SWIPE_SHEET_HALF
+        }
+        setPosture(targetPosture)
+    }
+
     fun openSyncThreadFromQuickBar(threadId: String) {
         val cleanThreadId = threadId.trim().ifBlank { "multi_gemini_sync" }
         _focusedSyncThreadId.value = cleanThreadId

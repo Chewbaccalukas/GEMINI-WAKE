@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColor
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -15,6 +18,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -107,6 +111,11 @@ fun VoiceWaveformVisualizer(
         )
     }
 
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val secondaryColor = MaterialTheme.colorScheme.secondary
+    val outlineColor = MaterialTheme.colorScheme.outline
+    val rmsPeakTickColor = com.example.ui.theme.LocalGemiExtendedColors.current.rmsPeakTick
+
     Canvas(
         modifier = modifier
             .fillMaxWidth()
@@ -129,25 +138,28 @@ fun VoiceWaveformVisualizer(
 
         val activeGradient = Brush.verticalGradient(
             colors = listOf(
-                Color(0xFF38BDF8),
-                Color(0xFFA855F7),
-                Color(0xFF38BDF8)
+                rmsPeakTickColor,
+                primaryColor,
+                rmsPeakTickColor
             )
         )
 
         val listeningAmbientGradient = Brush.verticalGradient(
             colors = listOf(
-                Color(0xFF38BDF8).copy(alpha = 0.85f),
-                Color(0xFF818CF8).copy(alpha = 0.75f)
+                primaryColor.copy(alpha = 0.88f),
+                secondaryColor.copy(alpha = 0.76f)
             )
         )
 
         val idleGradient = Brush.verticalGradient(
             colors = listOf(
-                Color(0xFF64748B).copy(alpha = 0.65f),
-                Color(0xFF475569).copy(alpha = 0.55f)
+                outlineColor.copy(alpha = 0.65f),
+                outlineColor.copy(alpha = 0.45f)
             )
         )
+
+        val peakTickHeight = 2.2.dp.toPx().coerceAtMost(canvasHeight * 0.16f)
+        val peakTickOffset = 2.5.dp.toPx()
 
         for (i in 0 until safeBars) {
             val normalizedIndex = i.toFloat() / safeBars
@@ -158,7 +170,6 @@ fun VoiceWaveformVisualizer(
             val combinedWave = ((wave * 0.7f + secondaryHarmonic * 0.3f) + 1f) / 2f
 
             val currentHeight = if (isListening) {
-                // Blend primary spring amplitude near center with trailing spring near edges for fluid wave propagation
                 val blendedRms = (springRms * centerEnvelope) + (trailingSpringRms.value * (1f - centerEnvelope * 0.5f))
                 val rmsFactor = (blendedRms / 10f).coerceIn(0f, 1.15f)
                 val subtleListeningFloor = canvasHeight * (0.20f + 0.16f * combinedWave * centerEnvelope)
@@ -188,6 +199,17 @@ fun VoiceWaveformVisualizer(
                 size = Size(barWidth, currentHeight),
                 cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
             )
+
+            // Warm Sunlit Yellow / Teal RMS meter peak ticks above active voice bars
+            if (isListening && (springRms > 0.15f || centerEnvelope > 0.75f)) {
+                val tickY = (top - peakTickOffset - peakTickHeight).coerceAtLeast(0f)
+                drawRoundRect(
+                    color = rmsPeakTickColor.copy(alpha = if (springRms > 0.35f) 0.95f else 0.62f),
+                    topLeft = Offset(x, tickY),
+                    size = Size(barWidth, peakTickHeight),
+                    cornerRadius = CornerRadius(peakTickHeight / 2f, peakTickHeight / 2f)
+                )
+            }
         }
     }
 }
@@ -1071,6 +1093,77 @@ fun WakeWordGlowingStatusWidget(
                             .testTag("${testTag}_polling_badge")
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * A subtle, non-intrusive floating visual indicator (pulse or color shift) that confirms
+ * the app wake word is responding and makes it reactive to voice wake word activation.
+ * Not constant — appears and pulses only when actively reacting to voice input or wake activation.
+ */
+@Composable
+fun SubtleWakeWordRespondingIndicator(
+    isActivelyListening: Boolean,
+    audioRmsDb: Float = 0f,
+    isWakeWordResponding: Boolean = false,
+    testTag: String = "subtle_wake_word_responding_indicator",
+    modifier: Modifier = Modifier
+) {
+    val isResponding = isActivelyListening && (audioRmsDb > 1.8f || isWakeWordResponding)
+    val infiniteTransition = rememberInfiniteTransition(label = "subtle_responding_pulse")
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 750, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "subtle_pulse_alpha"
+    )
+    val colorShift by infiniteTransition.animateColor(
+        initialValue = Color(0xFF10B981), // Emerald
+        targetValue = Color(0xFF38BDF8),  // Cyan
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "subtle_color_shift"
+    )
+
+    AnimatedVisibility(
+        visible = isResponding,
+        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.85f, animationSpec = tween(140)),
+        exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.9f, animationSpec = tween(180)),
+        modifier = modifier
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = colorShift.copy(alpha = 0.16f),
+            border = BorderStroke(1.dp, colorShift.copy(alpha = pulseAlpha)),
+            shadowElevation = 3.dp,
+            modifier = Modifier.testTag(testTag)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(colorShift)
+                )
+                Text(
+                    text = "Wake Responding",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    ),
+                    color = colorShift
+                )
             }
         }
     }

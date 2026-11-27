@@ -13,8 +13,11 @@ enum class VoiceScreenDestination(
     HISTORY("history", "History"),
     SETTINGS("settings", "Settings"),
     SETTINGS_DIAGNOSTICS("settings/diagnostics", "Settings Diagnostics"),
+    SETTINGS_KEYWORD_DICTIONARY("settings/keyword_dictionary", "Keyword Dictionary"),
     STUDIO("studio", "Wake Word Studio"),
-    DIAGNOSTICS("diagnostics", "Diagnostic Log")
+    DIAGNOSTICS("diagnostics", "Diagnostic Log"),
+    REDDIT_STUDIO("reddit_studio", "Reddit Post Studio"),
+    REDDIT_WATCHER("reddit_watcher", "Reddit Reply Watcher")
 }
 
 sealed interface VoiceCommandAction {
@@ -52,6 +55,12 @@ sealed interface VoiceCommandAction {
     data object SaveAdventureGame : VoiceCommandAction
     data object CloseAdventureDrawer : VoiceCommandAction
 
+    data class SwitchAcousticMode(
+        val targetSlot: com.example.profile.AcousticProfileSlot?,
+        val enableAutoProfile: Boolean,
+        val spokenLabel: String
+    ) : VoiceCommandAction
+
     data object None : VoiceCommandAction
 }
 
@@ -75,6 +84,11 @@ class VoiceCommandDispatcher(
         fun onOpenAdventureDrawer(tab: AdventureDrawerTab): Boolean = false
         fun onSaveAdventureGame(): Boolean = false
         fun onCloseAdventureDrawer(): Boolean = false
+        fun onSwitchAcousticMode(
+            targetSlot: com.example.profile.AcousticProfileSlot?,
+            enableAutoProfile: Boolean,
+            spokenLabel: String
+        ): Boolean = false
         fun onCommandCompletedAndRearm(action: VoiceCommandAction, reason: String)
     }
 
@@ -190,6 +204,13 @@ class VoiceCommandDispatcher(
                 is VoiceCommandAction.CloseAdventureDrawer -> {
                     callbacks.onCloseAdventureDrawer()
                 }
+                is VoiceCommandAction.SwitchAcousticMode -> {
+                    callbacks.onSwitchAcousticMode(
+                        targetSlot = action.targetSlot,
+                        enableAutoProfile = action.enableAutoProfile,
+                        spokenLabel = action.spokenLabel
+                    )
+                }
                 is VoiceCommandAction.None -> false
             }
             return handled
@@ -235,6 +256,11 @@ class VoiceCommandDispatcher(
             "okay gemini",
             "hi gemini",
             "gemini",
+            "hey gemi",
+            "ok gemi",
+            "okay gemi",
+            "hi gemi",
+            "gemi",
             "hey google",
             "ok google",
             "okay google",
@@ -428,6 +454,32 @@ class VoiceCommandDispatcher(
                 return VoiceScreenDestination.HOME
             }
 
+            if (normalized in setOf(
+                    "open reddit studio",
+                    "go to reddit studio",
+                    "show reddit studio",
+                    "reddit post studio",
+                    "reddit studio",
+                    "draft reddit post",
+                    "write reddit post"
+                )
+            ) {
+                return VoiceScreenDestination.REDDIT_STUDIO
+            }
+
+            if (normalized in setOf(
+                    "open reddit watcher",
+                    "go to reddit watcher",
+                    "show reddit watcher",
+                    "reddit reply watcher",
+                    "reddit watcher",
+                    "watched reddit posts",
+                    "check reddit replies"
+                )
+            ) {
+                return VoiceScreenDestination.REDDIT_WATCHER
+            }
+
             return null
         }
 
@@ -617,6 +669,78 @@ class VoiceCommandDispatcher(
                     "close inventory",
                     "close quests"
                 ) -> VoiceCommandAction.CloseAdventureDrawer
+
+                normalized in setOf(
+                    "quiet mode",
+                    "auto quiet",
+                    "auto quiet mode",
+                    "switch to quiet profile",
+                    "switch to quiet mode",
+                    "switch to auto quiet",
+                    "quiet profile",
+                    "auto quiet profile"
+                ) -> VoiceCommandAction.SwitchAcousticMode(
+                    targetSlot = com.example.profile.AcousticProfileSlot.AUTO_QUIET,
+                    enableAutoProfile = false,
+                    spokenLabel = "Auto-Quiet profile"
+                )
+
+                normalized in setOf(
+                    "noisy mode",
+                    "fan mode",
+                    "auto noisy",
+                    "auto noisy mode",
+                    "switch to noisy profile",
+                    "switch to noisy mode",
+                    "switch to fan mode",
+                    "switch to auto noisy",
+                    "noisy profile",
+                    "auto noisy profile"
+                ) -> VoiceCommandAction.SwitchAcousticMode(
+                    targetSlot = com.example.profile.AcousticProfileSlot.AUTO_NOISY,
+                    enableAutoProfile = false,
+                    spokenLabel = "Auto-Noisy profile"
+                )
+
+                normalized in setOf(
+                    "general mode",
+                    "default baseline",
+                    "factory baseline",
+                    "switch to general profile",
+                    "switch to general mode",
+                    "switch to default baseline",
+                    "general profile"
+                ) -> VoiceCommandAction.SwitchAcousticMode(
+                    targetSlot = com.example.profile.AcousticProfileSlot.GENERAL,
+                    enableAutoProfile = false,
+                    spokenLabel = "General baseline profile"
+                )
+
+                normalized in setOf(
+                    "developer mode",
+                    "custom profile",
+                    "developer profile",
+                    "switch to developer mode",
+                    "switch to developer profile",
+                    "switch to custom profile"
+                ) -> VoiceCommandAction.SwitchAcousticMode(
+                    targetSlot = com.example.profile.AcousticProfileSlot.DEVELOPER,
+                    enableAutoProfile = false,
+                    spokenLabel = "Developer profile"
+                )
+
+                normalized in setOf(
+                    "auto profile",
+                    "enable auto profile",
+                    "auto acoustic mode",
+                    "switch to auto profile",
+                    "silent auto swap",
+                    "enable silent auto swap"
+                ) -> VoiceCommandAction.SwitchAcousticMode(
+                    targetSlot = null,
+                    enableAutoProfile = true,
+                    spokenLabel = "Auto profile switching"
+                )
 
                 else -> null
             }

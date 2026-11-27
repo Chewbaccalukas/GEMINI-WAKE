@@ -986,13 +986,12 @@ private fun MutexStatePill(
 }
 
 private fun copyTextToClipboard(context: Context, label: String, text: String) {
-    try {
-        val safeText = text.take(com.example.voice.SpeechRecognitionCoordinator.MAX_CLIPBOARD_CHARS)
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        clipboard.setPrimaryClip(ClipData.newPlainText(label, safeText))
-    } catch (e: Exception) {
-        android.util.Log.e("DebugHUD", "Clipboard copy failed", e)
-    }
+    com.example.util.ClipboardHelper.copyPlainText(
+        context = context,
+        label = label,
+        text = text,
+        maxChars = com.example.voice.SpeechRecognitionCoordinator.MAX_CLIPBOARD_CHARS
+    )
 }
 
 private fun shareDiagnosticReport(context: Context, reportText: String) {

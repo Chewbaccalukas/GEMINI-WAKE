@@ -413,8 +413,16 @@ fun VoiceInteractionHistoryScreen(
                                 customEndEpochMs = customEndEpochMs,
                                 searchQuery = searchQuery
                             )
-                            clipboardManager.setText(AnnotatedString(formatted))
-                            statusFeedbackText = "Copied ${filteredEntries.size} log(s) to clipboard"
+                            val copied = com.example.util.ClipboardHelper.copyPlainText(
+                                context = context,
+                                label = "Voice Interaction Debug Log",
+                                text = formatted
+                            )
+                            statusFeedbackText = if (copied) {
+                                "Copied ${filteredEntries.size} log(s) to clipboard"
+                            } else {
+                                "Unable to copy log to clipboard"
+                            }
                         },
                         modifier = Modifier.testTag("voice_history_copy_button")
                     ) {

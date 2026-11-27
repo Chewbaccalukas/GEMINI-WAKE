@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Clean single-color monochrome silhouette within 66dp safe zone for Android themed icons -->
+
+    <!-- Symmetrical outer & inner acoustic wave arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M29,36 C24.6,43 24.6,53 29,60 M79,36 C83.4,43 83.4,53 79,60"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.6" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M35,40 C32,44.6 32,51.4 35,56 M73,40 C76,44.6 76,51.4 73,56"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.0" />
+
+    <!-- Studio microphone capsule -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,31 C58.42,31 62,34.58 62,39 L62,48 C62,52.42 58.42,56 54,56 C49.58,56 46,52.42 46,48 L46,39 C46,34.58 49.58,31 54,31 Z" />
+
+    <!-- Studio microphone U-cradle, stem, and pedestal base -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M41,47 L41,48 C41,55.18 46.82,61 54,61 C61.18,61 67,55.18 67,48 L67,47 M54,61 L54,73 M45,73 L63,73"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.0" />
+
+    <!-- Four-point AI spark accent -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M70,24 C70,27.8 72.2,30 76,30 C72.2,30 70,32.2 70,36 C70,32.2 67.8,30 64,30 C67.8,30 70,27.8 70,24 Z" />
+</vector>

@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -9,13 +12,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -42,12 +49,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,21 +65,190 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
 import com.example.importer.FileProcessingService
+import com.example.ui.theme.LocalGemiExtendedColors
+import com.example.util.AppSettingsManager
+
+fun Context.findHostActivity(): Activity? {
+    var cur: Context? = this
+    while (cur is ContextWrapper) {
+        if (cur is Activity) return cur
+        cur = cur.baseContext
+    }
+    return null
+}
+
+fun isRecordAudioGranted(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+
+fun isRecordAudioPermanentlyDenied(context: Context): Boolean {
+    if (isRecordAudioGranted(context)) return false
+    if (!AppSettingsManager.hasRequestedRecordAudioBefore(context)) return false
+    val activity = context.findHostActivity() ?: return false
+    return !ActivityCompat.shouldShowRequestPermissionRationale(
+        activity,
+        Manifest.permission.RECORD_AUDIO
+    )
+}
+
+fun openAppPermissionSettings(context: Context): Boolean {
+    return try {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        ).apply {
+            if (context.findHostActivity() == null) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        context.startActivity(intent)
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+@Stable
+class PrimaryMicPermissionController internal constructor(
+    val isMicPermissionGranted: Boolean,
+    private val onTapAction: () -> Unit,
+    private val onLongPressAction: () -> Unit
+) {
+    fun onMicTap() = onTapAction()
+    fun onMicLongPress() = onLongPressAction()
+}
 
 /**
- * Modal rationale dialog shown when RECORD_AUDIO permission is denied or needs user confirmation.
- * Explains necessity for wake word detection, voice messages, and snippet training,
- * and provides direct actions to retry the runtime permission prompt, grant zero-permission SAF file access,
- * or open system app settings.
+ * Reusable permission & voice controller for primary microphone buttons across Chat, Home Radar,
+ * and Permission Hero surfaces:
+ * - When `RECORD_AUDIO` is ungranted: tapping directly launches `RequestPermission(RECORD_AUDIO)`
+ *   (or opens Android App Permission Settings `ACTION_APPLICATION_DETAILS_SETTINGS` if permanently denied).
+ * - When `RECORD_AUDIO` is granted: tapping invokes [onGrantedTap], while long-pressing opens
+ *   the Microphone Permissions & Readiness checklist sheet.
  */
+@Composable
+fun rememberPrimaryMicPermissionController(
+    onGrantedTap: () -> Unit,
+    onPermissionResult: ((Boolean) -> Unit)? = null
+): PrimaryMicPermissionController {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnGrantedTap by rememberUpdatedState(onGrantedTap)
+    val latestOnPermissionResult by rememberUpdatedState(onPermissionResult)
+
+    var micGranted by remember { mutableStateOf(isRecordAudioGranted(context)) }
+    var showPermissionsSheet by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                micGranted = isRecordAudioGranted(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        micGranted = granted
+        latestOnPermissionResult?.invoke(granted)
+        if (granted) {
+            latestOnGrantedTap()
+        } else {
+            showPermissionsSheet = true
+        }
+    }
+
+    val safLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
+    }
+
+    if (showPermissionsSheet) {
+        AudioPermissionRationaleDialog(
+            onDismiss = { showPermissionsSheet = false },
+            onRetryPermissionRequest = {
+                if (isRecordAudioGranted(context)) {
+                    micGranted = true
+                    latestOnGrantedTap()
+                } else if (isRecordAudioPermanentlyDenied(context)) {
+                    openAppPermissionSettings(context)
+                } else {
+                    AppSettingsManager.markRecordAudioPermissionRequested(context)
+                    runCatching {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }.onFailure {
+                        openAppPermissionSettings(context)
+                    }
+                }
+            },
+            onRequestFileAccess = {
+                runCatching { safLauncher.launch(FileProcessingService.SUPPORTED_MIME_TYPES) }
+            }
+        )
+    }
+
+    return remember(micGranted) {
+        PrimaryMicPermissionController(
+            isMicPermissionGranted = micGranted,
+            onTapAction = {
+                val currentlyGranted = isRecordAudioGranted(context)
+                micGranted = currentlyGranted
+                if (currentlyGranted) {
+                    latestOnGrantedTap()
+                } else if (isRecordAudioPermanentlyDenied(context)) {
+                    openAppPermissionSettings(context)
+                } else {
+                    AppSettingsManager.markRecordAudioPermissionRequested(context)
+                    runCatching {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }.onFailure {
+                        if (!openAppPermissionSettings(context)) {
+                            showPermissionsSheet = true
+                        }
+                    }
+                }
+            },
+            onLongPressAction = {
+                micGranted = isRecordAudioGranted(context)
+                showPermissionsSheet = true
+            }
+        )
+    }
+}
+
+/**
+ * Modal rationale & status dialog for `RECORD_AUDIO` and zero-permission SAF file access.
+ * Features an interactive primary-colored hero microphone button with a secondary highlight ring
+ * (`permission_dialog_hero_mic_button`) that directly requests `RECORD_AUDIO` (or opens App Info
+ * Settings if permanently denied).
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AudioPermissionRationaleDialog(
     onDismiss: () -> Unit,
@@ -78,6 +257,44 @@ fun AudioPermissionRationaleDialog(
     onRequestFileAccess: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val extendedColors = LocalGemiExtendedColors.current
+    var micGranted by remember { mutableStateOf(isRecordAudioGranted(context)) }
+    val persistedUriCount = remember {
+        runCatching { context.contentResolver.persistedUriPermissions.size }.getOrDefault(0)
+    }
+
+    val fallbackPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        micGranted = granted
+        if (granted) onDismiss()
+    }
+
+    val triggerHeroMicPermissionAction: () -> Unit = {
+        val currentlyGranted = isRecordAudioGranted(context)
+        micGranted = currentlyGranted
+        if (currentlyGranted) {
+            onDismiss()
+            onRetryPermissionRequest?.invoke()
+        } else if (isRecordAudioPermanentlyDenied(context)) {
+            onOpenSettings()
+            openAppPermissionSettings(context)
+            onDismiss()
+        } else if (onRetryPermissionRequest != null) {
+            AppSettingsManager.markRecordAudioPermissionRequested(context)
+            onDismiss()
+            onRetryPermissionRequest()
+        } else {
+            AppSettingsManager.markRecordAudioPermissionRequested(context)
+            runCatching {
+                fallbackPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }.onFailure {
+                onOpenSettings()
+                openAppPermissionSettings(context)
+                onDismiss()
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -85,22 +302,44 @@ fun AudioPermissionRationaleDialog(
         icon = {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(64.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(MaterialTheme.colorScheme.primary)
+                    .border(
+                        width = 2.5.dp,
+                        color = extendedColors.micHighlightRing,
+                        shape = CircleShape
+                    )
+                    .combinedClickable(
+                        role = Role.Button,
+                        onClick = triggerHeroMicPermissionAction,
+                        onLongClick = {
+                            onOpenSettings()
+                            openAppPermissionSettings(context)
+                        }
+                    )
+                    .testTag("permission_dialog_hero_mic_button"),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.Mic,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(32.dp)
+                    contentDescription = if (micGranted) {
+                        "Microphone permission ready"
+                    } else {
+                        "Grant Microphone Permission"
+                    },
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(30.dp)
                 )
             }
         },
         title = {
             Text(
-                text = "Microphone, Location & File Access",
+                text = if (micGranted) {
+                    "Microphone Permissions Ready"
+                } else {
+                    "Microphone, Location & File Access"
+                },
                 style = MaterialTheme.typography.titleLarge,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
@@ -112,14 +351,18 @@ fun AudioPermissionRationaleDialog(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Gemini Wake requires microphone access (RECORD_AUDIO) to listen for custom wake words (\"Hey Gemini\", \"Code Mode\"), dictate voice messages, and capture audio snippets for training.",
+                    text = if (micGranted) {
+                        "RECORD_AUDIO is active for wake-word detection and voice dictation • SAF persisted files: $persistedUriCount."
+                    } else {
+                        "Gemi Wake up requires microphone access (RECORD_AUDIO) to listen for custom wake words, dictate voice messages, and capture training snippets. Tap the primary mic orb above to grant access."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "Location is required for background stability and audio routing. Voice audio is processed on-device for wake word matching, and file imports use Android's zero-permission Storage Access Framework (SAF) document picker.",
+                    text = "Voice audio is processed on-device for wake-word matching, and file imports use Android's zero-permission Storage Access Framework (SAF) picker.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline,
                     textAlign = TextAlign.Center
@@ -130,14 +373,12 @@ fun AudioPermissionRationaleDialog(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (onRetryPermissionRequest != null) {
+                        if (onRetryPermissionRequest != null && !micGranted) {
                             FilledTonalButton(
-                                onClick = {
-                                    onDismiss()
-                                    onRetryPermissionRequest()
-                                },
+                                onClick = triggerHeroMicPermissionAction,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .height(48.dp)
                                     .testTag("retry_microphone_permission_button")
                             ) {
                                 Icon(
@@ -146,7 +387,10 @@ fun AudioPermissionRationaleDialog(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Request Microphone Permission Again")
+                                Text(
+                                    text = "Grant Microphone Permission",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
                             }
                         }
                         if (onRequestFileAccess != null) {
@@ -157,6 +401,7 @@ fun AudioPermissionRationaleDialog(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .height(48.dp)
                                     .testTag("rationale_grant_file_access_button")
                             ) {
                                 Icon(
@@ -165,7 +410,10 @@ fun AudioPermissionRationaleDialog(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Grant File Access (SAF Document Picker)")
+                                Text(
+                                    text = "SAF File Access Picker",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
                             }
                         }
                     }
@@ -176,43 +424,39 @@ fun AudioPermissionRationaleDialog(
             Button(
                 onClick = {
                     onOpenSettings()
-                    try {
-                        val intent = Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.fromParts("package", context.packageName, null)
-                        ).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
-                    } catch (_: Exception) {}
+                    openAppPermissionSettings(context)
                     onDismiss()
                 },
-                modifier = Modifier.testTag("open_settings_permission_button")
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("open_settings_permission_button")
             ) {
                 Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.size(6.dp))
-                Text("Open Settings")
+                Text("Open Settings", style = MaterialTheme.typography.labelLarge)
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.testTag("dismiss_permission_dialog_button")
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("dismiss_permission_dialog_button")
             ) {
-                Text("Not Now")
+                Text(if (micGranted) "Done" else "Not Now", style = MaterialTheme.typography.labelLarge)
             }
         }
     )
 }
 
 /**
- * Interactive runtime permission banner for Microphone (`RECORD_AUDIO`) and zero-permission
- * Storage Access Framework (`OpenDocument`) file access.
+ * Compact, balanced runtime permission & Mic Ready status bar for General Settings and
+ * `Screen.WakeWordSettings`.
  *
- * Automatically refreshes permission state on lifecycle `ON_RESUME` and provides:
- * - One-tap runtime `RECORD_AUDIO` request (`ActivityResultContracts.RequestPermission()`)
- * - One-tap SAF Document Picker launch (`ActivityResultContracts.OpenDocument()`) with persistable URI permission grant
- * - Direct shortcut to Android System App Settings (`Settings.ACTION_APPLICATION_DETAILS_SETTINGS`)
+ * Uses a clean single-row `48.dp` capsule pill bar (`Mic Ready` / `Grant Mic`, `SAF Files`,
+ * `Settings`) with `paddingHorizontal = 16.dp` and `MaterialTheme.typography.labelLarge` so
+ * controls meet `>= 48dp` accessibility touch targets without dominating vertical space on
+ * Samsung Galaxy Note 20 5G (`412×915dp`) or Lenovo IdeaTab Gen 2 (`800×1280dp`).
  */
 @Composable
 fun MicrophonePermissionStatusBanner(
@@ -225,12 +469,7 @@ fun MicrophonePermissionStatusBanner(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-
-    fun checkMicGranted(): Boolean =
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
+    val extendedColors = LocalGemiExtendedColors.current
 
     fun countPersistedSafUris(): Int = try {
         context.contentResolver.persistedUriPermissions.size
@@ -238,14 +477,14 @@ fun MicrophonePermissionStatusBanner(
         0
     }
 
-    var isMicGranted by remember { mutableStateOf(checkMicGranted()) }
+    var isMicGranted by remember { mutableStateOf(isRecordAudioGranted(context)) }
     var persistedFileUriCount by remember { mutableIntStateOf(countPersistedSafUris()) }
     var showLocalRationaleDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val grantedNow = checkMicGranted()
+                val grantedNow = isRecordAudioGranted(context)
                 if (grantedNow != isMicGranted) {
                     isMicGranted = grantedNow
                     onMicrophonePermissionChanged(grantedNow)
@@ -288,12 +527,30 @@ fun MicrophonePermissionStatusBanner(
         }
     }
 
+    val launchMicGrantOrSettings: () -> Unit = {
+        if (isRecordAudioGranted(context)) {
+            isMicGranted = true
+            if (onActivateVoiceListening != null) {
+                onActivateVoiceListening()
+            } else {
+                showLocalRationaleDialog = true
+            }
+        } else if (isRecordAudioPermanentlyDenied(context)) {
+            openAppPermissionSettings(context)
+        } else {
+            AppSettingsManager.markRecordAudioPermissionRequested(context)
+            runCatching {
+                runtimeMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }.onFailure {
+                openAppPermissionSettings(context)
+            }
+        }
+    }
+
     if (showLocalRationaleDialog) {
         AudioPermissionRationaleDialog(
             onDismiss = { showLocalRationaleDialog = false },
-            onRetryPermissionRequest = {
-                runtimeMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            },
+            onRetryPermissionRequest = launchMicGrantOrSettings,
             onRequestFileAccess = {
                 safFileAccessLauncher.launch(FileProcessingService.SUPPORTED_MIME_TYPES)
             }
@@ -302,7 +559,7 @@ fun MicrophonePermissionStatusBanner(
 
     AnimatedVisibility(visible = !hideWhenGranted || !isMicGranted) {
         val statusAccent = if (isMicGranted) {
-            Color(0xFF10B981)
+            MaterialTheme.colorScheme.primary
         } else {
             MaterialTheme.colorScheme.error
         }
@@ -313,23 +570,24 @@ fun MicrophonePermissionStatusBanner(
                 .testTag(testTag),
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(
-                containerColor = if (isMicGranted) {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                } else {
-                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
-                }
+                containerColor = MaterialTheme.colorScheme.surfaceContainer
             ),
             border = BorderStroke(
                 width = 1.dp,
-                color = statusAccent.copy(alpha = 0.45f)
+                color = if (isMicGranted) {
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                }
             )
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Compact single-line status summary header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -337,56 +595,45 @@ fun MicrophonePermissionStatusBanner(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(statusAccent.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isMicGranted) Icons.Default.Mic else Icons.Default.MicOff,
-                                contentDescription = if (isMicGranted) {
-                                    "Microphone permission granted"
-                                } else {
-                                    "Microphone permission required"
-                                },
-                                tint = statusAccent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = if (isMicGranted) {
-                                    "Microphone & File Permissions Ready"
-                                } else {
-                                    "Microphone Permission Required for Voice Listening"
-                                },
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (isMicGranted) {
-                                    "RECORD_AUDIO granted • SAF persisted files: $persistedFileUriCount"
-                                } else {
-                                    "Grant RECORD_AUDIO to enable wake word detection & hands-free voice listening."
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Icon(
+                            imageVector = if (isMicGranted) Icons.Default.Mic else Icons.Default.MicOff,
+                            contentDescription = if (isMicGranted) {
+                                "Microphone permission granted"
+                            } else {
+                                "Microphone permission required"
+                            },
+                            tint = if (isMicGranted) MaterialTheme.colorScheme.primary else statusAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (isMicGranted) {
+                                "Permissions • Audio Granted • SAF ($persistedFileUriCount)"
+                            } else {
+                                "Microphone Access Required for Wake & Voice"
+                            },
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = statusAccent.copy(alpha = 0.16f),
+                        color = if (isMicGranted) {
+                            extendedColors.wakeWordHighlight.copy(alpha = 0.20f)
+                        } else {
+                            statusAccent.copy(alpha = 0.16f)
+                        },
                         modifier = Modifier.testTag("${testTag}_status_badge")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -394,35 +641,45 @@ fun MicrophonePermissionStatusBanner(
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = null,
-                                    tint = statusAccent,
-                                    modifier = Modifier.size(13.dp)
+                                    tint = if (extendedColors.isDark) extendedColors.wakeWordHighlight else extendedColors.headerAndCompactPill,
+                                    modifier = Modifier.size(12.dp)
                                 )
                             }
                             Text(
                                 text = if (isMicGranted) "GRANTED" else "REQUIRED",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = statusAccent
+                                color = if (isMicGranted) {
+                                    if (extendedColors.isDark) extendedColors.wakeWordHighlight else extendedColors.headerAndCompactPill
+                                } else {
+                                    statusAccent
+                                }
                             )
                         }
                     }
                 }
 
+                // Balanced single-row inline 48dp compact status pills
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val pillShape = RoundedCornerShape(999.dp)
+                    val pillPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
+
                     if (!isMicGranted) {
                         Button(
-                            onClick = {
-                                runtimeMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            onClick = launchMicGrantOrSettings,
+                            shape = pillShape,
+                            contentPadding = pillPadding,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
+                            border = BorderStroke(1.5.dp, extendedColors.micHighlightRing),
                             modifier = Modifier
-                                .weight(1.2f)
+                                .height(48.dp)
+                                .minimumInteractiveComponentSize()
                                 .testTag("${testTag}_grant_mic_button")
                         ) {
                             Icon(
@@ -432,16 +689,34 @@ fun MicrophonePermissionStatusBanner(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Grant Microphone",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                text = stringResource(R.string.mic_status_pill_grant),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
-                    } else if (onActivateVoiceListening != null) {
+                    } else {
                         FilledTonalButton(
-                            onClick = onActivateVoiceListening,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            onClick = {
+                                if (onActivateVoiceListening != null) {
+                                    onActivateVoiceListening()
+                                } else {
+                                    showLocalRationaleDialog = true
+                                }
+                            },
+                            shape = pillShape,
+                            contentPadding = pillPadding,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = extendedColors.headerAndCompactPill,
+                                contentColor = extendedColors.onHeaderAndCompactPill
+                            ),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            ),
                             modifier = Modifier
-                                .weight(1.1f)
+                                .height(48.dp)
+                                .minimumInteractiveComponentSize()
                                 .testTag("${testTag}_grant_mic_button")
                         ) {
                             Icon(
@@ -451,8 +726,10 @@ fun MicrophonePermissionStatusBanner(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Verify Mic Ready",
-                                style = MaterialTheme.typography.labelMedium
+                                text = stringResource(R.string.mic_status_pill_ready),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -461,9 +738,13 @@ fun MicrophonePermissionStatusBanner(
                         onClick = {
                             safFileAccessLauncher.launch(FileProcessingService.SUPPORTED_MIME_TYPES)
                         },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        shape = pillShape,
+                        contentPadding = pillPadding,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
-                            .weight(1f)
+                            .height(48.dp)
+                            .weight(1f, fill = false)
+                            .minimumInteractiveComponentSize()
                             .testTag("${testTag}_grant_file_button")
                     ) {
                         Icon(
@@ -473,25 +754,23 @@ fun MicrophonePermissionStatusBanner(
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = "File Access (SAF)",
-                            style = MaterialTheme.typography.labelMedium
+                            text = stringResource(R.string.mic_status_pill_saf),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    TextButton(
-                        onClick = {
-                            try {
-                                val intent = Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", context.packageName, null)
-                                ).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(intent)
-                            } catch (_: Exception) {}
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("${testTag}_open_settings_button")
+                    OutlinedButton(
+                        onClick = { openAppPermissionSettings(context) },
+                        shape = pillShape,
+                        contentPadding = pillPadding,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("${testTag}_open_settings_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Settings,
@@ -500,8 +779,10 @@ fun MicrophonePermissionStatusBanner(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "Settings",
-                            style = MaterialTheme.typography.labelMedium
+                            text = stringResource(R.string.mic_status_pill_settings),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

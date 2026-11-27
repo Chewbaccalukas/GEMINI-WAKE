@@ -44,18 +44,30 @@ class NetworkStatusTracker(
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            _networkState.value = resolveCurrentState(appContext)
+            try {
+                _networkState.value = resolveCurrentState(appContext)
+            } catch (_: Throwable) {
+                _networkState.value = NetworkConnectionState.OFFLINE
+            }
         }
 
         override fun onLost(network: Network) {
-            _networkState.value = resolveCurrentState(appContext)
+            try {
+                _networkState.value = resolveCurrentState(appContext)
+            } catch (_: Throwable) {
+                _networkState.value = NetworkConnectionState.OFFLINE
+            }
         }
 
         override fun onCapabilitiesChanged(
             network: Network,
             networkCapabilities: NetworkCapabilities
         ) {
-            _networkState.value = mapCapabilities(networkCapabilities)
+            try {
+                _networkState.value = mapCapabilities(networkCapabilities)
+            } catch (_: Throwable) {
+                _networkState.value = NetworkConnectionState.OFFLINE
+            }
         }
     }
 

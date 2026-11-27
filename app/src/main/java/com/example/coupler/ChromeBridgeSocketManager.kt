@@ -1,27 +1,41 @@
 package com.example.coupler
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
+import com.example.util.BridgeAndSyncTelemetryTracker
+import com.example.util.PacketFlowDirection
+import com.example.util.PacketVerificationState
+import com.example.util.WebSocketHealthStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.OutputStream
 import java.io.PrintWriter
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
@@ -55,7 +69,10 @@ data class ChromeBridgeState(
     val stagedChatTitle: String = "",
     val stagedUrlPayload: String = "",
     val stagedMessagesCount: Int = 0,
-    val lastStagedTimestamp: Long = 0L
+    val lastStagedTimestamp: Long = 0L,
+    val wsHealthStatus: WebSocketHealthStatus = WebSocketHealthStatus.STANDBY_LISTENING,
+    val activeWebSocketClientsCount: Int = 0,
+    val lastLatencyMs: Long = 0L
 )
 
 /**
@@ -116,10 +133,33 @@ object ChromeBridgeSocketManager {
     private val packetRingBuffer = PacketRingBuffer(capacity = 64)
 
     private val activeClientSockets = Collections.synchronizedSet(mutableSetOf<Socket>())
+    private val activeWebSocketClients = Collections.synchronizedSet(mutableSetOf<Socket>())
+
+    const val WS_HEARTBEAT_PING_INTERVAL_MS = 5_000L
+    const val WS_PONG_TIMEOUT_MS = 10_000L
+    const val PACKET_TYPE_CLIENT_DISCONNECTED_GRACEFULLY = "BRIDGE_CLIENT_DISCONNECTED_GRACEFULLY"
+
+    @Volatile
+    var elapsedRealtimeClock: () -> Long = {
+        try {
+            android.os.SystemClock.elapsedRealtime()
+        } catch (_: Throwable) {
+            System.nanoTime() / 1_000_000L
+        }
+    }
+
+    @Volatile
+    var onBridgeClientDisconnectedGracefully: (() -> Unit)? = null
+
+    private val bridgeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable !is CancellationException) {
+            Log.w(TAG, "Unhandled exception in ChromeBridgeSocketManager scope: ${throwable.message}")
+        }
+    }
 
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
-    private val managerScope = CoroutineScope(Dispatchers.IO)
+    private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + bridgeExceptionHandler)
 
     private val _bridgeState = MutableStateFlow(ChromeBridgeState())
     val bridgeState: StateFlow<ChromeBridgeState> = _bridgeState.asStateFlow()
@@ -206,7 +246,15 @@ object ChromeBridgeSocketManager {
                 stagedChatTitle = prev.stagedChatTitle,
                 stagedUrlPayload = prev.stagedUrlPayload,
                 stagedMessagesCount = prev.stagedMessagesCount,
-                lastStagedTimestamp = prev.lastStagedTimestamp
+                lastStagedTimestamp = prev.lastStagedTimestamp,
+                wsHealthStatus = WebSocketHealthStatus.STANDBY_LISTENING,
+                activeWebSocketClientsCount = 0,
+                lastLatencyMs = prev.lastLatencyMs
+            )
+            BridgeAndSyncTelemetryTracker.recordWebSocketHealth(
+                status = WebSocketHealthStatus.STANDBY_LISTENING,
+                activeClients = 0,
+                note = "Bridge bound on 127.0.0.1:$port"
             )
 
             // Start listening loop
@@ -221,7 +269,13 @@ object ChromeBridgeSocketManager {
             Log.e(TAG, "Failed to bind ephemeral socket: ${e.message}", e)
             _bridgeState.value = _bridgeState.value.copy(
                 isRunning = false,
-                lastError = e.message
+                lastError = e.message,
+                wsHealthStatus = WebSocketHealthStatus.OFFLINE_ERROR
+            )
+            BridgeAndSyncTelemetryTracker.recordWebSocketHealth(
+                status = WebSocketHealthStatus.OFFLINE_ERROR,
+                activeClients = 0,
+                note = "Bind error: ${e.message}"
             )
             return -1
         }
@@ -332,10 +386,18 @@ object ChromeBridgeSocketManager {
         } catch (_: Exception) {}
         serverSocket = null
 
+        activeWebSocketClients.clear()
         _bridgeState.value = _bridgeState.value.copy(
             isRunning = false,
             isHeartbeatMode = true,
-            activeClientsCount = 0
+            activeClientsCount = 0,
+            activeWebSocketClientsCount = 0,
+            wsHealthStatus = WebSocketHealthStatus.OFFLINE_ERROR
+        )
+        BridgeAndSyncTelemetryTracker.recordWebSocketHealth(
+            status = WebSocketHealthStatus.OFFLINE_ERROR,
+            activeClients = 0,
+            note = "Entered low-power heartbeat mode"
         )
 
         // Schedule lightweight AlarmManager heartbeat ping
@@ -511,6 +573,68 @@ object ChromeBridgeSocketManager {
     }
 
     /**
+     * Synchronously fires the Chrome launch [Intent(Intent.ACTION_VIEW, bridgeUri)] inside the
+     * caller's UI `onClick` gesture handler BEFORE any coroutine, WebSocket check, or foreground
+     * service startup, preventing Android OS background activity launch restrictions from dropping
+     * or swallowing the browser intent on Samsung Galaxy Note 20 5G and Lenovo IdeaTab Gen 2.
+     */
+    fun openChromeBridgeSynchronously(
+        context: Context,
+        chatSession: ChatSession? = null
+    ): Boolean {
+        val state = _bridgeState.value
+        val activePort = state.boundPort.takeIf { it > 0 } ?: 8765
+        val baseUrl = "http://127.0.0.1:$activePort/?nonce=${state.sessionNonce}"
+        val activeChat = chatSession ?: stagedChatSession
+        val resolvedUrl = if (activeChat != null) {
+            "$baseUrl&chatId=${activeChat.id}&chatTitle=${Uri.encode(activeChat.title)}&wakeWord=${Uri.encode(activeChat.wakeWord)}"
+        } else {
+            baseUrl
+        }
+        val bridgeUri = Uri.parse(resolvedUrl)
+
+        val launched = try {
+            val chromeIntent = Intent(Intent.ACTION_VIEW, bridgeUri).apply {
+                setPackage("com.android.chrome")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chromeIntent)
+            true
+        } catch (_: Throwable) {
+            try {
+                val defaultBrowserIntent = Intent(Intent.ACTION_VIEW, bridgeUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(defaultBrowserIntent)
+                true
+            } catch (_: Throwable) {
+                try {
+                    val chooser = Intent.createChooser(
+                        Intent(Intent.ACTION_VIEW, bridgeUri),
+                        "Open Chrome Bridge"
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(chooser)
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        }
+
+        runCatching {
+            stageChatAndUrlPayload(
+                context = context,
+                chatSession = activeChat,
+                messages = stagedMessages,
+                urlPayload = resolvedUrl
+            )
+        }
+        return launched
+    }
+
+    /**
      * Accept loop for inbound loopback HTTP connections.
      */
     private fun listenLoop(socket: ServerSocket, expectedNonce: String, context: Context) {
@@ -533,20 +657,24 @@ object ChromeBridgeSocketManager {
     }
 
     /**
-     * Handles an incoming client connection with nonce verification and standard HTTP responses.
+     * Handles an incoming client connection with nonce verification, RFC-6455 WebSocket upgrade,
+     * and standard HTTP responses.
      */
     private fun handleClientConnection(client: Socket, expectedNonce: String, context: Context) {
+        val startMs = System.currentTimeMillis()
+        var wasWebSocket = false
         try {
-            client.soTimeout = 10000 // 10s socket read timeout
-            val reader = BufferedReader(InputStreamReader(client.getInputStream()))
-            val writer = PrintWriter(client.getOutputStream(), true)
+            client.soTimeout = 10000 // 10s socket read timeout for initial HTTP request
+            val rawInput = client.getInputStream()
+            val rawOutput = client.getOutputStream()
+            val writer = PrintWriter(rawOutput, true)
 
-            val requestLine = reader.readLine() ?: ""
+            val requestLine = readAsciiLine(rawInput) ?: ""
             val headers = mutableListOf<String>()
-            var line: String? = reader.readLine()
+            var line: String? = readAsciiLine(rawInput)
             while (!line.isNullOrBlank()) {
                 headers.add(line)
-                line = reader.readLine()
+                line = readAsciiLine(rawInput)
             }
 
             val requestSize = requestLine.length + headers.sumOf { it.length }
@@ -573,13 +701,35 @@ object ChromeBridgeSocketManager {
                     sizeBytes = requestSize,
                     summary = "Rejected unauthorized client connection (nonce mismatch)"
                 )
-            } else if (requestLine.contains(" $ROUTE_SCREENSHOT", ignoreCase = true) || requestLine.startsWith("GET $ROUTE_SCREENSHOT", ignoreCase = true) || requestLine.startsWith("POST $ROUTE_SCREENSHOT", ignoreCase = true)) {
+                return
+            }
+
+            val isWebSocketUpgrade = headers.any {
+                it.startsWith("Upgrade:", ignoreCase = true) && it.contains("websocket", ignoreCase = true)
+            }
+            val wsKey = headers.firstOrNull {
+                it.startsWith("Sec-WebSocket-Key:", ignoreCase = true)
+            }?.substringAfter(":")?.trim()
+
+            if (isWebSocketUpgrade && !wsKey.isNullOrBlank()) {
+                wasWebSocket = true
+                handleWebSocketSession(
+                    client = client,
+                    wsKey = wsKey,
+                    rawInput = rawInput,
+                    rawOutput = rawOutput,
+                    connectStartMs = startMs,
+                    context = context
+                )
+                return
+            }
+
+            if (requestLine.contains(" $ROUTE_SCREENSHOT", ignoreCase = true) || requestLine.startsWith("GET $ROUTE_SCREENSHOT", ignoreCase = true) || requestLine.startsWith("POST $ROUTE_SCREENSHOT", ignoreCase = true)) {
                 // Multi-stream binary screenshot route (ROUTE_SCREENSHOT)
                 if (requestLine.startsWith("POST", ignoreCase = true)) {
                     val contentLength = headers.firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
                         ?.substringAfter(":")?.trim()?.toIntOrNull() ?: 0
                     if (contentLength > 0) {
-                        val rawInput = client.getInputStream()
                         val buffer = ByteArray(contentLength)
                         var totalRead = 0
                         while (totalRead < contentLength) {
@@ -593,6 +743,13 @@ object ChromeBridgeSocketManager {
                                 type = "SCREENSHOT_STREAM_IN",
                                 sizeBytes = totalRead,
                                 summary = "Received direct binary screenshot stream ($totalRead bytes)"
+                            )
+                            recordBridgeTelemetry(
+                                endpoint = ROUTE_SCREENSHOT,
+                                latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+                                sizeBytes = totalRead,
+                                packetType = "SCREENSHOT_STREAM_IN",
+                                summary = "Screenshot packet verified ($totalRead B)"
                             )
                         }
                     }
@@ -614,13 +771,20 @@ object ChromeBridgeSocketManager {
                         writer.print("Access-Control-Allow-Origin: *\r\n")
                         writer.print("Connection: close\r\n\r\n")
                         writer.flush()
-                        client.getOutputStream().write(screenshotBytes)
-                        client.getOutputStream().flush()
+                        rawOutput.write(screenshotBytes)
+                        rawOutput.flush()
 
                         recordPacket(
                             type = "SCREENSHOT_STREAM_OUT",
                             sizeBytes = screenshotBytes.size,
                             summary = "Direct multi-stream binary screenshot dispatch (${screenshotBytes.size} bytes)"
+                        )
+                        recordBridgeTelemetry(
+                            endpoint = ROUTE_SCREENSHOT,
+                            latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+                            sizeBytes = screenshotBytes.size,
+                            packetType = "SCREENSHOT_STREAM_OUT",
+                            summary = "Screenshot stream served"
                         )
                     } else {
                         val notFoundBody = "404 No staged screenshot currently available."
@@ -648,13 +812,20 @@ object ChromeBridgeSocketManager {
                 writer.print("Access-Control-Allow-Origin: *\r\n")
                 writer.print("Connection: close\r\n\r\n")
                 writer.flush()
-                client.getOutputStream().write(responseBytes)
-                client.getOutputStream().flush()
+                rawOutput.write(responseBytes)
+                rawOutput.flush()
 
                 recordPacket(
                     type = "STAGED_PAYLOAD_SERVED",
                     sizeBytes = requestSize + responseBytes.size,
                     summary = "Served passively staged chat & URL payload (HTTP 200)"
+                )
+                recordBridgeTelemetry(
+                    endpoint = ROUTE_SYNC,
+                    latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+                    sizeBytes = requestSize + responseBytes.size,
+                    packetType = "STAGED_PAYLOAD_SERVED",
+                    summary = "Verified staged JSON payload (${responseBytes.size} B)"
                 )
             } else {
                 // Authenticated bridge response
@@ -666,13 +837,20 @@ object ChromeBridgeSocketManager {
                 writer.print("Content-Length: ${responseBytes.size}\r\n")
                 writer.print("Connection: close\r\n\r\n")
                 writer.flush()
-                client.getOutputStream().write(responseBytes)
-                client.getOutputStream().flush()
+                rawOutput.write(responseBytes)
+                rawOutput.flush()
 
                 recordPacket(
                     type = "HTTP_SERVED",
                     sizeBytes = requestSize + responseBytes.size,
                     summary = "Served Chrome Bridge handshake dashboard (HTTP 200)"
+                )
+                recordBridgeTelemetry(
+                    endpoint = "/",
+                    latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+                    sizeBytes = requestSize + responseBytes.size,
+                    packetType = "HTTP_SERVED",
+                    summary = "Bridge dashboard handshake verified"
                 )
 
                 // Write exchange record to local bridge cache
@@ -682,10 +860,464 @@ object ChromeBridgeSocketManager {
             Log.d(TAG, "Client socket handled/closed: ${e.message}")
         } finally {
             activeClientSockets.remove(client)
+            if (wasWebSocket) {
+                activeWebSocketClients.remove(client)
+                val remainingWs = activeWebSocketClients.size
+                val nextStatus = if (remainingWs > 0) {
+                    WebSocketHealthStatus.CONNECTED
+                } else if (_bridgeState.value.isRunning) {
+                    WebSocketHealthStatus.CLIENT_DISCONNECTED
+                } else {
+                    WebSocketHealthStatus.OFFLINE_ERROR
+                }
+                _bridgeState.value = _bridgeState.value.copy(
+                    activeWebSocketClientsCount = remainingWs,
+                    wsHealthStatus = nextStatus
+                )
+                BridgeAndSyncTelemetryTracker.recordWebSocketHealth(
+                    status = nextStatus,
+                    activeClients = remainingWs,
+                    note = "Browser WebSocket client disconnected"
+                )
+            }
             try {
                 client.close()
             } catch (_: Exception) {}
             updateStateCounters(context)
+        }
+    }
+
+    fun evaluateWebSocketWatchdogTimeout(
+        lastInboundElapsedMs: Long,
+        nowElapsedMs: Long = elapsedRealtimeClock()
+    ): Boolean {
+        val silenceElapsedMs = (nowElapsedMs - lastInboundElapsedMs).coerceAtLeast(0L)
+        return silenceElapsedMs > WS_PONG_TIMEOUT_MS
+    }
+
+    fun evictDisconnectedWebSocketClientGracefully(
+        client: Socket? = null,
+        context: Context? = null,
+        reason: String = "pong_timeout"
+    ) {
+        if (client != null) {
+            activeWebSocketClients.remove(client)
+            activeClientSockets.remove(client)
+            runCatching { client.close() }
+        } else {
+            val copy = activeWebSocketClients.toList()
+            activeWebSocketClients.clear()
+            copy.forEach { s ->
+                activeClientSockets.remove(s)
+                runCatching { s.close() }
+            }
+        }
+        val remainingWs = activeWebSocketClients.size
+        val nextStatus = if (remainingWs > 0) {
+            WebSocketHealthStatus.CONNECTED
+        } else {
+            WebSocketHealthStatus.CLIENT_DISCONNECTED
+        }
+        recordPacket(
+            type = PACKET_TYPE_CLIENT_DISCONNECTED_GRACEFULLY,
+            sizeBytes = 0,
+            summary = "Browser WebSocket client disconnected gracefully ($reason)"
+        )
+        _bridgeState.value = _bridgeState.value.copy(
+            activeWebSocketClientsCount = remainingWs,
+            wsHealthStatus = nextStatus
+        )
+        BridgeAndSyncTelemetryTracker.recordWebSocketHealth(
+            status = nextStatus,
+            activeClients = remainingWs,
+            note = "Browser WebSocket client disconnected gracefully ($reason)"
+        )
+        if (context != null) {
+            updateStateCounters(context)
+        }
+        runCatching { onBridgeClientDisconnectedGracefully?.invoke() }
+    }
+
+    /**
+     * Test-visible helper to register a connected WebSocket socket for deterministic unit tests.
+     */
+    internal fun registerConnectedWebSocketClientForTest(client: Socket) {
+        activeWebSocketClients.add(client)
+        _bridgeState.value = _bridgeState.value.copy(
+            activeWebSocketClientsCount = activeWebSocketClients.size,
+            wsHealthStatus = WebSocketHealthStatus.CONNECTED
+        )
+    }
+
+    private fun handleWebSocketSession(
+        client: Socket,
+        wsKey: String,
+        rawInput: InputStream,
+        rawOutput: OutputStream,
+        connectStartMs: Long,
+        context: Context
+    ) {
+        val acceptKey = computeWebSocketAcceptKey(wsKey)
+        val handshakeResponse = (
+            "HTTP/1.1 101 Switching Protocols\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                "Sec-WebSocket-Accept: $acceptKey\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        rawOutput.write(handshakeResponse)
+        rawOutput.flush()
+
+        client.soTimeout = 0 // Keep persistent WebSocket stream open cleanly
+        activeWebSocketClients.add(client)
+        val activeWs = activeWebSocketClients.size
+        val handshakeMs = (System.currentTimeMillis() - connectStartMs).coerceAtLeast(1L)
+        _bridgeState.value = _bridgeState.value.copy(
+            activeWebSocketClientsCount = activeWs,
+            wsHealthStatus = WebSocketHealthStatus.CONNECTED,
+            lastLatencyMs = handshakeMs
+        )
+        BridgeAndSyncTelemetryTracker.recordWebSocketHealth(
+            status = WebSocketHealthStatus.CONNECTED,
+            activeClients = activeWs,
+            note = "Browser WebSocket client connected (${handshakeMs}ms)"
+        )
+        recordBridgeTelemetry(
+            endpoint = "/ws",
+            latencyMs = handshakeMs,
+            sizeBytes = handshakeResponse.size,
+            packetType = "WS_HANDSHAKE",
+            summary = "WebSocket handshake verified ($activeWs active)"
+        )
+
+        val lastInboundElapsedMs = AtomicLong(elapsedRealtimeClock())
+        val writeLock = Any()
+
+        // Monotonic elapsedRealtime() 5s PING / 10s PONG watchdog coroutine
+        val watchdogJob = managerScope.launch {
+            while (isActive && !client.isClosed && client.isConnected) {
+                delay(WS_HEARTBEAT_PING_INTERVAL_MS)
+                if (client.isClosed || !client.isConnected) break
+                val nowElapsed = elapsedRealtimeClock()
+                if (evaluateWebSocketWatchdogTimeout(lastInboundElapsedMs.get(), nowElapsed)) {
+                    evictDisconnectedWebSocketClientGracefully(
+                        client = client,
+                        context = context,
+                        reason = "pong_timeout_10s"
+                    )
+                    break
+                }
+                val pingSent = synchronized(writeLock) {
+                    if (!client.isClosed && client.isConnected) {
+                        runCatching {
+                            sendWebSocketControlFrame(rawOutput, 0x9, "gemi_ping".toByteArray(Charsets.UTF_8))
+                            true
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
+                }
+                if (!pingSent) {
+                    evictDisconnectedWebSocketClientGracefully(
+                        client = client,
+                        context = context,
+                        reason = "ping_write_failed"
+                    )
+                    break
+                }
+            }
+        }
+
+        try {
+            // Send initial bridge status frame safely
+            synchronized(writeLock) {
+                if (!client.isClosed && client.isConnected) {
+                    runCatching {
+                        sendWebSocketTextFrame(
+                            rawOutput,
+                            "{\"type\":\"bridge_connected\",\"port\":${_bridgeState.value.boundPort},\"stagedMessages\":${_bridgeState.value.stagedMessagesCount}}"
+                        )
+                    }
+                }
+            }
+
+            while (!client.isClosed && client.isConnected) {
+                val frame = runCatching { readWebSocketFrame(rawInput) }.getOrNull() ?: break
+                lastInboundElapsedMs.set(elapsedRealtimeClock())
+                val frameNowMs = System.currentTimeMillis()
+                when (frame.opcode) {
+                    0x8 -> { // Close frame
+                        synchronized(writeLock) {
+                            if (!client.isClosed && client.isConnected) {
+                                runCatching { sendWebSocketControlFrame(rawOutput, 0x8, ByteArray(0)) }
+                            }
+                        }
+                        break
+                    }
+                    0x9 -> { // Client Ping -> Server Pong
+                        synchronized(writeLock) {
+                            if (!client.isClosed && client.isConnected) {
+                                runCatching { sendWebSocketControlFrame(rawOutput, 0xA, frame.payload) }
+                            }
+                        }
+                        recordBridgeTelemetry(
+                            endpoint = "/ws-ping",
+                            latencyMs = 1L,
+                            sizeBytes = frame.payload.size,
+                            packetType = "WS_PING_PONG",
+                            summary = "WebSocket heartbeat pong verified"
+                        )
+                    }
+                    0xA -> { // Client Pong response to Server 5s Ping
+                        recordBridgeTelemetry(
+                            endpoint = "/ws-pong",
+                            latencyMs = 1L,
+                            sizeBytes = frame.payload.size,
+                            packetType = "WS_PONG",
+                            summary = "Browser WebSocket heartbeat pong received"
+                        )
+                    }
+                    0x1, 0x2 -> { // Text or Binary data frame
+                        val text = if (frame.opcode == 0x1) String(frame.payload, Charsets.UTF_8) else ""
+                        if (frame.opcode == 0x2) {
+                            GeminiCouplerBridge.stageImageBytes(context, frame.payload)
+                        }
+                        recordPacket(
+                            type = if (frame.opcode == 0x1) "WS_TEXT_FRAME" else "WS_BINARY_FRAME",
+                            sizeBytes = frame.payload.size,
+                            summary = "WebSocket frame verified (${frame.payload.size} bytes)"
+                        )
+                        recordBridgeTelemetry(
+                            endpoint = "/ws",
+                            latencyMs = (System.currentTimeMillis() - frameNowMs).coerceAtLeast(1L),
+                            sizeBytes = frame.payload.size,
+                            packetType = if (frame.opcode == 0x1) "WS_TEXT_FRAME" else "WS_BINARY_FRAME",
+                            summary = text.take(48).ifBlank { "Binary frame (${frame.payload.size} B)" }
+                        )
+                        synchronized(writeLock) {
+                            if (!client.isClosed && client.isConnected) {
+                                runCatching {
+                                    sendWebSocketTextFrame(
+                                        rawOutput,
+                                        "{\"type\":\"packet_verified\",\"bytes\":${frame.payload.size},\"ts\":$frameNowMs}"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            watchdogJob.cancel()
+            if (activeWebSocketClients.contains(client)) {
+                evictDisconnectedWebSocketClientGracefully(
+                    client = client,
+                    context = context,
+                    reason = "stream_closed"
+                )
+            }
+        }
+    }
+
+    private data class WsFrame(val opcode: Int, val payload: ByteArray)
+
+    private fun readWebSocketFrame(input: InputStream): WsFrame? {
+        val b1 = input.read()
+        if (b1 == -1) return null
+        val b2 = input.read()
+        if (b2 == -1) return null
+
+        val opcode = b1 and 0x0F
+        val masked = (b2 and 0x80) != 0
+        var payloadLen = (b2 and 0x7F).toLong()
+        if (payloadLen == 126L) {
+            val hi = input.read()
+            val lo = input.read()
+            if (hi == -1 || lo == -1) return null
+            payloadLen = ((hi shl 8) or lo).toLong()
+        } else if (payloadLen == 127L) {
+            var len = 0L
+            for (i in 0 until 8) {
+                val b = input.read()
+                if (b == -1) return null
+                len = (len shl 8) or (b.toLong() and 0xFFL)
+            }
+            payloadLen = len
+        }
+        if (payloadLen < 0L || payloadLen > 4_194_304L) return null
+
+        val maskKey = if (masked) {
+            val key = ByteArray(4)
+            var r = 0
+            while (r < 4) {
+                val count = input.read(key, r, 4 - r)
+                if (count == -1) return null
+                r += count
+            }
+            key
+        } else {
+            null
+        }
+
+        val intLen = payloadLen.toInt()
+        val payload = ByteArray(intLen)
+        var total = 0
+        while (total < intLen) {
+            val count = input.read(payload, total, intLen - total)
+            if (count == -1) return null
+            total += count
+        }
+        if (maskKey != null) {
+            for (i in 0 until intLen) {
+                payload[i] = (payload[i].toInt() xor maskKey[i % 4].toInt()).toByte()
+            }
+        }
+        return WsFrame(opcode = opcode, payload = payload)
+    }
+
+    private fun sendWebSocketTextFrame(output: OutputStream, text: String) {
+        sendWebSocketControlFrame(output, 0x1, text.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun sendWebSocketControlFrame(output: OutputStream, opcode: Int, payload: ByteArray) {
+        val len = payload.size
+        val header = ByteArrayOutputStream()
+        header.write(0x80 or (opcode and 0x0F))
+        when {
+            len <= 125 -> header.write(len)
+            len <= 65535 -> {
+                header.write(126)
+                header.write((len shr 8) and 0xFF)
+                header.write(len and 0xFF)
+            }
+            else -> {
+                header.write(127)
+                for (shift in 56 downTo 0 step 8) {
+                    header.write(((len.toLong() shr shift) and 0xFFL).toInt())
+                }
+            }
+        }
+        output.write(header.toByteArray())
+        if (payload.isNotEmpty()) {
+            output.write(payload)
+        }
+        output.flush()
+    }
+
+    private fun computeWebSocketAcceptKey(clientKey: String): String {
+        val guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        val sha1 = MessageDigest.getInstance("SHA-1")
+            .digest((clientKey.trim() + guid).toByteArray(Charsets.US_ASCII))
+        return encodeBase64(sha1)
+    }
+
+    private fun encodeBase64(bytes: ByteArray): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val sb = StringBuilder(((bytes.size + 2) / 3) * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i++].toInt() and 0xFF
+            val hasB1 = i < bytes.size
+            val b1 = if (hasB1) bytes[i++].toInt() and 0xFF else 0
+            val hasB2 = i < bytes.size
+            val b2 = if (hasB2) bytes[i++].toInt() and 0xFF else 0
+
+            sb.append(alphabet[b0 shr 2])
+            sb.append(alphabet[((b0 and 0x03) shl 4) or (b1 shr 4)])
+            sb.append(if (hasB1) alphabet[((b1 and 0x0F) shl 2) or (b2 shr 6)] else '=')
+            sb.append(if (hasB2) alphabet[b2 and 0x3F] else '=')
+        }
+        return sb.toString()
+    }
+
+    private fun readAsciiLine(input: InputStream): String? {
+        val baos = ByteArrayOutputStream()
+        var b = input.read()
+        if (b == -1) return null
+        while (b != -1) {
+            if (b == '\n'.code) break
+            if (b != '\r'.code) {
+                baos.write(b)
+            }
+            b = input.read()
+        }
+        return baos.toString("UTF-8")
+    }
+
+    private fun recordBridgeTelemetry(
+        endpoint: String,
+        latencyMs: Long,
+        sizeBytes: Int,
+        packetType: String,
+        summary: String
+    ) {
+        _bridgeState.value = _bridgeState.value.copy(lastLatencyMs = latencyMs)
+        BridgeAndSyncTelemetryTracker.recordChromeBridgeLatency(
+            latencyMs = latencyMs,
+            endpoint = endpoint,
+            success = true
+        )
+        BridgeAndSyncTelemetryTracker.recordPacketVerification(
+            packetType = packetType,
+            sizeBytes = sizeBytes,
+            direction = PacketFlowDirection.BRIDGE_TO_FIRESTORE,
+            verificationState = if (AppSettingsManagerSafeOfflineFlag()) {
+                PacketVerificationState.QUEUED_OFFLINE
+            } else {
+                PacketVerificationState.VERIFIED
+            },
+            summary = summary
+        )
+    }
+
+    private fun AppSettingsManagerSafeOfflineFlag(): Boolean {
+        return com.example.util.AppSettingsManager.offlineQuestQueueingEnabled.value
+    }
+
+    /**
+     * Runs a real loopback self-probe on the active Chrome Bridge socket (or starts it if needed)
+     * and records genuine round-trip latency and a verified packet event for diagnostics.
+     */
+    fun runSelfDiagnosticProbe(context: Context): Long {
+        val port = start(context)
+        if (port <= 0) {
+            BridgeAndSyncTelemetryTracker.recordChromeBridgeLatency(0L, "/probe", success = false)
+            BridgeAndSyncTelemetryTracker.recordWebSocketHealth(
+                status = WebSocketHealthStatus.OFFLINE_ERROR,
+                activeClients = 0,
+                note = "Probe failed: bridge port unavailable"
+            )
+            return -1L
+        }
+        val nonce = _bridgeState.value.sessionNonce
+        val startNs = System.nanoTime()
+        return try {
+            Socket("127.0.0.1", port).use { sock ->
+                sock.soTimeout = 2500
+                val out = sock.getOutputStream()
+                val req = "GET $ROUTE_STAGED?nonce=$nonce HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n"
+                out.write(req.toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val firstLine = readAsciiLine(sock.getInputStream()) ?: ""
+                val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                val ok = firstLine.contains("200")
+                _bridgeState.value = _bridgeState.value.copy(lastLatencyMs = elapsedMs)
+                BridgeAndSyncTelemetryTracker.recordChromeBridgeLatency(elapsedMs, "/probe", success = ok)
+                BridgeAndSyncTelemetryTracker.recordPacketVerification(
+                    packetType = "DIAGNOSTIC_PROBE",
+                    sizeBytes = req.length,
+                    direction = PacketFlowDirection.BRIDGE_TO_FIRESTORE,
+                    verificationState = if (AppSettingsManagerSafeOfflineFlag()) {
+                        PacketVerificationState.QUEUED_OFFLINE
+                    } else {
+                        PacketVerificationState.VERIFIED
+                    },
+                    summary = "Loopback verification probe (${elapsedMs}ms)"
+                )
+                elapsedMs
+            }
+        } catch (e: Exception) {
+            BridgeAndSyncTelemetryTracker.recordChromeBridgeLatency(0L, "/probe", success = false)
+            -1L
         }
     }
 
@@ -817,6 +1449,17 @@ object ChromeBridgeSocketManager {
             serverSocket?.close()
         } catch (_: Exception) {}
         acceptJob?.cancel()
-        _bridgeState.value = _bridgeState.value.copy(isRunning = false)
+        activeWebSocketClients.clear()
+        _bridgeState.value = _bridgeState.value.copy(
+            isRunning = false,
+            activeClientsCount = 0,
+            activeWebSocketClientsCount = 0,
+            wsHealthStatus = WebSocketHealthStatus.OFFLINE_ERROR
+        )
+        BridgeAndSyncTelemetryTracker.recordWebSocketHealth(
+            status = WebSocketHealthStatus.OFFLINE_ERROR,
+            activeClients = 0,
+            note = "Bridge socket shut down"
+        )
     }
 }

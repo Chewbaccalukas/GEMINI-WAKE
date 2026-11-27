@@ -196,11 +196,16 @@ fun ImportGeminiChatDialog(
                     ) {
                         FilledTonalButton(
                             onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                val clip = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                val clip = com.example.util.ClipboardHelper.readPlainText(context).orEmpty()
                                 if (clip.isNotBlank()) {
                                     inputText = clip
                                     runParse(clip)
+                                } else {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Clipboard is empty or unavailable",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             },
                             modifier = Modifier.weight(1f)

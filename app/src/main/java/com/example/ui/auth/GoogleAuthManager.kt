@@ -79,12 +79,6 @@ object GoogleAuthManager {
         SCOPE_DOCS
     )
 
-    val VOXBRIDGE_WORKSPACE_SCOPES = listOf(
-        SCOPE_TASKS,
-        SCOPE_CALENDAR_EVENTS,
-        SCOPE_DRIVE_APPDATA
-    )
-
     private val _workspaceAccessToken = MutableStateFlow<String?>(null)
     val workspaceAccessToken: StateFlow<String?> = _workspaceAccessToken.asStateFlow()
 
@@ -122,14 +116,36 @@ object GoogleAuthManager {
         return requestScopesInternal(context, WORKSPACE_READWRITE_SCOPES)
     }
 
-    /**
-     * Requests incremental OAuth 2.0 scopes for VoxBridge Studio (`tasks`, `calendar.events`,
-     * and `drive.appdata`) via `Identity.getAuthorizationClient(context)`.
-     */
-    suspend fun requestVoxBridgeWorkspaceAuthorization(
+    suspend fun requestTasksAuthorization(
         context: Context
     ): com.google.android.gms.auth.api.identity.AuthorizationResult? {
-        return requestScopesInternal(context, VOXBRIDGE_WORKSPACE_SCOPES)
+        return requestScopesInternal(context, listOf(SCOPE_TASKS))
+    }
+
+    /**
+     * Silently refreshes the Workspace / Drive backup OAuth access token on [kotlinx.coroutines.Dispatchers.IO].
+     * Clears any stale cached token via [com.google.android.gms.auth.GoogleAuthUtil.clearToken] before
+     * requesting fresh silent authorization so expired Drive backup tokens self-heal automatically.
+     */
+    suspend fun refreshWorkspaceAccessTokenSilently(
+        context: Context
+    ): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val stale = _workspaceAccessToken.value?.trim()
+        if (!stale.isNullOrBlank()) {
+            runCatching {
+                com.google.android.gms.auth.GoogleAuthUtil.clearToken(context.applicationContext, stale)
+            }
+            _workspaceAccessToken.value = null
+        }
+        val rwResult = requestScopesInternal(context.applicationContext, WORKSPACE_READWRITE_SCOPES)
+        if (rwResult != null && !rwResult.hasResolution() && !rwResult.accessToken.isNullOrBlank()) {
+            return@withContext rwResult.accessToken
+        }
+        val roResult = requestScopesInternal(context.applicationContext, WORKSPACE_READONLY_SCOPES)
+        if (roResult != null && !roResult.hasResolution() && !roResult.accessToken.isNullOrBlank()) {
+            return@withContext roResult.accessToken
+        }
+        null
     }
 
     private suspend fun requestScopesInternal(

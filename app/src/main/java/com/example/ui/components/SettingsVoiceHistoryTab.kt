@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -59,9 +60,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -96,13 +97,15 @@ import java.util.Locale
 
 enum class SettingsSectionTab(val title: String) {
     GENERAL_SETTINGS("Wake & Audio"),
+    KEYWORD_DICTIONARY("Keywords"),
+    DEVICE_PROFILE("Device Profile"),
     VOICE_HISTORY("Voice History"),
     DIAGNOSTICS("Diagnostics")
 }
 
 /**
  * Top tab bar in [com.example.ui.screens.SettingsScreen] allowing users to switch between
- * general Wake & Audio Settings and the 'Voice History' tab (last 10 wake-word triggers & intent actions).
+ * general Wake & Audio Settings, Keyword Dictionary & Logs, Device Profile, Voice History, and Diagnostics.
  */
 @Composable
 fun SettingsTopTabSelector(
@@ -112,8 +115,9 @@ fun SettingsTopTabSelector(
     modifier: Modifier = Modifier
 ) {
     val cappedCount = voiceHistoryCount.coerceIn(0, WakeWordRoutingEngine.SETTINGS_VOICE_HISTORY_MAX_ITEMS)
-    TabRow(
+    ScrollableTabRow(
         selectedTabIndex = selectedTab.ordinal,
+        edgePadding = 8.dp,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.primary,
         modifier = modifier
@@ -139,6 +143,62 @@ fun SettingsTopTabSelector(
                     )
                     Text(
                         text = SettingsSectionTab.GENERAL_SETTINGS.title,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+            }
+        )
+
+        Tab(
+            selected = selectedTab == SettingsSectionTab.KEYWORD_DICTIONARY,
+            onClick = { onSelectTab(SettingsSectionTab.KEYWORD_DICTIONARY) },
+            modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("settings_tab_keyword_dictionary"),
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.RecordVoiceOver,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = SettingsSectionTab.KEYWORD_DICTIONARY.title,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+            }
+        )
+
+        Tab(
+            selected = selectedTab == SettingsSectionTab.DEVICE_PROFILE,
+            onClick = { onSelectTab(SettingsSectionTab.DEVICE_PROFILE) },
+            modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("settings_tab_device_profile"),
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Memory,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = SettingsSectionTab.DEVICE_PROFILE.title,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -329,14 +389,13 @@ fun SettingsVoiceHistoryTabContent(
     }
 
     val copyTextToClipboard: (String, String) -> Unit = { label, text ->
-        try {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val clip = ClipData.newPlainText(label, text)
-            clipboard?.setPrimaryClip(clip)
-        } catch (_: Exception) {
-        }
+        com.example.util.ClipboardHelper.copyPlainText(
+            context = context,
+            label = label,
+            text = text,
+            toastMessage = "$label copied to clipboard!"
+        )
         onCopyAuditLog?.invoke(text)
-        Toast.makeText(context, "$label copied to clipboard!", Toast.LENGTH_SHORT).show()
     }
 
     val buildFullExportReport: () -> String = {

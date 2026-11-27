@@ -6,6 +6,7 @@ import android.util.Log
 import com.example.BuildConfig
 import com.example.cache.ChatMemoryBufferManager
 import com.example.data.model.ChatMessage
+import com.example.util.GeminiProcessingMode
 import com.example.voice.WakeWordManager
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
@@ -232,7 +233,8 @@ class GeminiApiService {
         attachmentBytes: ByteArray?,
         attachmentMimeType: String?,
         includeWorkspaceTools: Boolean = true,
-        allowAudioPayload: Boolean = false
+        allowAudioPayload: Boolean = false,
+        additionalAttachmentParts: List<Pair<ByteArray, String>> = emptyList()
     ): JSONObject {
         val root = JSONObject()
         if (systemInstruction.isNotBlank()) {
@@ -294,6 +296,18 @@ class GeminiApiService {
                 )
             )
         }
+        for ((extraBytes, extraMime) in additionalAttachmentParts) {
+            if (extraBytes.isNotEmpty() && extraMime.isNotBlank()) {
+                userParts.put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject()
+                            .put("mime_type", extraMime)
+                            .put("data", Base64.encodeToString(extraBytes, Base64.NO_WRAP))
+                    )
+                )
+            }
+        }
         if (effectiveAudioBytes != null && WakeWordManager.shouldTransmitAudioPacket(effectiveAudioBytes.size, effectiveAudioBytes)) {
             val wavBytes = WakeWordManager.buildWavFromPcmBytes(effectiveAudioBytes, WakeWordManager.SAMPLE_RATE_HZ)
             userParts.put(
@@ -333,6 +347,7 @@ class GeminiApiService {
         attachmentBytes: ByteArray?,
         attachmentMimeType: String?,
         allowAudioPayload: Boolean = false,
+        additionalAttachmentParts: List<Pair<ByteArray, String>> = emptyList(),
         onChunk: (GeminiStreamChunk) -> Unit
     ): Boolean {
         if (apiKey.isBlank()) return false
@@ -340,7 +355,8 @@ class GeminiApiService {
             attachmentBytes.isNotEmpty() &&
             !attachmentMimeType.isNullOrBlank() &&
             (!attachmentMimeType.lowercase().startsWith("audio/") || allowAudioPayload)
-        if (!allowAudioPayload && userPrompt.trim().isBlank() && !hasValidAttachment) {
+        val hasExtraAttachment = additionalAttachmentParts.any { it.first.isNotEmpty() && it.second.isNotBlank() }
+        if (!allowAudioPayload && userPrompt.trim().isBlank() && !hasValidAttachment && !hasExtraAttachment) {
             Log.w(TAG, "Blocked empty/un-transcribed prompt on text-only REST endpoint")
             return false
         }
@@ -351,7 +367,8 @@ class GeminiApiService {
             userAudioBytes = if (allowAudioPayload) userAudioBytes else null,
             attachmentBytes = if (hasValidAttachment) attachmentBytes else null,
             attachmentMimeType = if (hasValidAttachment) attachmentMimeType else null,
-            allowAudioPayload = allowAudioPayload
+            allowAudioPayload = allowAudioPayload,
+            additionalAttachmentParts = additionalAttachmentParts
         ).toString()
 
         val resolvedModelName = modelName.trim().ifBlank { DIRECT_REST_DEFAULT_MODEL }
@@ -436,7 +453,8 @@ class GeminiApiService {
         userAudioBytes: ByteArray? = null,
         attachmentBytes: ByteArray? = null,
         attachmentMimeType: String? = null,
-        requestAudio: Boolean = true
+        requestAudio: Boolean = true,
+        additionalAttachmentParts: List<Pair<ByteArray, String>> = emptyList()
     ): Flow<GeminiStreamChunk> = flow {
         val apiKeyManager = context?.let { ApiKeyManager.getInstance(it) }
         val dedupedPrompt = sanitizePayload(userPrompt)
@@ -455,6 +473,32 @@ class GeminiApiService {
         val permittedAudioBytes = if (requestAudio && sanitizedUserPrompt.isNotBlank()) userAudioBytes else null
         if (sanitizedUserPrompt.isBlank() && !hasNonAudioAttachment) {
             Log.w(TAG, "Blocked stalled/empty STT turn from forwarding raw audio to Gemini generateContent")
+            return@flow
+        }
+
+        if (geminiRepository.getProcessingMode(context) == GeminiProcessingMode.OFFLINE) {
+            Log.i(TAG, "Offline On-Device Processing active; handling turn locally with zero cloud calls")
+            val activeTier = geminiRepository.getActiveModelTier(context)
+            OfflineLocalGeminiEngine.streamLocalResponse(
+                context = context,
+                systemInstruction = systemInstruction,
+                history = sanitizedHistoryForSession,
+                userPrompt = sanitizedUserPrompt,
+                attachmentMimeType = if (hasNonAudioAttachment) attachmentMimeType else null,
+                activeModelTier = activeTier
+            ).collect { localChunk ->
+                if (localChunk.isNotEmpty()) {
+                    emit(
+                        GeminiStreamChunk(
+                            text = localChunk,
+                            isAudio = false,
+                            presentationTimestampMs = WakeWordManager.resolvePresentationTimestamp(
+                                System.currentTimeMillis()
+                            )
+                        )
+                    )
+                }
+            }
             return@flow
         }
 
@@ -490,6 +534,7 @@ class GeminiApiService {
                         attachmentBytes = if (hasAttachment) attachmentBytes else null,
                         attachmentMimeType = if (hasAttachment) attachmentMimeType else null,
                         allowAudioPayload = false,
+                        additionalAttachmentParts = additionalAttachmentParts,
                         onChunk = { pendingChunks.add(it) }
                     )
                     if (directSuccess && pendingChunks.isNotEmpty()) {
@@ -510,6 +555,11 @@ class GeminiApiService {
                 if (hasAttachment) {
                     inlineData(attachmentBytes!!, attachmentMimeType!!)
                 }
+                for ((extraBytes, extraMime) in additionalAttachmentParts) {
+                    if (extraBytes.isNotEmpty() && extraMime.isNotBlank()) {
+                        inlineData(extraBytes, extraMime)
+                    }
+                }
                 if (hasAudio) {
                     inlineData(permittedAudioBytes!!, "audio/pcm;rate=16000")
                 }
@@ -521,6 +571,11 @@ class GeminiApiService {
             val textOnlyUserContent = content("user") {
                 if (hasAttachment) {
                     inlineData(attachmentBytes!!, attachmentMimeType!!)
+                }
+                for ((extraBytes, extraMime) in additionalAttachmentParts) {
+                    if (extraBytes.isNotEmpty() && extraMime.isNotBlank()) {
+                        inlineData(extraBytes, extraMime)
+                    }
                 }
                 if (sanitizedUserPrompt.isNotEmpty()) {
                     text(sanitizedUserPrompt)
@@ -707,6 +762,7 @@ class GeminiApiService {
                         attachmentBytes = if (hasAttachment) attachmentBytes else null,
                         attachmentMimeType = if (hasAttachment) attachmentMimeType else null,
                         allowAudioPayload = false,
+                        additionalAttachmentParts = additionalAttachmentParts,
                         onChunk = { pendingChunks.add(it) }
                     )
                     if (directSuccess && pendingChunks.isNotEmpty()) {
@@ -752,6 +808,10 @@ class GeminiApiService {
         mimeType: String = "audio/wav",
         context: Context? = null
     ): String = withContext(Dispatchers.IO) {
+        if (geminiRepository.getProcessingMode(context) == GeminiProcessingMode.OFFLINE) {
+            Log.i(TAG, "Offline On-Device Processing active; skipping cloud audio transcription")
+            return@withContext ""
+        }
         if (!bypassFirebaseAppCheckForSession) {
             try {
                 val model = getOrCreateGenerativeModel(

@@ -73,6 +73,7 @@ import com.example.data.firebase.FirestoreMessageDoc
 import com.example.data.model.ChatSession
 import com.example.ui.RestoredChatSnackbarEvent
 import com.example.ui.components.getIconForName
+import com.example.ui.components.showAudioGatedSnackbar
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -96,7 +97,9 @@ fun CloudBackupVaultScreen(
     onSelectWakeTargetChat: (FirestoreChatDoc) -> Unit = {},
     restoredChatEvent: RestoredChatSnackbarEvent? = null,
     onConsumeRestoredChatEvent: () -> Unit = {},
-    onOpenRestoredChatInIdleMode: (Long) -> Unit = {}
+    onOpenRestoredChatInIdleMode: (Long) -> Unit = {},
+    isSignedIn: Boolean = !userEmail.isNullOrBlank() || !userDisplayName.isNullOrBlank(),
+    onReauthenticate: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -108,11 +111,13 @@ fun CloudBackupVaultScreen(
         val message = context.getString(R.string.restored_chat_snackbar_message, event.chatTitle)
         val actionLabel = context.getString(R.string.restored_chat_snackbar_action_open)
         onConsumeRestoredChatEvent()
-        val result = snackbarHostState.showSnackbar(
+        val result = snackbarHostState.showAudioGatedSnackbar(
+            context = context,
             message = message,
             actionLabel = actionLabel,
             withDismissAction = true,
-            duration = SnackbarDuration.Long
+            duration = SnackbarDuration.Long,
+            category = "CLOUD_RESTORE"
         )
         if (result == SnackbarResult.ActionPerformed) {
             onOpenRestoredChatInIdleMode(event.chatId)
@@ -120,11 +125,51 @@ fun CloudBackupVaultScreen(
     }
 
     var chatPendingCloudDelete by remember { mutableStateOf<FirestoreChatDoc?>(null) }
+    var showSignOutConfirmDialog by remember { mutableStateOf(false) }
     var showWakeTargetSelectorTab by remember { mutableStateOf(false) }
     var wakeSelectorSearchQuery by remember { mutableStateOf("") }
 
     val dateFormatter = remember {
         SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault())
+    }
+
+    if (showSignOutConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirmDialog = false },
+            modifier = Modifier.testTag("cloud_vault_confirm_sign_out_dialog"),
+            title = {
+                Text(
+                    text = "Sign Out of Google Account?",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    text = "Cloud sync will pause until you sign back in. All local Room conversations, wake words, and device settings on this device will remain intact.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutConfirmDialog = false
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("cloud_vault_confirm_sign_out_button")
+                ) {
+                    Text("Sign Out")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSignOutConfirmDialog = false },
+                    modifier = Modifier.testTag("cloud_vault_cancel_sign_out_button")
+                ) {
+                    Text("Keep Signed In")
+                }
+            }
+        )
     }
 
     if (chatPendingCloudDelete != null) {
@@ -232,9 +277,9 @@ fun CloudBackupVaultScreen(
                             )
                         }
                     }
-                    if (!userEmail.isNullOrBlank() || !userDisplayName.isNullOrBlank()) {
+                    if (isSignedIn || !userEmail.isNullOrBlank() || !userDisplayName.isNullOrBlank()) {
                         IconButton(
-                            onClick = onSignOut,
+                            onClick = { showSignOutConfirmDialog = true },
                             modifier = Modifier.testTag("cloud_vault_sign_out_button")
                         ) {
                             Icon(
@@ -296,6 +341,48 @@ fun CloudBackupVaultScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
+                        }
+                    }
+
+                    val statusText = (cloudVaultStatusMessage?.takeIf { it.isNotBlank() } ?: cloudSyncStatus)
+                    val needsNonDestructiveRecovery = !isSignedIn ||
+                        statusText.contains("paused", ignoreCase = true) ||
+                        statusText.contains("Sign in", ignoreCase = true) ||
+                        statusText.contains("expired", ignoreCase = true)
+                    if (needsNonDestructiveRecovery) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("cloud_vault_reauth_banner"),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = onSyncNow,
+                                enabled = !isCloudOperationInProgress,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("cloud_vault_retry_sync_button")
+                            ) {
+                                Text("Retry Sync", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (onReauthenticate != null) {
+                                Button(
+                                    onClick = onReauthenticate,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("cloud_vault_reauth_button")
+                                ) {
+                                    Text(
+                                        text = if (isSignedIn) "Refresh Auth" else "Sign In",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
 

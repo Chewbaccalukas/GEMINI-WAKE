@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.BuildConfig
@@ -120,8 +121,8 @@ class PlayStoreCompactTabsAndStorageSuiteTest {
     @Test
     fun playStoreUpdateReadiness_verifiesVersionCode30_manifestHygiene_andDiagnosticsCard() {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(47, BuildConfig.VERSION_CODE)
-        assertEquals("47.0", BuildConfig.VERSION_NAME)
+        assertEquals(67, BuildConfig.VERSION_CODE)
+        assertEquals("67.0", BuildConfig.VERSION_NAME)
 
         // Adaptive launcher icons must exist and never regress
         assertTrue(R.mipmap.ic_launcher != 0)
@@ -141,6 +142,7 @@ class PlayStoreCompactTabsAndStorageSuiteTest {
             "android.permission.READ_MEDIA_VIDEO",
             "android.permission.READ_MEDIA_AUDIO",
             "android.permission.REQUEST_INSTALL_PACKAGES",
+            "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
             "com.google.android.gms.permission.AD_ID"
         )
         forbiddenPermissions.forEach { forbidden ->
@@ -159,9 +161,12 @@ class PlayStoreCompactTabsAndStorageSuiteTest {
             }
             composeTestRule.waitForIdle()
 
+            composeTestRule.onNodeWithTag("settings_diagnostics_tab_content")
+                .performScrollToKey("diagnostics_play_store_readiness_card")
+            composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("settings_diagnostics_play_store_card").assertIsDisplayed()
             composeTestRule.onNodeWithTag("diagnostics_play_store_version_text")
-                .assertTextContains("Version: 47.0 (versionCode 47)", substring = true)
+                .assertTextContains("Version: 67.0 (versionCode 67)", substring = true)
         } finally {
             activityController.pause().stop().destroy()
             Shadows.shadowOf(Looper.getMainLooper()).idle()

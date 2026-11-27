@@ -19,6 +19,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
@@ -35,10 +36,12 @@ import com.example.cache.BufferMetrics
 import com.example.cache.ChatMemoryBufferManager
 import com.example.data.db.AppDatabase
 import com.example.data.model.ChatSession
+import com.example.ui.*
 import com.example.ui.MainViewModel
 import com.example.ui.components.SettingsDiagnosticsTabContent
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.WakeWordSettingsScreen
 import com.example.ui.theme.GeminiWakeTheme
 import com.example.util.AppSettingsManager
 import com.example.util.WakeWordEnvironmentPreset
@@ -402,32 +405,49 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
         val activityController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
             var currentCeiling by mutableIntStateOf(100)
+            var showingWakeWordSettings by mutableStateOf(false)
 
             activityController.get().setContent {
                 GeminiWakeTheme {
-                    SettingsScreen(
-                        chats = listOf(ChatSession(id = 1L, title = "Idea Tab Gen 2", wakeWord = "gemi")),
-                        configuredWakeWords = emptyList(),
-                        wakeWordSensitivity = 0.60f,
-                        isListening = false,
-                        isHandsFreeActive = false,
-                        onBack = {},
-                        onSetWakeWordSensitivity = {},
-                        bufferMetrics = BufferMetrics(
-                            activeTurnCount = 24,
+                    if (showingWakeWordSettings) {
+                        WakeWordSettingsScreen(
+                            chats = listOf(ChatSession(id = 1L, title = "Idea Tab Gen 2", wakeWord = "gemi")),
+                            configuredWakeWords = emptyList(),
+                            wakeWordSensitivity = 0.60f,
+                            isListening = false,
+                            isHandsFreeActive = false,
+                            onBack = { showingWakeWordSettings = false },
+                            onSetWakeWordSensitivity = {}
+                        )
+                    } else {
+                        SettingsScreen(
+                            chats = listOf(ChatSession(id = 1L, title = "Idea Tab Gen 2", wakeWord = "gemi")),
+                            configuredWakeWords = emptyList(),
+                            wakeWordSensitivity = 0.60f,
+                            isListening = false,
+                            isHandsFreeActive = false,
+                            onBack = {},
+                            onSetWakeWordSensitivity = {},
+                            onOpenWakeWordSettings = { showingWakeWordSettings = true },
+                            bufferMetrics = BufferMetrics(
+                                activeTurnCount = 24,
+                                maxBufferTurns = currentCeiling,
+                                lowWatermarkTurns = ChatMemoryBufferManager.resolveLowWatermarkForCeiling(currentCeiling),
+                                highWatermarkTurns = ChatMemoryBufferManager.resolveHighWatermarkForCeiling(currentCeiling)
+                            ),
                             maxBufferTurns = currentCeiling,
-                            lowWatermarkTurns = ChatMemoryBufferManager.resolveLowWatermarkForCeiling(currentCeiling),
-                            highWatermarkTurns = ChatMemoryBufferManager.resolveHighWatermarkForCeiling(currentCeiling)
-                        ),
-                        maxBufferTurns = currentCeiling,
-                        onSetMaxBufferTurns = { currentCeiling = it }
-                    )
+                            onSetMaxBufferTurns = { currentCeiling = it }
+                        )
+                    }
                 }
             }
             composeTestRule.waitForIdle()
 
-            // 1. Verify Settings Voice section renders Sensitivity, Environment Preset chips, and Custom Wake Alias controls
-            composeTestRule.onNodeWithTag("settings_lazy_column")
+            // 1. Open dedicated Wake Word & Sensitivity screen from Settings gateway and verify Sensitivity, Preset chips, and Alias controls
+            composeTestRule.onNodeWithTag("settings_open_wake_word_settings_button").performClick()
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("wake_word_settings_lazy_column")
                 .performScrollToNode(hasTestTag("settings_voice_wake_sensitivity_aliases_card"))
             composeTestRule.waitForIdle()
 
@@ -444,6 +464,9 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
                 .performClick()
             composeTestRule.waitForIdle()
             assertTrue(AppSettingsManager.getCustomWakeAliases(context).contains("hey tablet"))
+
+            composeTestRule.onNodeWithTag("wake_word_settings_back_button").performClick()
+            composeTestRule.waitForIdle()
 
             // 2. Verify Settings 'RAM & Context Buffer' section preset chips (15, 50, 80, 100) and slider dynamically adjust ceiling
             composeTestRule.onNodeWithTag("settings_lazy_column")
@@ -485,8 +508,8 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
 
     @Test
     fun invariants_version34PackageRoomSchema29AndZeroProhibitedPermissionsIntact() {
-        assertEquals(47, BuildConfig.VERSION_CODE)
-        assertEquals("47.0", BuildConfig.VERSION_NAME)
+        assertEquals(67, BuildConfig.VERSION_CODE)
+        assertEquals("67.0", BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
 
         val memDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
@@ -517,6 +540,181 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
         )
         for (perm in prohibited) {
             assertFalse("Prohibited permission $perm must not be declared", requested.contains(perm))
+        }
+    }
+
+    @Test
+    fun v66_homeWakeRadarPanel_routingButtons_reconnectingState_andFocusRestoreStayingOnHome() {
+        val viewModel = MainViewModel(app)
+        val activityController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            // 1. After visiting a chat and returning to Screen.Home, window focus regain must keep Screen.Home active
+            viewModel.openChat(42L)
+            assertEquals(Screen.ChatDetail(42L), viewModel.currentScreen.value)
+            viewModel.navigateToScreen(Screen.Home)
+            assertEquals(Screen.Home, viewModel.currentScreen.value)
+            assertFalse(
+                "Returning to Screen.Home clears active persisted chat so focus regain must stay on Home",
+                viewModel.restoreActiveChatFromSavedStateIfPresent()
+            )
+            assertEquals(Screen.Home, viewModel.currentScreen.value)
+
+            // 2. Origin-aware round-trip routing: Home -> WakeWordSettings -> WakeWordStudio -> Back -> WakeWordSettings -> Home
+            viewModel.navigateToScreen(Screen.WakeWordSettings)
+            assertEquals(Screen.WakeWordSettings, viewModel.currentScreen.value)
+            viewModel.navigateToScreen(Screen.WakeWordStudio)
+            assertEquals(Screen.WakeWordStudio, viewModel.currentScreen.value)
+            assertEquals(Screen.WakeWordSettings, viewModel.navigateBackFromWakeWordStudio())
+            assertEquals(Screen.Home, viewModel.navigateBackFromWakeWordSettings())
+
+            // Direct Home -> WakeWordStudio -> Back returns to Home
+            viewModel.navigateToScreen(Screen.WakeWordStudio)
+            assertEquals(Screen.Home, viewModel.navigateBackFromWakeWordStudio())
+
+            // 3. Render HomeScreen with Wake Radar panel open, verifying truthful Active vs Reconnecting status & >=48dp routing buttons
+            var handsFreeActive by mutableStateOf(true)
+            var hardwareListening by mutableStateOf(false)
+            var sleepMode by mutableStateOf(false)
+            var wakeSettingsClicks = 0
+            var wakeStudioClicks = 0
+            var enterSleepClicks = 0
+
+            activityController.get().setContent {
+                GeminiWakeTheme {
+                    val radarOpen by viewModel.isWakeRadarOpen.collectAsState()
+                    HomeScreen(
+                        chats = listOf(
+                            ChatSession(id = 1L, title = "Note 20 Workbench", wakeWord = "gemi", isDefaultWakeChat = true)
+                        ),
+                        isListening = hardwareListening,
+                        isHandsFreeActive = handsFreeActive,
+                        isSleepMode = sleepMode,
+                        audioRmsDb = 18.0f,
+                        statusMessage = "Restoring built-in audio route",
+                        lastHeardText = "",
+                        onSelectChat = {},
+                        onCreateChat = {},
+                        onEditChat = {},
+                        onDeleteChat = {},
+                        onToggleListening = { hardwareListening = !hardwareListening },
+                        onSetDefaultWakeChat = {},
+                        onOpenImportDialog = {},
+                        onOpenWakeSettings = { wakeSettingsClicks++ },
+                        onNavigateToWakeWordStudio = { wakeStudioClicks++ },
+                        onEnterSleepMode = { enterSleepClicks++; sleepMode = true },
+                        onExitSleepMode = { sleepMode = false },
+                        onPowerExit = {},
+                        isWakeRadarOpen = radarOpen,
+                        onToggleWakeRadar = { viewModel.toggleWakeRadar() },
+                        onCloseWakeRadar = { viewModel.setWakeRadarOpen(false) }
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Open Wake Radar panel
+            composeTestRule.onNodeWithTag("home_wake_radar_toggle_button").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("home_wake_radar_panel").assertIsDisplayed()
+
+            // Verify Reconnecting state when isHandsFreeActive=true and hardware isListening=false
+            composeTestRule.onNodeWithText("RECONNECTING").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Wake Radar Reconnecting…").assertIsDisplayed()
+
+            // Verify >= 48dp touch targets & routing actions for Wake Settings, Wake Studio, Sleep, and Card tap
+            val settingsBtnBounds = composeTestRule.onNodeWithTag("home_wake_radar_settings_button")
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            assertTrue("Wake Settings button must be >= 48dp", settingsBtnBounds.width >= 48.dp && settingsBtnBounds.height >= 48.dp)
+
+            val studioBtnBounds = composeTestRule.onNodeWithTag("open_wake_word_studio_button")
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            assertTrue("Wake Studio button must be >= 48dp", studioBtnBounds.width >= 48.dp && studioBtnBounds.height >= 48.dp)
+
+            val sleepBtnBounds = composeTestRule.onNodeWithTag("home_sleep_mode_toggle_button")
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            assertTrue("Sleep button must be >= 48dp", sleepBtnBounds.width >= 48.dp && sleepBtnBounds.height >= 48.dp)
+
+            composeTestRule.onNodeWithTag("home_wake_radar_settings_button").performClick()
+            composeTestRule.onNodeWithTag("wake_word_radar_card").performClick()
+            composeTestRule.onNodeWithTag("open_wake_word_studio_button").performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(2, wakeSettingsClicks)
+            assertEquals(1, wakeStudioClicks)
+
+            // Transition hardware listening -> true: UI updates to RADAR ACTIVE
+            hardwareListening = true
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("RADAR ACTIVE").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Wake Radar Active", substring = true).assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("home_sleep_mode_toggle_button").performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(1, enterSleepClicks)
+
+            val audit = com.example.ui.diagnostics.UiRoutingDiagnosticScanner.runFullAudit(Screen.Home)
+            assertTrue("All Home & Wake Radar scanner checks must pass", audit.allPassed)
+            assertTrue(audit.checks.any { it.checkId == "home_wake_radar_settings_button" && it.passed })
+            assertTrue(audit.checks.any { it.checkId == "open_wake_word_studio_button" && it.passed })
+        } finally {
+            activityController.pause().stop().destroy()
+            clearViewModelSafely(viewModel)
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1280dp-h800dp-mdpi")
+    fun v66_homeWakeRadarPanel_landscapeIdeaTabViewport_zeroClipping() {
+        val activityController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            var radarOpen by mutableStateOf(true)
+            activityController.get().setContent {
+                GeminiWakeTheme {
+                    HomeScreen(
+                        chats = listOf(
+                            ChatSession(id = 1L, title = "IdeaTab Gen 2 Landscape", wakeWord = "gemi", isDefaultWakeChat = true)
+                        ),
+                        isListening = true,
+                        isHandsFreeActive = true,
+                        audioRmsDb = 24.0f,
+                        statusMessage = "Hands-Free Active",
+                        lastHeardText = "",
+                        onSelectChat = {},
+                        onCreateChat = {},
+                        onEditChat = {},
+                        onDeleteChat = {},
+                        onToggleListening = {},
+                        onSetDefaultWakeChat = {},
+                        onOpenImportDialog = {},
+                        onOpenWakeSettings = {},
+                        onNavigateToWakeWordStudio = {},
+                        onPowerExit = {},
+                        isWakeRadarOpen = radarOpen,
+                        onToggleWakeRadar = { radarOpen = !radarOpen },
+                        onCloseWakeRadar = { radarOpen = false }
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("home_wake_radar_panel").assertIsDisplayed()
+            val settingsBounds = composeTestRule.onNodeWithTag("home_wake_radar_settings_button")
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            val studioBounds = composeTestRule.onNodeWithTag("open_wake_word_studio_button")
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            val sleepBounds = composeTestRule.onNodeWithTag("home_sleep_mode_toggle_button")
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            assertTrue(settingsBounds.width >= 48.dp && settingsBounds.height >= 48.dp)
+            assertTrue(studioBounds.width >= 48.dp && studioBounds.height >= 48.dp)
+            assertTrue(sleepBounds.width >= 48.dp && sleepBounds.height >= 48.dp)
+        } finally {
+            activityController.pause().stop().destroy()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
     }
 }

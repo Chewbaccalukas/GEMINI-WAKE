@@ -29,6 +29,7 @@ import com.example.data.model.ChatMessage
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.MessageRepository
 import com.example.data.repository.WakeWordRepository
+import com.example.ui.*
 import com.example.ui.MainViewModel
 import com.example.ui.RestoredChatSnackbarEvent
 import com.example.ui.components.FloatingMovableChatInput
@@ -83,13 +84,26 @@ class V42PostTtsHoldCapAndSoftSpeechTest {
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.POST_NOTIFICATIONS
         )
+        val shadowPm = shadowOf(app.packageManager)
+        val serviceInfo = android.content.pm.ServiceInfo().apply {
+            packageName = app.packageName
+            name = "com.example.voice.TestRecognitionService"
+        }
+        val resolveInfo = android.content.pm.ResolveInfo().apply {
+            this.serviceInfo = serviceInfo
+        }
+        @Suppress("DEPRECATION")
+        shadowPm.addResolveInfoForIntent(
+            android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE),
+            resolveInfo
+        )
         AppSettingsManager.ensureInitialized(app)
     }
 
     @Test
     fun testVersion42AndSoftSpeech6500msAnd20ContinuationCapConstants() {
-        assertEquals(47, BuildConfig.VERSION_CODE)
-        assertEquals("47.0", BuildConfig.VERSION_NAME)
+        assertEquals(59, BuildConfig.VERSION_CODE)
+        assertEquals("58.1", BuildConfig.VERSION_NAME)
         assertEquals(2500L, SpeechRecognitionCoordinator.MIN_PARTIAL_SILENCE_FINALIZE_MS)
 
         assertEquals(20, SpeechRecognitionCoordinator.MAX_DICTATION_CONTINUATION_BYPASSES)
@@ -339,48 +353,74 @@ class V42PostTtsHoldCapAndSoftSpeechTest {
             traces.any { it.first == "DICTATION_SOFT_PAUSE_ROLLOVER" }
         )
         assertEquals("quietly spoken thought", coordinator.buildCombinedDictationTranscript(null))
+        coordinator.destroy()
+        shadowOf(Looper.getMainLooper()).idle()
 
-        // Verify Voice Settings UI toggle
+        // Verify Voice Settings UI moved into CustomDictationSettingsScreen via SettingsScreen gateway
+        var openedCustomDictation = false
         val settingsController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
             settingsController.get().setContent {
+                val showCustomDictation = androidx.compose.runtime.remember {
+                    androidx.compose.runtime.mutableStateOf(false)
+                }
                 GeminiWakeTheme {
-                    SettingsScreen(
-                        chats = emptyList(),
-                        configuredWakeWords = emptyList(),
-                        wakeWordSensitivity = 0.78f,
-                        isListening = false,
-                        isHandsFreeActive = false,
-                        isSleepMode = false,
-                        sleepModeReason = "",
-                        audioRmsDb = 0f,
-                        statusMessage = "Idle",
-                        lastHeardText = "",
-                        dictateTrigger = "Dictate",
-                        sendTrigger = "Send",
-                        heartbeatTrigger = "Heartbeat",
-                        initialTab = SettingsSectionTab.GENERAL_SETTINGS,
-                        onBack = {},
-                        onSetWakeWordSensitivity = {}
-                    )
+                    if (!showCustomDictation.value) {
+                        SettingsScreen(
+                            chats = emptyList(),
+                            configuredWakeWords = emptyList(),
+                            wakeWordSensitivity = 0.78f,
+                            isListening = false,
+                            isHandsFreeActive = false,
+                            isSleepMode = false,
+                            sleepModeReason = "",
+                            audioRmsDb = 0f,
+                            statusMessage = "Idle",
+                            lastHeardText = "",
+                            dictateTrigger = "Dictate",
+                            sendTrigger = "Send",
+                            heartbeatTrigger = "Heartbeat",
+                            initialTab = SettingsSectionTab.GENERAL_SETTINGS,
+                            onBack = {},
+                            onSetWakeWordSensitivity = {},
+                            onOpenCustomDictationSettings = {
+                                openedCustomDictation = true
+                                showCustomDictation.value = true
+                            }
+                        )
+                    } else {
+                        com.example.ui.screens.CustomDictationSettingsScreen(
+                            onBack = { showCustomDictation.value = false }
+                        )
+                    }
                 }
             }
             composeTestRule.waitForIdle()
             composeTestRule.onNode(hasScrollToNodeAction())
+                .performScrollToNode(hasTestTag("settings_open_custom_dictation_button"))
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("settings_open_custom_dictation_button")
+                .performClick()
+            composeTestRule.waitForIdle()
+            assertTrue(
+                "Clicking Custom Dictation gateway button in SettingsScreen must navigate to CustomDictationSettingsScreen",
+                openedCustomDictation
+            )
+
+            composeTestRule.onNodeWithTag("custom_dictation_lazy_column")
                 .performScrollToNode(hasTestTag("settings_auto_send_manual_mic_switch"))
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("settings_auto_send_manual_mic_switch")
                 .performClick()
             composeTestRule.waitForIdle()
             assertTrue(
-                "Tapping Voice Settings switch must persist Auto-Send After Manual Mic Dictation = true",
+                "Tapping dictation switch in CustomDictationSettingsScreen must persist Auto-Send After Manual Mic Dictation = true",
                 AppSettingsManager.isAutoSendAfterManualMicDictationEnabled(app)
             )
         } finally {
             settingsController.pause().stop().destroy()
             AppSettingsManager.setAutoSendAfterManualMicDictationEnabled(app, false)
             AppSettingsManager.setDictationSilenceThresholdSec(app, AppSettingsManager.DEFAULT_DICTATION_SILENCE_THRESHOLD_SEC)
-            coordinator.destroy()
         }
     }
 
@@ -521,14 +561,15 @@ class V42PostTtsHoldCapAndSoftSpeechTest {
     @Test
     fun testV43Fix1_serviceResumedAfterUiMicBlockedWhenBusyOrLatched_andRearmedOnTurnComplete() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val serviceTraces = mutableListOf<Pair<String, String>>()
-        WakeWordVoiceService.onDiagnosticTraceCallback = { stage, details ->
-            serviceTraces.add(stage to details)
-        }
-
         val viewModel = MainViewModel(app)
         viewModel.setPermissionGrantedOverrideForTest(true)
         viewModel.onWindowFocusChanged(true)
+
+        val serviceTraces = mutableListOf<Pair<String, String>>()
+        WakeWordVoiceService.onDiagnosticTraceCallback = { stage, details ->
+            serviceTraces.add(stage to details)
+            viewModel.speechRecognitionCoordinator.recordTrace(stage, details)
+        }
 
         // 1. While in PROCESSING, resumeAfterUiDictation MUST be ignored (zero SERVICE_RESUMED_AFTER_UI_MIC trace)
         viewModel.speechRecognitionCoordinator.setProcessingState(true, lockForActiveTurn = true)

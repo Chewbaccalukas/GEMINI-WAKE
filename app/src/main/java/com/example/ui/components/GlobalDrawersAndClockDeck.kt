@@ -45,6 +45,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
@@ -58,6 +59,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Flare
 import androidx.compose.material.icons.filled.GraphicEq
@@ -65,6 +67,8 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -73,6 +77,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Workspaces
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -252,6 +258,9 @@ fun MainLeftNavigationSidePanel(
     authViewModel: AuthViewModel = viewModel(),
     modifier: Modifier = Modifier,
     signedInEmailOverride: String? = null,
+    onOpenCloudBackupVault: (() -> Unit)? = null,
+    onOpenNexusWorkspace: (() -> Unit)? = null,
+    onOpenTasksWindow: (() -> Unit)? = null,
     extraNavContent: (@Composable ColumnScope.() -> Unit)? = null
 ) {
     if (isOpen) {
@@ -266,6 +275,7 @@ fun MainLeftNavigationSidePanel(
     val accountEmail by authViewModel.googleAccountEmail.collectAsStateWithLifecycle()
     val isDriveAuthorized by authViewModel.isDriveScopeAuthorized.collectAsStateWithLifecycle()
     var authFeedback by remember { mutableStateOf<String?>(null) }
+    var showSignOutConfirmDialog by remember { mutableStateOf(false) }
 
     val sidePanelGoogleSignInLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -297,6 +307,47 @@ fun MainLeftNavigationSidePanel(
         ?: accountEmail
         ?: effectiveUser?.email
     val effectiveName = accountName ?: effectiveUser?.displayName
+
+    if (showSignOutConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirmDialog = false },
+            modifier = Modifier.testTag("confirm_sign_out_dialog"),
+            title = {
+                Text(
+                    text = "Sign Out of Google Account?",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    text = "Cloud sync will pause until you sign back in. All local Room conversations, wake words, and device settings remain saved on this device.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutConfirmDialog = false
+                        authViewModel.signOut(context) {
+                            authFeedback = "Signed out (local Room preserved)"
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_sign_out_button")
+                ) {
+                    Text("Sign Out")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSignOutConfirmDialog = false },
+                    modifier = Modifier.testTag("cancel_sign_out_button")
+                ) {
+                    Text("Keep Signed In")
+                }
+            }
+        )
+    }
 
     AnimatedVisibility(
         visible = isOpen,
@@ -405,17 +456,37 @@ fun MainLeftNavigationSidePanel(
                             )
                         }
                         SidePanelNavButton(
-                            label = stringResource(R.string.voxbridge_studio_title),
+                            label = stringResource(R.string.side_nav_wake_word_settings_label),
                             icon = Icons.Default.RecordVoiceOver,
-                            selected = currentScreen is Screen.VoxBridgeStudio,
-                            testTag = "side_nav_voxbridge_studio",
+                            selected = currentScreen is Screen.WakeWordSettings,
+                            testTag = "side_nav_wake_word_settings",
                             onClick = {
                                 onDismiss()
-                                onNavigate(Screen.VoxBridgeStudio)
+                                onNavigate(Screen.WakeWordSettings)
                             }
                         )
                         SidePanelNavButton(
-                            label = "Wake & Speech Settings",
+                            label = stringResource(R.string.side_nav_neural_voices_label),
+                            icon = Icons.AutoMirrored.Filled.VolumeUp,
+                            selected = currentScreen is Screen.NeuralVoicesSettings,
+                            testTag = "side_nav_neural_voices_settings",
+                            onClick = {
+                                onDismiss()
+                                onNavigate(Screen.NeuralVoicesSettings)
+                            }
+                        )
+                        SidePanelNavButton(
+                            label = stringResource(R.string.side_nav_custom_dictation_label),
+                            icon = Icons.Default.Mic,
+                            selected = currentScreen is Screen.CustomDictationSettings,
+                            testTag = "side_nav_custom_dictation_settings",
+                            onClick = {
+                                onDismiss()
+                                onNavigate(Screen.CustomDictationSettings)
+                            }
+                        )
+                        SidePanelNavButton(
+                            label = stringResource(R.string.side_nav_general_settings_label),
                             icon = Icons.Default.Settings,
                             selected = currentScreen is Screen.Settings,
                             testTag = "side_nav_settings",
@@ -455,13 +526,57 @@ fun MainLeftNavigationSidePanel(
                             }
                         )
                         SidePanelNavButton(
+                            label = "Nexus Workspace",
+                            icon = Icons.Default.Workspaces,
+                            selected = false,
+                            testTag = "side_nav_nexus_workspace",
+                            onClick = {
+                                onDismiss()
+                                if (onOpenNexusWorkspace != null) {
+                                    onOpenNexusWorkspace()
+                                } else {
+                                    onNavigate(Screen.Home)
+                                }
+                            }
+                        )
+                        SidePanelNavButton(
+                            label = "Google Workspace Tasks",
+                            icon = Icons.Default.CheckCircle,
+                            selected = currentScreen is Screen.TasksWindow,
+                            testTag = "side_nav_google_tasks",
+                            onClick = {
+                                onDismiss()
+                                (onOpenTasksWindow ?: { onNavigate(Screen.TasksWindow) }).invoke()
+                            }
+                        )
+                        SidePanelNavButton(
+                            label = stringResource(R.string.side_nav_reddit_studio_label),
+                            icon = Icons.Default.Edit,
+                            selected = currentScreen is Screen.RedditPostStudio,
+                            testTag = "side_nav_reddit_studio",
+                            onClick = {
+                                onDismiss()
+                                onNavigate(Screen.RedditPostStudio)
+                            }
+                        )
+                        SidePanelNavButton(
+                            label = stringResource(R.string.side_nav_reddit_watcher_label),
+                            icon = Icons.Default.Notifications,
+                            selected = currentScreen is Screen.RedditWatchedPosts,
+                            testTag = "side_nav_reddit_watcher",
+                            onClick = {
+                                onDismiss()
+                                onNavigate(Screen.RedditWatchedPosts)
+                            }
+                        )
+                        SidePanelNavButton(
                             label = "Cloud Backup & Restore Vault",
                             icon = Icons.Default.CloudDone,
                             selected = currentScreen is Screen.CloudBackupVault,
                             testTag = "side_nav_cloud_vault",
                             onClick = {
                                 onDismiss()
-                                onNavigate(Screen.CloudBackupVault)
+                                (onOpenCloudBackupVault ?: { onNavigate(Screen.CloudBackupVault) }).invoke()
                             }
                         )
                         extraNavContent?.invoke(this)
@@ -542,19 +657,17 @@ fun MainLeftNavigationSidePanel(
                                                 if (res != null && !res.accessToken.isNullOrBlank() && !res.hasResolution()) {
                                                     authFeedback = "Authorized Drive, Calendar & Tasks scopes"
                                                 } else if (res?.hasResolution() == true && res.pendingIntent != null) {
-                                                    runCatching {
-                                                        sidePanelWorkspaceConsentLauncher.launch(
-                                                            IntentSenderRequest.Builder(res.pendingIntent!!.intentSender).build()
-                                                        )
-                                                    }.onFailure {
+                                                    com.example.util.SafeMultiWindowLauncher.launchIntentSenderSafely(
+                                                        launcher = sidePanelWorkspaceConsentLauncher,
+                                                        pendingIntent = res.pendingIntent
+                                                    ) {
                                                         authFeedback = "Requested Workspace OAuth scopes"
                                                     }
                                                 } else {
-                                                    runCatching {
-                                                        sidePanelGoogleSignInLauncher.launch(
-                                                            authViewModel.getGoogleSignInClient(context).signInIntent
-                                                        )
-                                                    }.onFailure {
+                                                    com.example.util.SafeMultiWindowLauncher.launchResultIntentSafely(
+                                                        launcher = sidePanelGoogleSignInLauncher,
+                                                        intent = authViewModel.getGoogleSignInClient(context).signInIntent
+                                                    ) {
                                                         authFeedback = "Requested Workspace OAuth scopes"
                                                     }
                                                 }
@@ -664,9 +777,7 @@ fun MainLeftNavigationSidePanel(
                             } else {
                                 OutlinedButton(
                                     onClick = {
-                                        authViewModel.signOut(context) {
-                                            authFeedback = "Signed out (local Room preserved)"
-                                        }
+                                        showSignOutConfirmDialog = true
                                     },
                                     shape = RoundedCornerShape(12.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
@@ -909,6 +1020,10 @@ fun GlobalWakeActionDrawer(
         }
     }
 
+    var drawerOpenedTimestampMs by remember(isOpen) {
+        androidx.compose.runtime.mutableLongStateOf(if (isOpen) System.currentTimeMillis() else 0L)
+    }
+
     AnimatedVisibility(
         visible = isOpen,
         enter = fadeIn(),
@@ -921,7 +1036,12 @@ fun GlobalWakeActionDrawer(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss
+                    onClick = {
+                        val now = System.currentTimeMillis()
+                        if ((now - drawerOpenedTimestampMs) >= 350L) {
+                            onDismiss()
+                        }
+                    }
                 )
                 .testTag("global_wake_action_drawer_scrim")
         )
@@ -1815,8 +1935,8 @@ fun ClockAndTrackerSwipeDeck(
                                             Text(
                                                 text = buildString {
                                                     append("Total: ${OfflineTrackerAuditLogger.formatCompactDouble(sum)} ${def.unit}".trim())
-                                                    if (def.targetGoal != null) {
-                                                        append(" / ${OfflineTrackerAuditLogger.formatCompactDouble(def.targetGoal)}")
+                                                    def.targetGoal?.let { goal ->
+                                                        append(" / ${OfflineTrackerAuditLogger.formatCompactDouble(goal)}")
                                                     }
                                                     if (def.customWakeTrigger.isNotBlank()) {
                                                         append(" • Wake: \"${def.customWakeTrigger}\"")
@@ -1885,8 +2005,9 @@ fun ClockAndTrackerSwipeDeck(
                                             text = buildString {
                                                 if (asset.amountOrDiscount.isNotBlank()) append(asset.amountOrDiscount).append(" • ")
                                                 if (asset.upcCode.isNotBlank()) append("UPC ${asset.upcCode} • ")
-                                                if (asset.renewalOrExpiryEpochMs != null) {
-                                                    append("Due ${dateFmt.format(Date(asset.renewalOrExpiryEpochMs))}")
+                                                val renewalEpoch = asset.renewalOrExpiryEpochMs
+                                                if (renewalEpoch != null) {
+                                                    append("Due ${dateFmt.format(Date(renewalEpoch))}")
                                                 } else {
                                                     append("Saved offline")
                                                 }

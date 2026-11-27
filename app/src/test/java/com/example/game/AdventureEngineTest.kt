@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.db.AppDatabase
+import com.example.ui.*
 import com.example.ui.MainViewModel
 import com.example.voice.VoiceCommandAction
 import com.example.voice.VoiceCommandDispatcher

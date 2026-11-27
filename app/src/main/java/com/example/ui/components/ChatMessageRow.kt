@@ -152,6 +152,12 @@ fun ChatMessageRow(
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                     )
+                    if (!isUser && message.content.isNotBlank()) {
+                        ChatMessageSentimentHapticPill(
+                            messageId = message.id,
+                            content = message.content
+                        )
+                    }
                     if (isPinned) {
                         Surface(
                             shape = RoundedCornerShape(4.dp),
@@ -203,10 +209,12 @@ fun ChatMessageRow(
                             if (onCopy != null) {
                                 onCopy()
                             } else {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                val clip = ClipData.newPlainText("Gemini Message", message.content)
-                                clipboard.setPrimaryClip(clip)
-                                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                                com.example.util.ClipboardHelper.copyPlainText(
+                                    context = context,
+                                    label = "Gemini Message",
+                                    text = message.content,
+                                    toastMessage = "Copied to clipboard"
+                                )
                             }
                         },
                         modifier = Modifier

@@ -1,0 +1,221 @@
+=== GEMI UNIFIED DIAGNOSTIC LOG REPORT ===
+Generated At: 2026-11-26 20:00:12.286
+
+=== 1. BUILDCONFIG & RELEASE READINESS ===
+Application ID: com.aistudio.geminiwake.vztrkq
+Version: 65.0 (versionCode 65)
+Build Type: release | Target SDK: 36 | Room Schema: v29
+External SR Active: false | Keyword Loop Active: true
+
+=== 2. SESSION & PERMISSION TELEMETRY ===
+=== GEMINI WAKE GENERAL SESSION DIAGNOSTIC LOG FILE ===
+App Build:       com.aistudio.geminiwake.vztrkq v65.0 (versionCode 65)
+Session Started: 2026-11-26 18:07:41.713
+Log Generated:   2026-11-26 20:00:12.286
+Session Uptime:  112m 30s (6750573 ms)
+Active Chat:     Jimmy's chat (id=1)
+Loaded Chats:    1 | Configured Wake Words: 4
+Voice Engine:    Gemini Neural Voice (Orion) | Sensitivity: 78%
+Memory Buffer:   Hot RAM=100/100 | Total Disk=5
+
+--- 1. NETWORK & CONNECTIVITY STATE ---
+Network Connection State: ONLINE_WIFI
+Cloud Firestore Sync:     Synced • 4 chat backups in cloud
+Signed-In Account:        lionwolfy@gmail.com
+Local Sync Relay:         127.0.0.1:8765 | Running=false | Clients=0 | Deduplicated=0
+
+--- 2. PERMISSION & AUDIO FOCUS STATES ---
+RECORD_AUDIO Permission:       GRANTED
+CAMERA Permission:             GRANTED
+POST_NOTIFICATIONS Permission: GRANTED
+Permission Rationale Enabled:  true | Permission Resets: 0
+Exclusive Audio Focus Held:    false | Window Focus: true
+Hands-Free Radar Active:       true | Sleep Mode: false (Awake)
+Recognizer Listening:          false | WakeManager Listening: false
+
+--- 3. RECENT ERROR LOGS & WARNINGS ---
+Active UI Error Message:       None
+Recognizer Error Counters:     totalErrors=0, transientErrors=0, idleTimeouts=0
+Error #1: [SR-Trace] stage=CB_ON_ERROR | thread=main#2(main=true) | state=PROCESSING listening=false windowFocus=true transientLoss=false paused=false processing=true asleep=false dictating=false bypass=BYPASSED (dictation_phrase_continuation) | error=ERROR_NO_MATCH(7) idleTimeouts=0 transientErrors=0
+Error #2: [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=DICTATING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=true bypass=BYPASSED (window_focus_rearm_dictating) | userInitiated=false bypassStatus=BYPASSED (window_focus_rearm_dictating)
+Error #3: [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=DICTATING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=true bypass=BYPASSED (window_focus_rearm_dictating) | userInitiated=false bypassStatus=BYPASSED (window_focus_rearm_dictating)
+Error #4: [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+Error #5: [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+Error #6: [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+Error #7: [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+Error #8: [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+
+--- 4. HAPTIC FEEDBACK & VOICE ACTIVATION TELEMETRY ---
+Total Haptics Triggered: 28 | Last Pattern: VOICE_COMMAND_TRIGGERED
+Haptic #1: [19:53:06.447] VOICE_COMMAND_TRIGGERED: Voice command "In-Chat Mic Dictation" triggered
+Haptic #2: [19:52:42.818] RADAR_TOGGLE_ON: Hands-Free Radar Toggled ON
+Haptic #3: [19:50:35.824] RADAR_TOGGLE_OFF: Hands-Free Radar Toggled OFF
+Haptic #4: [19:49:32.731] RADAR_TOGGLE_ON: Hands-Free Radar Toggled ON
+Haptic #5: [19:49:27.048] RADAR_TOGGLE_OFF: Hands-Free Radar Toggled OFF
+Haptic #6: [19:46:07.651] RADAR_TOGGLE_ON: Hands-Free Radar Toggled ON
+Haptic #7: [19:42:36.229] WAKE_WORD_DETECTED: Wake word "hey Jimmy" matched
+Haptic #8: [19:42:04.324] RADAR_TOGGLE_OFF: Hands-Free Radar Toggled OFF
+Haptic #9: [19:31:57.825] VOICE_COMMAND_TRIGGERED: Voice command "In-Chat Mic Dictation" triggered
+Haptic #10: [19:29:14.640] VOICE_COMMAND_TRIGGERED: Voice command "In-Chat Mic Dictation" triggered
+Session Voice Commands Recorded: 7
+Command #1: [DICTATE] trigger="In-Chat Mic Dictation" transcript="there we go I didn't know it works or it doesn't are you away at work somewhere"
+Command #2: [DICTATE] trigger="In-Chat Mic Dictation" transcript="it's working now"
+Command #3: [DICTATE] trigger="In-Chat Mic Dictation" transcript="don't know what to do"
+Command #4: [DICTATE] trigger="In-Chat Mic Dictation" transcript="damn dogs"
+Command #5: [WAKE_WORD] trigger="hey Jimmy" transcript="Diagnostic Simulation: "hey Jimmy" (640B PCM verified)"
+Command #6: [WAKE_WORD] trigger="hey Jimmy" transcript="Diagnostic Simulation: "hey Jimmy" (640B PCM verified)"
+Command #7: [DICTATE] trigger="In-Chat Mic Dictation" transcript="yeah I don't know we'll see if it works"
+
+--- 5. RECENT SESSION TRACE & WAKE EVENT TAIL (100 traces, 100 logs) ---
+Trace #1: [SR-Trace] stage=SET_WINDOW_FOCUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false debounceMs=150
+Trace #2: [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+Trace #3: [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+Trace #4: [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+Trace #5: [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+Trace #6: [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+Trace #7: [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+Trace #8: [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+Trace #9: [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+Trace #10: [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+Trace #11: [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+Trace #12: [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+Trace #13: [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+Trace #14: [SR-Trace] stage=SET_WINDOW_FOCUSED_REARM | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false mode=PASSIVE_LISTENING -> debounced 150ms re-arm
+Trace #15: [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+Trace #16: [SR-Trace] stage=SET_WINDOW_FOCUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false debounceMs=150
+Trace #17: [SR-Trace] stage=SET_INTENTIONALLY_PAUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | paused=false
+Trace #18: [SR-Trace] stage=SET_WINDOW_FOCUSED_REARM | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false mode=PASSIVE_LISTENING -> debounced 150ms re-arm
+Trace #19: [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+Trace #20: [SR-Trace] stage=SERVICE_AUDIORECORD_NULLIFIED | thread=DefaultDispatcher-worker-5#752(main=false) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | serviceAudioRecord=null atEpochMs=1795744800756 releaseCompletedEpochMs=1795744800821 hadActiveRecord=true repromote=false
+
+=== 3. CRASHLYTICS & SPEECHRECOGNIZER TRACE BREADCRUMBS ===
+Collection Enabled: true | Verbose Breadcrumbs: true | Non-Fatals: 2 | Breadcrumbs: 6005
+--- Custom Keys ---
+  active_screen = Settings
+  android_sdk_int = 36
+  app_version_code = 65
+  app_version_name = 65.0
+  audio_route_target = MAIN_CHAT
+  device_model = LENOVO TB336FU
+  ext_sr_active = false
+  last_voice_error_component = SettingsDiagnostics
+  last_voice_error_operation = manual_verification_probe
+  last_wake_is_custom = true
+  last_wake_phrase = hey Jimmy
+  voice_can_resume_passive = false
+  voice_loop_state = PASSIVE_LISTENING
+  voice_next_state = PAUSED_OR_IDLE
+  voice_prev_state = PROCESSING
+  voice_probe = manual_test_non_fatal
+  voice_version_code = 65
+  wake_handoff_stage = IDLE
+  wake_service_running = true
+--- Recent Non-Fatal Anomalies ---
+  #1 [19:58:53.564] SettingsDiagnostics::manual_verification_probe (VoiceAssistantDiagnosticException): [SettingsDiagnostics::manual_verification_probe] Verified Crashlytics voice stability pipeline on LENOVO TB336FU (v65.0 / code 65)
+  #2 [19:11:11.499] SpeechRecognitionCoordinator::processingWatchdogTimeout (VoiceAssistantDiagnosticException): [SpeechRecognitionCoordinator::processingWatchdogTimeout] Voice processing watchdog expired after 15000ms (PROCESSING -> PAUSED_OR_IDLE)
+--- [SR-Trace] Ring Buffer (100/100) ---
+  #1 [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+  #2 [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+  #3 [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+  #4 [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+  #5 [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+  #6 [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+  #7 [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+  #8 [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+  #9 [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+  #10 [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+  #11 [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+  #12 [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+  #13 [SR-Trace] stage=SET_WINDOW_FOCUSED_REARM | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=BYPASSED (window_focus_rearm_dictating) | focused=true isTransientFocusLoss=false mode=PASSIVE_LISTENING -> debounced 150ms re-arm
+  #14 [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+  #15 [SR-Trace] stage=SET_WINDOW_FOCUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false debounceMs=150
+  #16 [SR-Trace] stage=SET_INTENTIONALLY_PAUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | paused=false
+  #17 [SR-Trace] stage=SET_WINDOW_FOCUSED_REARM | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false mode=PASSIVE_LISTENING -> debounced 150ms re-arm
+  #18 [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+  #19 [SR-Trace] stage=GENERAL_LOG_FILE_CREATED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | Copied session general diagnostic log (12160 chars) to clipboard
+  #20 [SR-Trace] stage=SET_WINDOW_FOCUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=false transientLoss=true paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=false isTransientFocusLoss=true -> cancelled windowFocusDebounceJob & restartJob
+  #21 [SR-Trace] stage=SET_WINDOW_FOCUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false debounceMs=150
+  #22 [SR-Trace] stage=SET_INTENTIONALLY_PAUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | paused=false
+  #23 [SR-Trace] stage=SET_WINDOW_FOCUSED_REARM | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false mode=PASSIVE_LISTENING -> debounced 150ms re-arm
+  #24 [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+  #25 [SR-Trace] stage=GENERAL_LOG_FILE_CREATED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | Copied session general diagnostic log (11967 chars) to clipboard
+  #26 [SR-Trace] stage=SERVICE_AUDIOFOCUS_REQUEST_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | skipped=true extSrActive=false coordinatorOwnsMic=true
+  #27 [SR-Trace] stage=SET_WINDOW_FOCUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=false transientLoss=true paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=false isTransientFocusLoss=true -> cancelled windowFocusDebounceJob & restartJob
+  #28 [SR-Trace] stage=SET_WINDOW_FOCUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=false transientLoss=true paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=false isTransientFocusLoss=true -> cancelled windowFocusDebounceJob & restartJob
+  #29 [SR-Trace] stage=DESTROY | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=false transientLoss=true paused=false processing=false asleep=false dictating=false bypass=NORMAL | markIntentionallyPaused=false isProcessing=false destroyCount=36 extSrActive=false destroying SpeechRecognizer instance
+  #30 [SR-Trace] stage=SET_WINDOW_FOCUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false debounceMs=150
+  #31 [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+  #32 [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+  #33 [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+  #34 [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+  #35 [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+  #36 [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+  #37 [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+  #38 [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+  #39 [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+  #40 [SR-Trace] stage=AUDIO_ROUTE_HANDOFF | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wasDictating=false passiveOrContinuous=true
+  #41 [SR-Trace] stage=SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState=PASSIVE_LISTENING extSrActive=false
+  #42 [SR-Trace] stage=SCHEDULE_RESTART_SKIPPED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLoss=false transientAudioLoss=false continuous=true
+  #43 [SR-Trace] stage=SET_WINDOW_FOCUSED_REARM | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false mode=PASSIVE_LISTENING -> debounced 150ms re-arm
+  #44 [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+  #45 [SR-Trace] stage=SET_WINDOW_FOCUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false debounceMs=150
+  #46 [SR-Trace] stage=SET_INTENTIONALLY_PAUSED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | paused=false
+  #47 [SR-Trace] stage=SET_WINDOW_FOCUSED_REARM | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false mode=PASSIVE_LISTENING -> debounced 150ms re-arm
+  #48 [SR-Trace] stage=START_LISTENING_ABORTED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+  #49 [SR-Trace] stage=SERVICE_AUDIORECORD_NULLIFIED | thread=DefaultDispatcher-worker-5#752(main=false) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | serviceAudioRecord=null atEpochMs=1795744800756 releaseCompletedEpochMs=1795744800821 hadActiveRecord=true repromote=false
+  #50 [SR-Trace] stage=GENERAL_LOG_FILE_CREATED | thread=main#2(main=true) | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | Copied session general diagnostic log (11952 chars) to clipboard
+--- Recent SR & Audio Focus Breadcrumbs ---
+  #1 [20:00:00.828] SR:SERVICE_AUDIORECORD_NULLIFIED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | serviceAudioRecord=null atEpochMs=1795744800756 releaseCompletedEpoc
+  #2 [20:00:00.821] SERVICE_AUDIORECORD_NULLIFIED | serviceAudioRecord=null atEpochMs=1795744800756 releaseCompletedEpochMs=1795744800821 hadActiveRecord=true repromote=false
+  #3 [20:00:00.637] SR:START_LISTENING_ABORTED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+  #4 [20:00:00.635] TIMBER_WARN:SpeechRecCoordinator | startListening() aborted by guard | paused=false asleep=false processing=false extGuard=false hasMicPerm=true
+  #5 [20:00:00.634] SR:SET_WINDOW_FOCUSED_REARM | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false mode=PASSIVE_LISTENING -> de
+  #6 [20:00:00.520] SR:SET_INTENTIONALLY_PAUSED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | paused=false
+  #7 [20:00:00.482] SR:SET_WINDOW_FOCUSED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false debounceMs=150
+  #8 [20:00:00.480] SR:START_LISTENING_ABORTED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+  #9 [20:00:00.479] TIMBER_WARN:SpeechRecCoordinator | startListening() aborted by guard | paused=false asleep=false processing=false extGuard=false hasMicPerm=true
+  #10 [20:00:00.478] SR:SET_WINDOW_FOCUSED_REARM | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false mode=PASSIVE_LISTENING -> de
+  #11 [20:00:00.447] SR:SCHEDULE_RESTART_SKIPPED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLo
+  #12 [20:00:00.446] SR:SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState
+  #13 [20:00:00.439] SR:AUDIO_ROUTE_HANDOFF | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wa
+  #14 [20:00:00.438] SR:SCHEDULE_RESTART_SKIPPED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLo
+  #15 [20:00:00.437] SR:SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState
+  #16 [20:00:00.419] SR:AUDIO_ROUTE_HANDOFF | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wa
+  #17 [20:00:00.418] SR:SCHEDULE_RESTART_SKIPPED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLo
+  #18 [20:00:00.417] SR:SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState
+  #19 [20:00:00.410] SR:AUDIO_ROUTE_HANDOFF | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wa
+  #20 [20:00:00.409] SR:SCHEDULE_RESTART_SKIPPED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | delayMs=350 reason=sco_disconnect_default_route_fallback transientLo
+  #21 [20:00:00.408] SR:SCO_DISCONNECT_DEFAULT_ROUTE_FALLBACK_QUEUED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) delayMs=350 loopState
+  #22 [20:00:00.401] SR:AUDIO_ROUTE_HANDOFF | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | reason=ACTION_SCO_AUDIO_STATE_UPDATED(state=0) wasListening=false wa
+  #23 [20:00:00.269] SR:SET_WINDOW_FOCUSED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false debounceMs=150
+  #24 [19:59:56.126] SR:DESTROY | state=PASSIVE_LISTENING listening=false windowFocus=false transientLoss=true paused=false processing=false asleep=false dictating=false bypass=NORMAL | markIntentionallyPaused=false isProcessing=false destroyCount=36 ext
+  #25 [19:59:56.124] SR:SET_WINDOW_FOCUSED | state=PASSIVE_LISTENING listening=false windowFocus=false transientLoss=true paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=false isTransientFocusLoss=true -> cancelled windowFocusDebo
+  #26 [19:59:55.138] SR:SET_WINDOW_FOCUSED | state=PASSIVE_LISTENING listening=false windowFocus=false transientLoss=true paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=false isTransientFocusLoss=true -> cancelled windowFocusDebo
+  #27 [19:59:55.114] SR:SERVICE_AUDIOFOCUS_REQUEST_SKIPPED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | skipped=true extSrActive=false coordinatorOwnsMic=true
+  #28 [19:59:55.112] SERVICE_AUDIOFOCUS_REQUEST_SKIPPED | skipped=true extSrActive=false coordinatorOwnsMic=true
+  #29 [19:59:54.954] SR:GENERAL_LOG_FILE_CREATED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | Copied session general diagnostic log (11967 chars) to clipboard
+  #30 [19:59:27.877] SR:START_LISTENING_ABORTED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+  #31 [19:59:27.876] TIMBER_WARN:SpeechRecCoordinator | startListening() aborted by guard | paused=false asleep=false processing=false extGuard=false hasMicPerm=true
+  #32 [19:59:27.874] SR:SET_WINDOW_FOCUSED_REARM | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false mode=PASSIVE_LISTENING -> de
+  #33 [19:59:27.736] SR:SET_INTENTIONALLY_PAUSED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | paused=false
+  #34 [19:59:27.721] SR:SET_WINDOW_FOCUSED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false debounceMs=150
+  #35 [19:59:24.356] SR:SET_WINDOW_FOCUSED | state=PASSIVE_LISTENING listening=false windowFocus=false transientLoss=true paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=false isTransientFocusLoss=true -> cancelled windowFocusDebo
+  #36 [19:59:24.097] SR:GENERAL_LOG_FILE_CREATED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | Copied session general diagnostic log (12160 chars) to clipboard
+  #37 [19:57:25.871] SR:START_LISTENING_ABORTED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | userInitiated=false bypassStatus=NORMAL
+  #38 [19:57:25.871] TIMBER_WARN:SpeechRecCoordinator | startListening() aborted by guard | paused=false asleep=false processing=false extGuard=false hasMicPerm=true
+  #39 [19:57:25.870] SR:SET_WINDOW_FOCUSED_REARM | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | focused=true isTransientFocusLoss=false mode=PASSIVE_LISTENING -> de
+  #40 [19:57:25.731] SR:SET_INTENTIONALLY_PAUSED | state=PASSIVE_LISTENING listening=false windowFocus=true transientLoss=false paused=false processing=false asleep=false dictating=false bypass=NORMAL | paused=false
+
+=== 4. WAKE NEAR-MISS & STUDIO STORAGE SUMMARY ===
+Near-Miss Entries: 25
+  NearMiss #1: outcome=NEAR_MISS heard="oh nose" conf=28% thr=69%
+  NearMiss #2: outcome=REJECTED heard="oh knows" conf=25% thr=69%
+  NearMiss #3: outcome=REJECTED heard="who knows" conf=11% thr=69%
+  NearMiss #4: outcome=REJECTED heard="who" conf=0% thr=69%
+  NearMiss #5: outcome=REJECTED heard="I sink" conf=25% thr=69%
+  NearMiss #6: outcome=REJECTED heard="I think" conf=25% thr=69%
+  NearMiss #7: outcome=REJECTED heard="I" conf=25% thr=69%
+  NearMiss #8: outcome=REJECTED heard="tall f***** up" conf=19% thr=69%
+  NearMiss #9: outcome=REJECTED heard="talk f***** up" conf=19% thr=69%
+  NearMiss #10: outcome=REJECTED heard="it's all f***** up" conf=19% thr=69%
+Studio Lifecycle Log: events=0, days=0, bytes=0

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Memory
@@ -76,9 +77,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.model.ChatSession
 import com.example.ui.theme.AppTheme
 import kotlin.math.abs
@@ -255,6 +258,8 @@ fun ChatOptionsDrawerOverlay(
     onClearHistory: () -> Unit,
     onPowerExit: () -> Unit,
     onUpdateChatTheme: (AppTheme) -> Unit,
+    isCloudSyncFlushing: Boolean = false,
+    onFlushToCloud: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -514,6 +519,20 @@ fun ChatOptionsDrawerOverlay(
                         Spacer(modifier = Modifier.height(6.dp))
                         DrawerSectionHeader("Session & Export", accentColor)
 
+                        ChatOptionsDrawerActionRow(
+                            label = if (isCloudSyncFlushing) {
+                                stringResource(R.string.sync_now_flushing_toast)
+                            } else {
+                                stringResource(R.string.sync_now_flush_to_cloud_label)
+                            },
+                            icon = Icons.Default.CloudUpload,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            testTag = "chat_drawer_sync_now_button",
+                            onClick = {
+                                onDismiss()
+                                onFlushToCloud()
+                            }
+                        )
                         ChatOptionsDrawerActionRow(
                             label = "Edit Chat, Greeting & Wake Word",
                             icon = Icons.Default.Edit,

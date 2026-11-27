@@ -142,9 +142,10 @@ object ChatLogJsonExporter {
         val targetChatTitles = targetChats.map { it.title.trim().lowercase(Locale.ROOT) }.toSet()
         val targetVoiceCommands = voiceCommands
             .filter { cmd ->
+                val cmdChatTitle = cmd.chatTitle
                 filterChatId == null || (
-                    !cmd.chatTitle.isNullOrBlank() &&
-                        cmd.chatTitle.trim().lowercase(Locale.ROOT) in targetChatTitles
+                    !cmdChatTitle.isNullOrBlank() &&
+                        cmdChatTitle.trim().lowercase(Locale.ROOT) in targetChatTitles
                     )
             }
             .sortedBy { it.timestamp }

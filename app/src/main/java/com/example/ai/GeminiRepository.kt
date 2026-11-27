@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.Base64
 import android.util.Log
 import com.example.cache.ChatMemoryBufferManager
 import com.example.data.model.ChatMessage
@@ -9,6 +10,8 @@ import com.example.game.world3d.AdventureWorldBuilderTool
 import com.example.nexus.ai.NexusAssistantToolRegistry
 import com.example.util.AppSettingsManager
 import com.example.util.GeminiModelTier
+import com.example.util.GeminiProcessingMode
+import com.example.voice.NeuralVoiceAudioConverter
 import com.example.workspace.GoogleWorkspaceClient
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -37,10 +40,15 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 typealias ModelTier = GeminiModelTier
 
@@ -78,6 +86,9 @@ class GeminiRepository(
     val modelTierFlow: StateFlow<GeminiModelTier>
         get() = activeModelTier
 
+    val processingModeFlow: StateFlow<GeminiProcessingMode>
+        get() = activeProcessingMode
+
     val activeModelNameFlow: StateFlow<String>
         get() = activeModelName
 
@@ -100,12 +111,24 @@ class GeminiRepository(
         const val MODEL_LOW_LATENCY = "gemini-3.5-flash-lite"
         const val MODEL_STANDARD = "gemini-3.8-flash"
         const val MODEL_IMAGE_GEN = "gemini-3-pro-image"
+        const val MODEL_TTS = "gemini-3.1-flash-tts-preview"
         const val TOOL_IMAGE_GENERATION = "image_generation"
         const val TOOL_GENERATE_TTS_AUDIO = "generate_tts_audio"
         const val DEFAULT_MODEL_NAME = MODEL_STANDARD
 
+        private val ttsHttpClient: OkHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            OkHttpClient.Builder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(25, TimeUnit.SECONDS)
+                .build()
+        }
+
         private val _activeModelTier = MutableStateFlow(GeminiModelTier.STANDARD)
         val activeModelTier: StateFlow<GeminiModelTier> = _activeModelTier.asStateFlow()
+
+        private val _activeProcessingMode = MutableStateFlow(GeminiProcessingMode.ONLINE)
+        val activeProcessingMode: StateFlow<GeminiProcessingMode> = _activeProcessingMode.asStateFlow()
 
         private val _activeModelName = MutableStateFlow(MODEL_STANDARD)
         val activeModelName: StateFlow<String> = _activeModelName.asStateFlow()
@@ -170,6 +193,10 @@ class GeminiRepository(
             for (listener in modelChangeListeners) {
                 runCatching { listener(tier, resolvedModel) }
             }
+        }
+
+        fun onProcessingModeUpdated(mode: GeminiProcessingMode) {
+            _activeProcessingMode.value = mode
         }
 
         /**
@@ -299,6 +326,26 @@ class GeminiRepository(
                 )
                 .put("required", JSONArray().put("fileId"))
 
+            val ttsParams = JSONObject()
+                .put("type", "OBJECT")
+                .put(
+                    "properties",
+                    JSONObject()
+                        .put(
+                            "text",
+                            JSONObject()
+                                .put("type", "STRING")
+                                .put("description", "The text to synthesize into speech.")
+                        )
+                        .put(
+                            "voice_profile",
+                            JSONObject()
+                                .put("type", "STRING")
+                                .put("description", "The voice profile to use (e.g., 'Fenrir', 'Charon', 'Aoede', 'Puck', 'Kore'). Defaults to 'Fenrir'.")
+                        )
+                )
+                .put("required", JSONArray().put("text"))
+
             return JSONArray()
                 .put(
                     JSONObject()
@@ -311,6 +358,12 @@ class GeminiRepository(
                         .put("name", TOOL_READ_GOOGLE_DOC)
                         .put("description", READ_DOC_DESCRIPTION)
                         .put("parameters", readParams)
+                )
+                .put(
+                    JSONObject()
+                        .put("name", TOOL_GENERATE_TTS_AUDIO)
+                        .put("description", "Converts the provided text into a high-quality neural speech WAV audio track.")
+                        .put("parameters", ttsParams)
                 )
         }
 
@@ -383,6 +436,37 @@ class GeminiRepository(
         AppSettingsManager.setGeminiModelTier(context, tier)
         onModelTierUpdated(tier)
         return getActiveModelName(context)
+    }
+
+    fun getProcessingMode(context: Context? = null): GeminiProcessingMode {
+        val resolved = if (context != null) {
+            AppSettingsManager.getGeminiProcessingMode(context)
+        } else {
+            AppSettingsManager.getGeminiProcessingMode(null)
+        }
+        if (resolved != _activeProcessingMode.value) {
+            _activeProcessingMode.value = resolved
+        }
+        return _activeProcessingMode.value
+    }
+
+    fun setProcessingMode(mode: GeminiProcessingMode, context: Context? = null): GeminiProcessingMode {
+        AppSettingsManager.setGeminiProcessingMode(context, mode)
+        onProcessingModeUpdated(mode)
+        return mode
+    }
+
+    fun toggleProcessingMode(context: Context? = null): GeminiProcessingMode {
+        val next = if (getProcessingMode(context) == GeminiProcessingMode.ONLINE) {
+            GeminiProcessingMode.OFFLINE
+        } else {
+            GeminiProcessingMode.ONLINE
+        }
+        return setProcessingMode(next, context)
+    }
+
+    fun isOfflineMode(context: Context? = null): Boolean {
+        return getProcessingMode(context) == GeminiProcessingMode.OFFLINE
     }
 
     /**
@@ -539,12 +623,52 @@ class GeminiRepository(
             }
             TOOL_GENERATE_TTS_AUDIO -> {
                 val text = args["text"].orEmpty().trim()
-                val voice = args["voice_profile"].orEmpty().trim().ifBlank { "Fenrir" }
-                Log.d(TAG, "Executing tool $TOOL_GENERATE_TTS_AUDIO(text='${text.take(30)}...', voice='$voice')")
-                // Execution logic for TTS generation is handled via generateTtsAudio method
-                JSONObject()
-                    .put("status", "success")
-                    .put("message", "Generating audio track for response. Please wait.")
+                val requestedVoice = args["voice_profile"].orEmpty().trim()
+                val resolvedVoice = NeuralVoiceAudioConverter.resolveVoicePersona(context, requestedVoice)
+                Log.d(TAG, "Executing tool $TOOL_GENERATE_TTS_AUDIO(text='${text.take(36)}...', voice='$resolvedVoice')")
+                if (text.isBlank()) {
+                    JSONObject()
+                        .put("status", "error")
+                        .put("error", "Cannot synthesize empty text.")
+                } else if (context != null) {
+                    val converted = NeuralVoiceAudioConverter.convertTextToWav(
+                        context = context,
+                        rawText = text,
+                        requestedVoicePersona = resolvedVoice,
+                        preferCloud = true,
+                        stageForAssistantTurn = true
+                    )
+                    if (converted != null) {
+                        JSONObject()
+                            .put("status", "success")
+                            .put("voice_profile", converted.voiceProfile)
+                            .put("engine", converted.source.name)
+                            .put("audio_uri", converted.uriString)
+                            .put("sample_rate_hz", converted.sampleRateHz)
+                            .put("byte_length", converted.byteLength)
+                            .put(
+                                "message",
+                                "Synthesized ${converted.voiceProfile} neural voice WAV audio track and attached it to the chat response."
+                            )
+                    } else {
+                        JSONObject()
+                            .put("status", "error")
+                            .put("error", "Failed to synthesize neural voice audio track.")
+                    }
+                } else {
+                    val wavBytes = generateTtsAudio(text = text, voiceProfile = resolvedVoice)
+                    if (wavBytes != null && wavBytes.isNotEmpty()) {
+                        JSONObject()
+                            .put("status", "success")
+                            .put("voice_profile", resolvedVoice)
+                            .put("byte_length", wavBytes.size)
+                            .put("message", "Generated neural voice WAV audio bytes ($resolvedVoice).")
+                    } else {
+                        JSONObject()
+                            .put("status", "error")
+                            .put("error", "Cloud TTS unavailable without application context.")
+                    }
+                }
             }
             else -> {
                 if (functionName == AdventureWorldBuilderTool.TOOL_NAME) {
@@ -695,29 +819,145 @@ class GeminiRepository(
     }
 
     /**
-     * Synthesizes [text] into speech audio bytes using the Gemini Multimodal model.
+     * Synthesizes [text] into raw cloud neural speech audio bytes + MIME type using
+     * `gemini-3.1-flash-tts-preview` (`MODEL_TTS`), trying Firebase AI Logic first and
+     * falling back to direct Gemini REST `speechConfig` (`prebuiltVoiceConfig`) if configured.
      */
-    suspend fun generateTtsAudio(
+    suspend fun synthesizeCloudNeuralSpeech(
         text: String,
-        voiceProfile: String = "Fenrir"
-    ): ByteArray? = withContext(Dispatchers.IO) {
+        voiceProfile: String = "Fenrir",
+        context: Context? = null
+    ): Pair<ByteArray, String>? = withContext(Dispatchers.IO) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return@withContext null
+        val resolvedPersona = NeuralVoiceAudioConverter.resolveVoicePersona(context, voiceProfile)
+
+        // 1. Firebase AI Logic (`gemini-3.1-flash-tts-preview`)
         try {
             val config = generationConfig {
                 responseModalities = listOf(ResponseModality.AUDIO)
             }
             val model = Firebase.ai.generativeModel(
-                modelName = MODEL_STANDARD, // gemini-1.5-flash supports audio modality
+                modelName = MODEL_TTS,
                 generationConfig = config
             )
-            val prompt = "Synthesize this text into a high-quality ${voiceProfile} voice: $text"
-            val response = withTimeout(60_000L) {
-                model.generateContent(prompt)
+            val ttsPrompt = "Read the following text aloud naturally in the $resolvedPersona voice, speaking only the exact words provided:\n$cleanText"
+            val response = withTimeout(45_000L) {
+                model.generateContent(ttsPrompt)
             }
             val audioPart = response.candidates.firstOrNull()
                 ?.content?.parts?.filterIsInstance<InlineDataPart>()
-                ?.firstOrNull { it.mimeType.contains("audio") }
+                ?.firstOrNull { it.mimeType.lowercase().startsWith("audio") && it.inlineData.isNotEmpty() }
 
-            audioPart?.inlineData
+            if (audioPart != null) {
+                return@withContext audioPart.inlineData to audioPart.mimeType
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "Firebase.ai TTS ($MODEL_TTS) failed, checking direct speechConfig fallback: ${e.message}")
+        }
+
+        // 2. Direct REST `speechConfig` fallback when an explicit API key is available
+        val directKey = GeminiApiService.resolveDirectApiKey(context)
+        if (directKey.isNotBlank()) {
+            try {
+                val payload = JSONObject().apply {
+                    put(
+                        "contents",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("role", "user")
+                                .put(
+                                    "parts",
+                                    JSONArray().put(JSONObject().put("text", cleanText))
+                                )
+                        )
+                    )
+                    put(
+                        "generationConfig",
+                        JSONObject().apply {
+                            put("responseModalities", JSONArray().put("AUDIO"))
+                            put(
+                                "speechConfig",
+                                JSONObject().put(
+                                    "voiceConfig",
+                                    JSONObject().put(
+                                        "prebuiltVoiceConfig",
+                                        JSONObject().put("voiceName", resolvedPersona)
+                                    )
+                                )
+                            )
+                        }
+                    )
+                }
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL_TTS:generateContent?key=$directKey"
+                val request = Request.Builder()
+                    .url(url)
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                ttsHttpClient.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bodyStr = resp.body?.string().orEmpty()
+                        if (bodyStr.isNotBlank()) {
+                            val root = JSONObject(bodyStr)
+                            val parts = root.optJSONArray("candidates")
+                                ?.optJSONObject(0)
+                                ?.optJSONObject("content")
+                                ?.optJSONArray("parts")
+                            if (parts != null) {
+                                for (i in 0 until parts.length()) {
+                                    val partObj = parts.optJSONObject(i) ?: continue
+                                    val inlineObj = partObj.optJSONObject("inlineData")
+                                        ?: partObj.optJSONObject("inline_data")
+                                        ?: continue
+                                    val mime = inlineObj.optString("mimeType")
+                                        .ifBlank { inlineObj.optString("mime_type", "audio/L16;rate=24000") }
+                                    val b64 = inlineObj.optString("data", "")
+                                    if (b64.isNotBlank() && mime.lowercase().startsWith("audio")) {
+                                        val decoded = Base64.decode(b64, Base64.DEFAULT)
+                                        if (decoded.isNotEmpty()) {
+                                            return@withContext decoded to mime
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Log.w(TAG, "Direct REST TTS ($MODEL_TTS) returned HTTP ${resp.code}")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct REST TTS ($MODEL_TTS) failed: ${e.message}")
+            }
+        }
+
+        null
+    }
+
+    /**
+     * Synthesizes [text] into a standards-compliant playable RIFF/WAVE `.wav` byte array
+     * using `gemini-3.1-flash-tts-preview` (`MODEL_TTS`).
+     */
+    suspend fun generateTtsAudio(
+        text: String,
+        voiceProfile: String = "Fenrir",
+        context: Context? = null
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        try {
+            val cloudPair = synthesizeCloudNeuralSpeech(
+                text = text,
+                voiceProfile = voiceProfile,
+                context = context
+            ) ?: return@withContext null
+            val (wavBytes, _) = NeuralVoiceAudioConverter.normalizeToPlayableWavBytes(
+                rawBytes = cloudPair.first,
+                mimeType = cloudPair.second
+            )
+            wavBytes.takeIf { it.size > 44 }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {

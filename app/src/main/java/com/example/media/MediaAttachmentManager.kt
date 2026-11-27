@@ -15,15 +15,120 @@ import java.io.InputStream
 import java.util.UUID
 import kotlin.math.max
 
+sealed class CachedCopyResult {
+    data class Success(val uri: Uri, val byteCount: Long, val headerBytes: ByteArray) : CachedCopyResult()
+    data class TooLarge(val limitBytes: Long) : CachedCopyResult()
+    data class Error(val message: String) : CachedCopyResult()
+}
+
+data class UriMetadataInfo(
+    val displayName: String,
+    val reportedSizeBytes: Long?
+)
+
 /**
  * Manages compression, caching, and downscaling of media attachments for Gemini vision/multimodal chat.
  * Optimized for high-resolution cameras such as the Samsung Galaxy Note 20 5G (up to 64MP/8K).
  */
 object MediaAttachmentManager {
 
-    private const val MAX_DIMENSION = 2048
+    private const val MAX_DIMENSION = 1536
     private const val JPEG_QUALITY = 85
     private const val UPLOAD_CACHE_SUBDIR = "vision_uploads"
+
+    fun queryDisplayNameAndSize(context: Context, uri: Uri): UriMetadataInfo {
+        var name = ""
+        var size: Long? = null
+        runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx != -1) {
+                        val candidate = cursor.getString(nameIdx)
+                        if (!candidate.isNullOrBlank()) name = candidate
+                    }
+                    val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (sizeIdx != -1 && !cursor.isNull(sizeIdx)) {
+                        val s = cursor.getLong(sizeIdx)
+                        if (s >= 0L) size = s
+                    }
+                }
+            }
+        }
+        if (name.isBlank()) {
+            val lastSeg = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+            name = if (lastSeg.contains('.')) lastSeg else "attachment"
+        }
+        return UriMetadataInfo(displayName = name, reportedSizeBytes = size)
+    }
+
+    fun copyUriToPrivateCache(context: Context, uri: Uri, originalFileName: String): Uri? {
+        return try {
+            val attachmentsDir = File(context.filesDir, "chat_attachments").apply {
+                if (!exists()) mkdirs()
+            }
+            val sanitizedName = originalFileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val destFile = File(attachmentsDir, "${UUID.randomUUID()}_$sanitizedName")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+            Uri.fromFile(destFile)
+        } catch (e: Exception) {
+            android.util.Log.e("ChatAttachment", "Failed to copy URI to private cache", e)
+            null
+        }
+    }
+
+    fun copyUriToPrivateCacheBounded(
+        context: Context,
+        uri: Uri,
+        originalFileName: String,
+        maxBytes: Long
+    ): CachedCopyResult {
+        val attachmentsDir = File(context.filesDir, "chat_attachments").apply {
+            if (!exists()) mkdirs()
+        }
+        val sanitizedName = originalFileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val destFile = File(attachmentsDir, "${UUID.randomUUID()}_$sanitizedName")
+        return try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: return CachedCopyResult.Error("Unable to open selected file stream.")
+            var totalBytes = 0L
+            val headerStream = java.io.ByteArrayOutputStream(64)
+            input.use { inStream ->
+                FileOutputStream(destFile).use { outStream ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = inStream.read(buffer)
+                        if (read <= 0) break
+                        totalBytes += read
+                        if (totalBytes > maxBytes) {
+                            runCatching { outStream.close() }
+                            runCatching { destFile.delete() }
+                            return CachedCopyResult.TooLarge(maxBytes)
+                        }
+                        if (headerStream.size() < 64) {
+                            val headerCapture = minOf(read, 64 - headerStream.size())
+                            headerStream.write(buffer, 0, headerCapture)
+                        }
+                        outStream.write(buffer, 0, read)
+                    }
+                    outStream.flush()
+                }
+            }
+            CachedCopyResult.Success(
+                uri = Uri.fromFile(destFile),
+                byteCount = totalBytes,
+                headerBytes = headerStream.toByteArray()
+            )
+        } catch (e: Exception) {
+            runCatching { destFile.delete() }
+            android.util.Log.e("ChatAttachment", "Bounded copy failed for $originalFileName", e)
+            CachedCopyResult.Error(e.localizedMessage ?: "Failed to read file stream.")
+        }
+    }
 
     /**
      * Downscales the picked image from [uri] to a maximum dimension of 2048px, preserving aspect ratio,

@@ -26,6 +26,7 @@ import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
 import com.example.BuildConfig
 import com.example.data.db.AppDatabase
+import com.example.ui.*
 import com.example.ui.MainViewModel
 import com.example.ui.components.ChatInputBar
 import com.example.ui.theme.GeminiWakeTheme
@@ -102,8 +103,8 @@ class V41WakeHandoffFocusAndSilenceThresholdTest {
     @Test
     fun version41_packageId_andRoomSchema29_areIntact() {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(47, BuildConfig.VERSION_CODE)
-        assertEquals("47.0", BuildConfig.VERSION_NAME)
+        assertEquals(59, BuildConfig.VERSION_CODE)
+        assertEquals("58.1", BuildConfig.VERSION_NAME)
 
         val memDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()

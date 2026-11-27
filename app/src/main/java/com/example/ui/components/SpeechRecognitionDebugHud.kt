@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.*
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -422,6 +423,18 @@ fun SpeechRecognitionDebugHudOverlay(
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+
+                        Text(
+                            text = "Silence:${hudState.anchoredPartialFloorMs}/${hudState.anchoredPossiblyCompleteSilenceMs}/${hudState.anchoredCompleteSilenceMs}ms [${hudState.anchoredSilenceStateLabel}]",
+                            color = Color(0xFF67E8F9),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.5.sp
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("speech_debug_hud_silence_thresholds_text")
                         )
 
                         // Unified Latency Telemetry Section (Wake Delay + Audio Route + Gemini API Streaming)

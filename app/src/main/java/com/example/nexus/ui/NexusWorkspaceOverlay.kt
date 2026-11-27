@@ -111,6 +111,7 @@ fun NexusWorkspaceOverlay(
     val isCombineSheetOpen by nexusViewModel.isDocumentCombineSheetOpen.collectAsStateWithLifecycle()
     val savedNormX by AppSettingsManager.nexusWindowNormX.collectAsStateWithLifecycle()
     val savedNormY by AppSettingsManager.nexusWindowNormY.collectAsStateWithLifecycle()
+    val activeAcousticVault by com.example.profile.AcousticProfileVaultManager.activeVault.collectAsStateWithLifecycle()
 
     var pendingCreateMime by remember { mutableStateOf("application/pdf") }
 
@@ -164,9 +165,12 @@ fun NexusWorkspaceOverlay(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
+        if (maxWidth < 48.dp || maxHeight < 48.dp) {
+            return@BoxWithConstraints
+        }
         val density = LocalDensity.current
-        val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val containerHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val containerWidthPx = with(density) { maxWidth.toPx() }.takeIf { it.isFinite() && it >= 1f } ?: 1f
+        val containerHeightPx = with(density) { maxHeight.toPx() }.takeIf { it.isFinite() && it >= 1f } ?: 1f
 
         if (!isTabVisible) {
             NexusHiddenEdgeSliver(
@@ -174,7 +178,7 @@ fun NexusWorkspaceOverlay(
                 onRestore = { nexusViewModel.restoreTabFromSliver() },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 68.dp)
+                    .padding(top = 68.dp.coerceAtMost((maxHeight - 48.dp).coerceAtLeast(0.dp)))
             )
             return@BoxWithConstraints
         }
@@ -183,22 +187,29 @@ fun NexusWorkspaceOverlay(
             NexusOverlayPosture.MINIMIZED_PILL -> {
                 FloatingMinimizedPill(
                     pendingSyncCount = pendingSyncCount,
+                    activeAcousticSlot = activeAcousticVault.activeSlot,
                     onExpandSheet = { nexusViewModel.setPosture(NexusOverlayPosture.SWIPE_SHEET_HALF) },
                     onExpandFloatingWindow = { nexusViewModel.setPosture(NexusOverlayPosture.FLOATING_WINDOW) },
                     onHideToSliver = { nexusViewModel.hideTabToSliver() },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 64.dp, end = 2.dp)
+                        .padding(
+                            top = 64.dp.coerceAtMost((maxHeight - 48.dp).coerceAtLeast(0.dp)),
+                            end = 2.dp
+                        )
                 )
             }
 
             NexusOverlayPosture.SWIPE_SHEET_COLLAPSED,
             NexusOverlayPosture.SWIPE_SHEET_HALF,
             NexusOverlayPosture.SWIPE_SHEET_FULL -> {
+                val safeMaxSheetHeight = maxHeight.coerceAtLeast(48.dp)
                 val targetHeight = when (posture) {
-                    NexusOverlayPosture.SWIPE_SHEET_COLLAPSED -> 176.dp
-                    NexusOverlayPosture.SWIPE_SHEET_HALF -> (maxHeight * 0.56f).coerceAtLeast(300.dp)
-                    else -> (maxHeight * 0.90f).coerceAtLeast(400.dp)
+                    NexusOverlayPosture.SWIPE_SHEET_COLLAPSED -> 176.dp.coerceAtMost(safeMaxSheetHeight)
+                    NexusOverlayPosture.SWIPE_SHEET_HALF ->
+                        (maxHeight * 0.56f).coerceIn(160.dp.coerceAtMost(safeMaxSheetHeight), safeMaxSheetHeight)
+                    else ->
+                        (maxHeight * 0.90f).coerceIn(200.dp.coerceAtMost(safeMaxSheetHeight), safeMaxSheetHeight)
                 }
                 var cumulativeDragY by remember(posture) { mutableFloatStateOf(0f) }
 
@@ -218,6 +229,7 @@ fun NexusWorkspaceOverlay(
                             title = "Nexus Workspace",
                             posture = posture,
                             statusBanner = statusBanner,
+                            activeAcousticSlot = activeAcousticVault.activeSlot,
                             onCycleSheetDetent = {
                                 val next = when (posture) {
                                     NexusOverlayPosture.SWIPE_SHEET_COLLAPSED -> NexusOverlayPosture.SWIPE_SHEET_HALF
@@ -235,7 +247,9 @@ fun NexusWorkspaceOverlay(
                             modifier = Modifier.pointerInput(posture) {
                                 detectVerticalDragGestures(
                                     onVerticalDrag = { _, dragAmount ->
-                                        cumulativeDragY += dragAmount
+                                        if (dragAmount.isFinite()) {
+                                            cumulativeDragY += dragAmount
+                                        }
                                     },
                                     onDragEnd = {
                                         when {
@@ -276,27 +290,35 @@ fun NexusWorkspaceOverlay(
             }
 
             NexusOverlayPosture.FLOATING_WINDOW -> {
-                val windowWidth = (maxWidth * 0.90f).coerceIn(280.dp, 520.dp)
-                val windowHeight = (maxHeight * 0.64f).coerceIn(320.dp, 620.dp)
-                val windowWidthPx = with(density) { windowWidth.toPx() }
-                val windowHeightPx = with(density) { windowHeight.toPx() }
-                val marginPx = with(density) { 8.dp.toPx() }
+                val maxAllowedWidth = (maxWidth - 16.dp).coerceAtLeast(48.dp).coerceAtMost(560.dp)
+                val minAllowedWidth = 280.dp.coerceAtMost(maxAllowedWidth)
+                val maxAllowedHeight = (maxHeight - 16.dp).coerceAtLeast(48.dp).coerceAtMost(640.dp)
+                val minAllowedHeight = 320.dp.coerceAtMost(maxAllowedHeight)
+                val windowWidth = (maxWidth * 0.90f).coerceIn(minAllowedWidth, maxAllowedWidth)
+                val windowHeight = (maxHeight * 0.64f).coerceIn(minAllowedHeight, maxAllowedHeight)
+                val windowWidthPx = with(density) { windowWidth.toPx() }.takeIf { it.isFinite() } ?: containerWidthPx
+                val windowHeightPx = with(density) { windowHeight.toPx() }.takeIf { it.isFinite() } ?: containerHeightPx
+                val marginPx = with(density) { 8.dp.toPx() }.coerceAtMost((containerWidthPx * 0.25f).coerceAtLeast(0f))
                 val maxOffsetX = (containerWidthPx - windowWidthPx - marginPx).coerceAtLeast(marginPx)
                 val maxOffsetY = (containerHeightPx - windowHeightPx - marginPx).coerceAtLeast(marginPx)
+                val safeNormX = savedNormX.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.05f
+                val safeNormY = savedNormY.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.12f
 
-                var offsetX by remember {
-                    mutableFloatStateOf((savedNormX * containerWidthPx).coerceIn(marginPx, maxOffsetX))
+                var offsetX by remember(maxOffsetX) {
+                    mutableFloatStateOf((safeNormX * containerWidthPx).coerceIn(marginPx, maxOffsetX))
                 }
-                var offsetY by remember {
-                    mutableFloatStateOf((savedNormY * containerHeightPx).coerceIn(marginPx, maxOffsetY))
+                var offsetY by remember(maxOffsetY) {
+                    mutableFloatStateOf((safeNormY * containerHeightPx).coerceIn(marginPx, maxOffsetY))
                 }
 
                 Card(
                     modifier = Modifier
                         .offset {
+                            val resolvedX = (offsetX.takeIf { it.isFinite() } ?: marginPx).coerceIn(marginPx, maxOffsetX)
+                            val resolvedY = (offsetY.takeIf { it.isFinite() } ?: marginPx).coerceIn(marginPx, maxOffsetY)
                             IntOffset(
-                                offsetX.coerceIn(marginPx, maxOffsetX).roundToInt(),
-                                offsetY.coerceIn(marginPx, maxOffsetY).roundToInt()
+                                resolvedX.roundToInt(),
+                                resolvedY.roundToInt()
                             )
                         }
                         .width(windowWidth)
@@ -312,6 +334,7 @@ fun NexusWorkspaceOverlay(
                             title = "Nexus Deck",
                             posture = posture,
                             statusBanner = statusBanner,
+                            activeAcousticSlot = activeAcousticVault.activeSlot,
                             onCycleSheetDetent = { nexusViewModel.setPosture(NexusOverlayPosture.SWIPE_SHEET_HALF) },
                             onSwitchToFloating = { nexusViewModel.setPosture(NexusOverlayPosture.SWIPE_SHEET_FULL) },
                             onMinimizeToPill = { nexusViewModel.setPosture(NexusOverlayPosture.MINIMIZED_PILL) },
@@ -323,15 +346,19 @@ fun NexusWorkspaceOverlay(
                                 detectDragGestures(
                                     onDrag = { change, dragAmount ->
                                         change.consume()
-                                        offsetX = (offsetX + dragAmount.x).coerceIn(marginPx, maxOffsetX)
-                                        offsetY = (offsetY + dragAmount.y).coerceIn(marginPx, maxOffsetY)
+                                        if (dragAmount.x.isFinite() && dragAmount.y.isFinite()) {
+                                            offsetX = (offsetX + dragAmount.x).coerceIn(marginPx, maxOffsetX)
+                                            offsetY = (offsetY + dragAmount.y).coerceIn(marginPx, maxOffsetY)
+                                        }
                                     },
                                     onDragEnd = {
-                                        AppSettingsManager.setNexusWindowNormalizedOffset(
-                                            context = context,
-                                            normX = offsetX / containerWidthPx,
-                                            normY = offsetY / containerHeightPx
-                                        )
+                                        if (containerWidthPx > 0f && containerHeightPx > 0f) {
+                                            AppSettingsManager.setNexusWindowNormalizedOffset(
+                                                context = context,
+                                                normX = (offsetX / containerWidthPx).coerceIn(0f, 1f),
+                                                normY = (offsetY / containerHeightPx).coerceIn(0f, 1f)
+                                            )
+                                        }
                                     }
                                 )
                             }
@@ -421,18 +448,20 @@ private fun NexusHiddenEdgeSliver(
 @Composable
 private fun FloatingMinimizedPill(
     pendingSyncCount: Int,
+    activeAcousticSlot: com.example.profile.AcousticProfileSlot = com.example.profile.AcousticProfileSlot.GENERAL,
     onExpandSheet: () -> Unit,
     onExpandFloatingWindow: () -> Unit,
     onHideToSliver: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val hideDesc = stringResource(R.string.nexus_hide_tab_desc)
+    val modeBadgeCd = stringResource(R.string.nexus_acoustic_mode_badge_cd, activeAcousticSlot.displayName)
     AnimatedContent(
-        targetState = pendingSyncCount,
+        targetState = pendingSyncCount to activeAcousticSlot,
         transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
         label = "nexus_compact_pill_anim",
         modifier = modifier
-    ) { syncCount ->
+    ) { (syncCount, slotMode) ->
         Surface(
             modifier = Modifier
                 .defaultMinSize(minHeight = 48.dp)
@@ -476,6 +505,23 @@ private fun FloatingMinimizedPill(
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         maxLines = 1
                     )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                        modifier = Modifier
+                            .semantics { contentDescription = modeBadgeCd }
+                            .testTag("nexus_active_acoustic_mode_badge")
+                    ) {
+                        Text(
+                            text = slotMode.shortBadge,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
                     if (syncCount > 0) {
                         Badge(containerColor = MaterialTheme.colorScheme.tertiary) {
                             Text(syncCount.toString(), fontSize = 10.sp)
@@ -506,6 +552,7 @@ private fun NexusWorkspaceHeaderBar(
     title: String,
     posture: NexusOverlayPosture,
     statusBanner: String?,
+    activeAcousticSlot: com.example.profile.AcousticProfileSlot = com.example.profile.AcousticProfileSlot.GENERAL,
     onCycleSheetDetent: () -> Unit,
     onSwitchToFloating: () -> Unit,
     onMinimizeToPill: () -> Unit,
@@ -533,13 +580,30 @@ private fun NexusWorkspaceHeaderBar(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.testTag("nexus_header_acoustic_mode_badge")
+                    ) {
+                        Text(
+                            text = activeAcousticSlot.shortBadge,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
                 if (!statusBanner.isNullOrBlank()) {
                     Text(
                         text = statusBanner,

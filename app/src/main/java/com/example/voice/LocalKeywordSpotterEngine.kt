@@ -245,8 +245,9 @@ object LocalKeywordSpotterEngine {
             }
         }
 
-        // 1. Acoustic energy score respecting active far-field VAD floor (RELAXED_FAR_FIELD = 10 dB)
-        val envMinVadDb = com.example.util.AppSettingsManager.wakeWordEnvironmentPresetState.value.minVadRmsDb
+        // 1. Acoustic energy score respecting active far-field VAD floor + ambient noise offset (industrial fan/AC guard)
+        val envMinVadDb = com.example.util.AppSettingsManager.wakeWordEnvironmentPresetState.value.minVadRmsDb +
+            com.example.util.AppSettingsManager.ambientNoiseFloorOffsetDbState.value
         val energyScore = when {
             rmsDb < envMinVadDb -> (rmsDb / (envMinVadDb * 4f).coerceAtLeast(24f)).coerceIn(0f, 0.25f)
             rmsDb in envMinVadDb..75f -> (0.35f + ((rmsDb - envMinVadDb) / (75f - envMinVadDb).coerceAtLeast(20f)) * 0.65f).coerceIn(0.35f, 1.0f)

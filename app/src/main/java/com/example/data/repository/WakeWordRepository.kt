@@ -388,11 +388,12 @@ class WakeWordRepository(
             val existing = wakeWordDao.getWakeWordByIdSync(id) ?: return@withContext false
             val now = System.currentTimeMillis()
             wakeWordDao.updateWakeWordPhrase(id, clean, now)
-            if (existing.triggerType == TriggerType.CHAT && existing.chatId != null) {
-                val chatWords = wakeWordDao.getChatWakeWordsForChatSync(existing.chatId)
+            val existingChatId = existing.chatId
+            if (existing.triggerType == TriggerType.CHAT && existingChatId != null) {
+                val chatWords = wakeWordDao.getChatWakeWordsForChatSync(existingChatId)
                 // If the primary (first) wake word for this chat was updated, sync back to ChatSession
                 if (chatWords.firstOrNull()?.id == id) {
-                    chatDao?.getChatByIdSync(existing.chatId)?.let { chat ->
+                    chatDao?.getChatByIdSync(existingChatId)?.let { chat ->
                         chatDao.updateChat(chat.copy(wakeWord = clean, lastUpdatedAt = now))
                     }
                 }
@@ -417,11 +418,12 @@ class WakeWordRepository(
     suspend fun deleteWakeWord(wakeWord: WakeWord) = withContext(Dispatchers.IO) {
         try {
             wakeWordDao.deleteWakeWord(wakeWord)
-            if (wakeWord.triggerType == TriggerType.CHAT && wakeWord.chatId != null) {
-                val remaining = wakeWordDao.getChatWakeWordsForChatSync(wakeWord.chatId)
+            val wakeChatId = wakeWord.chatId
+            if (wakeWord.triggerType == TriggerType.CHAT && wakeChatId != null) {
+                val remaining = wakeWordDao.getChatWakeWordsForChatSync(wakeChatId)
                 if (remaining.isNotEmpty()) {
                     val nextPrimary = remaining.first().phrase
-                    chatDao?.getChatByIdSync(wakeWord.chatId)?.let { chat ->
+                    chatDao?.getChatByIdSync(wakeChatId)?.let { chat ->
                         chatDao.updateChat(chat.copy(wakeWord = nextPrimary, lastUpdatedAt = System.currentTimeMillis()))
                     }
                 }
@@ -438,11 +440,12 @@ class WakeWordRepository(
         try {
             val existing = wakeWordDao.getWakeWordByIdSync(id)
             wakeWordDao.deleteWakeWordById(id)
-            if (existing?.triggerType == TriggerType.CHAT && existing.chatId != null) {
-                val remaining = wakeWordDao.getChatWakeWordsForChatSync(existing.chatId)
+            val existingChatId = existing?.chatId
+            if (existing?.triggerType == TriggerType.CHAT && existingChatId != null) {
+                val remaining = wakeWordDao.getChatWakeWordsForChatSync(existingChatId)
                 if (remaining.isNotEmpty()) {
                     val nextPrimary = remaining.first().phrase
-                    chatDao?.getChatByIdSync(existing.chatId)?.let { chat ->
+                    chatDao?.getChatByIdSync(existingChatId)?.let { chat ->
                         chatDao.updateChat(chat.copy(wakeWord = nextPrimary, lastUpdatedAt = System.currentTimeMillis()))
                     }
                 }

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,11 +22,18 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -46,12 +56,17 @@ import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Sync
@@ -68,14 +83,22 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import com.example.R
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -200,7 +223,7 @@ fun CollapsibleSection(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     chats: List<ChatSession>,
@@ -232,6 +255,8 @@ fun HomeScreen(
     onDeleteChat: (Long) -> Unit,
     onSetDefaultWakeChat: (Long) -> Unit,
     onOpenWakeSettings: () -> Unit,
+    onOpenNeuralVoicesSettings: () -> Unit = {},
+    onOpenCustomDictationSettings: () -> Unit = {},
     onOpenImportDialog: () -> Unit,
     onOpenCouplerDialog: () -> Unit = {},
     onToggleChatTimer: (Long) -> Unit = {},
@@ -286,7 +311,11 @@ fun HomeScreen(
     onOpenBufferBridgeDialog: () -> Unit = {},
     onOpenSyncCompanionRelay: () -> Unit = {},
     onOpenCloudBackupVault: () -> Unit = {},
-    onOpenVoxBridgeStudio: () -> Unit = {},
+    onOpenTasksWindow: () -> Unit = {},
+    onOpenRedditStudio: () -> Unit = {},
+    onOpenRedditWatcher: () -> Unit = {},
+    cleanMainScreenModeEnabled: Boolean = false,
+    onToggleCleanMode: (Boolean) -> Unit = {},
     onClearChatThread: (Long) -> Unit = {},
     externalSelectedCategoryFilter: String? = null,
     onSelectCategoryFilter: ((String?) -> Unit)? = null,
@@ -320,6 +349,8 @@ fun HomeScreen(
     onSwitchProfile: ((chatId: Long, openChat: Boolean) -> Unit)? = null,
     geminiModelTier: com.example.util.GeminiModelTier? = null,
     onSetGeminiModelTier: ((com.example.util.GeminiModelTier) -> Unit)? = null,
+    geminiProcessingMode: com.example.util.GeminiProcessingMode? = null,
+    onSetGeminiProcessingMode: ((com.example.util.GeminiProcessingMode) -> Unit)? = null,
     onVoiceToTextSearch: (() -> Unit)? = null,
     isVoiceToTextActive: Boolean = false,
     voiceToTextLiveTranscript: String = "",
@@ -330,11 +361,20 @@ fun HomeScreen(
     onCloseWakeRadar: (() -> Unit)? = null,
     isAnalyticsDrawerOpen: Boolean? = null,
     onToggleAnalyticsDrawer: (() -> Unit)? = null,
-    onCloseAnalyticsDrawer: (() -> Unit)? = null
+    onCloseAnalyticsDrawer: (() -> Unit)? = null,
+    isCloudSyncFlushing: Boolean = false,
+    onFlushToCloud: () -> Unit = onSyncNow,
+    activateTextInputEvent: Long = 0L,
+    voiceActivityState: com.example.voice.VoiceActivityIndicatorState? = null,
+    onToggleActivityListening: (() -> Unit)? = null,
+    onCancelPendingActivityConfirmation: () -> Unit = {},
+    onOpenVoiceDiagnostics: () -> Unit = onNavigateToDiagnostics
 ) {
     val context = LocalContext.current
     val globalGeminiModelTier by com.example.util.AppSettingsManager.geminiModelTier.collectAsState()
     val effectiveGeminiModelTier = geminiModelTier ?: globalGeminiModelTier
+    val globalGeminiProcessingMode by com.example.util.AppSettingsManager.geminiProcessingMode.collectAsState()
+    val effectiveGeminiProcessingMode = geminiProcessingMode ?: globalGeminiProcessingMode
     val globalOfflineQueueing by com.example.util.AppSettingsManager.offlineQuestQueueingEnabled.collectAsState()
     val effectiveOfflineCacheMode = offlineQuestQueueingEnabled ?: globalOfflineQueueing
     val lowPowerMode by com.example.util.AppSettingsManager.lowPowerModeEnabled.collectAsState()
@@ -362,6 +402,7 @@ fun HomeScreen(
     // never reset by RMS, heartbeat, or route changes.
     var localWakeRadarOpen by rememberSaveable { mutableStateOf(false) }
     var localAnalyticsDrawerOpen by rememberSaveable { mutableStateOf(false) }
+    var localAnalyticsDrawerOpenedEpochMs by rememberSaveable { mutableStateOf(0L) }
     val effectiveWakeRadarOpen = isWakeRadarOpen ?: localWakeRadarOpen
     val effectiveAnalyticsDrawerOpen = isAnalyticsDrawerOpen ?: localAnalyticsDrawerOpen
     val toggleWakeRadarAction: () -> Unit = {
@@ -382,20 +423,39 @@ fun HomeScreen(
         if (onToggleAnalyticsDrawer != null) {
             onToggleAnalyticsDrawer()
         } else {
-            localAnalyticsDrawerOpen = !localAnalyticsDrawerOpen
+            val now = System.currentTimeMillis()
+            if (!localAnalyticsDrawerOpen) {
+                localAnalyticsDrawerOpen = true
+                localAnalyticsDrawerOpenedEpochMs = now
+            } else {
+                if (now - localAnalyticsDrawerOpenedEpochMs >= 350L) {
+                    localAnalyticsDrawerOpen = false
+                }
+            }
         }
     }
     val closeAnalyticsDrawerAction: () -> Unit = {
         if (onCloseAnalyticsDrawer != null) {
             onCloseAnalyticsDrawer()
         } else {
-            localAnalyticsDrawerOpen = false
+            val now = System.currentTimeMillis()
+            if (now - localAnalyticsDrawerOpenedEpochMs >= 350L) {
+                localAnalyticsDrawerOpen = false
+            }
         }
     }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showClearThreadPickerDialog by remember { mutableStateOf(false) }
     val homeListState = rememberLazyListState()
     var isHomeSearchFocused by remember { mutableStateOf(false) }
+    val homeSearchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    androidx.compose.runtime.LaunchedEffect(activateTextInputEvent) {
+        if (activateTextInputEvent > 0L) {
+            runCatching { homeSearchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
     val isNexusTabVisible by com.example.util.AppSettingsManager.nexusTabVisible.collectAsState()
     val isChatProfileTabVisible by com.example.util.AppSettingsManager.chatProfileTabVisible.collectAsState()
     val isChatProfileTabPinned by com.example.util.AppSettingsManager.chatProfileTabPinned.collectAsState()
@@ -577,16 +637,45 @@ fun HomeScreen(
     }
 
     val hasGlobalDrawerHost = com.example.ui.components.LocalHasGlobalDrawerHost.current
+    val globalDrawerActions = com.example.ui.components.LocalGlobalDrawerActions.current
     val isStandaloneLeftDrawerOpen by com.example.ui.components.GlobalDrawerController.isLeftNavDrawerOpen.collectAsState()
+    val isRightQuickDrawerOpen by com.example.ui.components.GlobalDrawerController.isRightQuickActionDrawerOpen.collectAsState()
+    val anyGlobalDrawerOpen = isStandaloneLeftDrawerOpen ||
+        isRightQuickDrawerOpen ||
+        globalDrawerActions.isLeftNavDrawerOpen ||
+        globalDrawerActions.isRightQuickActionDrawerOpen
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BackHandler(enabled = effectiveWakeRadarOpen && !anyGlobalDrawerOpen) {
+        closeWakeRadarAction()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onKeyEvent { keyEvent ->
+                if (!isHomeSearchFocused &&
+                    com.example.ui.components.isPlainEnterKey(keyEvent) &&
+                    keyEvent.nativeKeyEvent.repeatCount == 0
+                ) {
+                    if (keyEvent.type == KeyEventType.KeyDown) {
+                        runCatching { homeSearchFocusRequester.requestFocus() }
+                        keyboardController?.show()
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+    ) {
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 TopAppBar(
                     navigationIcon = {
-                        com.example.ui.components.TopBarLeftNavDrawerButton()
+                        Box(modifier = Modifier.padding(end = 4.dp)) {
+                            com.example.ui.components.TopBarLeftNavDrawerButton()
+                        }
                     },
                     title = {
                         Row(
@@ -614,39 +703,29 @@ fun HomeScreen(
                             Column {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
                                         text = "Gemini Wake",
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        maxLines = 1
-                                    )
-                                    com.example.ui.components.TopBarSyncModeStatusIndicator(
-                                        isOfflineCacheMode = effectiveOfflineCacheMode,
-                                        pendingQueuedCount = pendingOfflineSyncCount,
-                                        onToggleMode = {
-                                            if (onToggleOfflineQuestQueueing != null) {
-                                                onToggleOfflineQuestQueueing()
-                                            } else {
-                                                val next = !effectiveOfflineCacheMode
-                                                com.example.util.AppSettingsManager.setOfflineQuestQueueingEnabled(context, next)
-                                                com.example.game.AdventureEngine.playSyncModeSwitchHaptic(context, next)
-                                            }
-                                        },
-                                        testTag = "top_bar_sync_mode_indicator"
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                 }
                                 Text(
                                     text = when {
                                         lowPowerMode -> "Low Power Mode • UI Mic Ready"
                                         isSleepMode -> "Sleep mode"
-                                        isListening || isHandsFreeActive -> "Hands-Free Active"
+                                        isListening -> "Hands-Free Active"
+                                        isHandsFreeActive -> "Reconnecting / Paused"
                                         else -> "Standby"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = when {
                                         lowPowerMode -> Color(0xFFF59E0B)
-                                        (isListening || isHandsFreeActive) && !isSleepMode -> Color(0xFF10B981)
+                                        isListening && !isSleepMode -> Color(0xFF10B981)
+                                        isHandsFreeActive && !isSleepMode -> Color(0xFFF59E0B)
                                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                     maxLines = 1
@@ -655,18 +734,12 @@ fun HomeScreen(
                         }
                     },
                     actions = {
-                        com.example.voxbridge.ui.LiveGeminiRoutePill(
-                            networkState = networkState,
-                            compact = true,
-                            testTag = "home_top_gemini_route_pill",
-                            modifier = Modifier.padding(end = 4.dp)
-                        )
-
-                        // Prominent Hands-Free Radar Toggle Pill bound directly to audioRmsDb
+                        // Prominent Hands-Free Radar Toggle Pill bound directly to live listening & audioRmsDb
                         com.example.ui.components.TopBarHandsFreeRadarPill(
-                            isActive = (isHandsFreeActive || isListening) && !isSleepMode,
+                            isActive = isListening && !isSleepMode,
                             audioRmsDb = audioRmsDb,
                             isSleepMode = isSleepMode,
+                            isToggleEnabled = isHandsFreeActive && !isSleepMode,
                             onToggle = {
                                 if (isSleepMode) {
                                     onExitSleepMode()
@@ -674,6 +747,7 @@ fun HomeScreen(
                                     onToggleListening()
                                 }
                             },
+                            modifier = Modifier.widthIn(min = 48.dp, max = 84.dp),
                             testTagPrefix = "home"
                         )
 
@@ -710,6 +784,18 @@ fun HomeScreen(
                                 imageVector = Icons.Default.Settings,
                                 contentDescription = "Wake Word & Sensitivity Settings",
                                 tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        // Clean Mode Toggle Button (Always visible >= 48.dp)
+                        IconButton(
+                            onClick = { onToggleCleanMode(!cleanMainScreenModeEnabled) },
+                            modifier = Modifier.size(48.dp).testTag("clean_mode_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (cleanMainScreenModeEnabled) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Toggle main screen UI overlays",
+                                tint = if (cleanMainScreenModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
@@ -810,6 +896,21 @@ fun HomeScreen(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Google Workspace Tasks Window") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("home_menu_google_tasks"),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenTasksWindow()
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Wake Radar Panel") },
                                     leadingIcon = {
                                         Icon(
@@ -846,6 +947,36 @@ fun HomeScreen(
                                     onClick = {
                                         showOverflowMenu = false
                                         onNavigateToWakeWordStudio()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.side_nav_reddit_studio_label)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Edit,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("home_menu_reddit_studio"),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenRedditStudio()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.side_nav_reddit_watcher_label)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Notifications,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("home_menu_reddit_watcher"),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenRedditWatcher()
                                     }
                                 )
                                 if (onNavigateToVoiceInteractionHistory != null) {
@@ -1001,6 +1132,60 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        val effectiveHomeActivityState = voiceActivityState
+                            ?: com.example.voice.VoiceActivityStateResolver.resolve(
+                                isHandsFreeEnabled = isHandsFreeActive,
+                                isListening = isListening,
+                                isSleepMode = isSleepMode,
+                                isNetworkConnected = networkState != NetworkConnectionState.OFFLINE,
+                                audioRmsDb = audioRmsDb
+                            )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f, fill = false),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                com.example.ui.components.TopBarVoiceActivityBadge(
+                                    activityState = effectiveHomeActivityState,
+                                    onToggleListening = {
+                                        if (onToggleActivityListening != null) {
+                                            onToggleActivityListening()
+                                        } else {
+                                            onToggleListening()
+                                        }
+                                    },
+                                    onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
+                                    onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
+                                    testTag = "home_top_bar_voice_activity_badge"
+                                )
+                                com.example.ui.components.TopBarSyncModeStatusIndicator(
+                                    isOfflineCacheMode = effectiveOfflineCacheMode,
+                                    pendingQueuedCount = pendingOfflineSyncCount,
+                                    onToggleMode = {
+                                        if (onToggleOfflineQuestQueueing != null) {
+                                            onToggleOfflineQuestQueueing()
+                                        } else {
+                                            val next = !effectiveOfflineCacheMode
+                                            com.example.util.AppSettingsManager.setOfflineQuestQueueingEnabled(context, next)
+                                            com.example.game.AdventureEngine.playSyncModeSwitchHaptic(context, next)
+                                        }
+                                    },
+                                    testTag = "top_bar_sync_mode_indicator"
+                                )
+                            }
+                            com.example.ui.components.CollapsibleSyncNowPill(
+                                isFlushing = isCloudSyncFlushing,
+                                onFlush = onFlushToCloud,
+                                testTag = "home_top_bar_sync_now_button"
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1142,6 +1327,7 @@ fun HomeScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .focusRequester(homeSearchFocusRequester)
                                 .onFocusChanged { focusState ->
                                     isHomeSearchFocused = focusState.isFocused
                                     onTextInputFocusChanged(focusState.isFocused)
@@ -1253,7 +1439,7 @@ fun HomeScreen(
                     availableCategories = availableCategories
                 )
 
-                // 2b. Mutually Exclusive Gemini Model Configuration Dropdown Bar
+                // 2b. Quick-Access Online/Offline Mode Toggle & Gemini Model Tier Bar
                 com.example.ui.components.HomeGeminiModelTierDropdownBar(
                     selectedTier = effectiveGeminiModelTier,
                     onSelectTier = { selected ->
@@ -1261,6 +1447,14 @@ fun HomeScreen(
                             onSetGeminiModelTier(selected)
                         } else {
                             com.example.util.AppSettingsManager.setGeminiModelTier(context, selected)
+                        }
+                    },
+                    selectedProcessingMode = effectiveGeminiProcessingMode,
+                    onSelectProcessingMode = { mode ->
+                        if (onSetGeminiProcessingMode != null) {
+                            onSetGeminiProcessingMode(mode)
+                        } else {
+                            com.example.util.AppSettingsManager.setGeminiProcessingMode(context, mode)
                         }
                     }
                 )
@@ -1327,14 +1521,23 @@ fun HomeScreen(
                         networkState = networkState,
                         onRefreshNetwork = onRefreshNetwork
                     )
+                    val bottomStatusColor = when {
+                        lowPowerMode -> Color(0xFFF59E0B)
+                        isSleepMode -> MaterialTheme.colorScheme.onSurfaceVariant
+                        isListening -> Color(0xFF10B981)
+                        isHandsFreeActive -> Color(0xFFF59E0B)
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     Text(
                         text = when {
+                            lowPowerMode -> "Low Power Mode (Mic Paused)"
                             isSleepMode -> "Sleep Mode (Paused)"
-                            isListening || isHandsFreeActive -> "Wake Radar Active (${audioRmsDb.toInt()} dB)"
+                            isListening -> "Wake Radar Active (${audioRmsDb.toInt()} dB)"
+                            isHandsFreeActive -> "Wake Radar Reconnecting…"
                             else -> "Wake Radar Standby"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = bottomStatusColor
                     )
                 }
             }
@@ -1379,32 +1582,7 @@ fun HomeScreen(
                 val activeWakePhraseForIndicator = savedWakeWordForIndicator.ifBlank {
                     chats.firstOrNull { it.isDefaultWakeChat }?.wakeWord ?: "Hey Gemini"
                 }
-                val isHomeWakeListening = (isListening || isHandsFreeActive) && !isSleepMode && !lowPowerMode
-                com.example.ui.components.WakeWordScreenPulseAnimation(
-                    isActivelyListening = isHomeWakeListening,
-                    activeWakePhrase = activeWakePhraseForIndicator,
-                    audioRmsDb = audioRmsDb,
-                    pollingIntervalMs = pollingMsForIndicator,
-                    testTag = "home_wake_word_screen_pulse_animation"
-                )
-                com.example.ui.components.WakeWordGlowingStatusWidget(
-                    isActivelyListening = isHomeWakeListening,
-                    activeWakePhrase = activeWakePhraseForIndicator,
-                    screenOffBatterySaverEnabled = screenOffSaverForIndicator,
-                    pollingIntervalMs = pollingMsForIndicator,
-                    hideWhenInactive = true,
-                    testTag = "home_wake_word_glowing_status_widget",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                )
-                com.example.ui.components.MicrophoneWakeWordListeningIndicator(
-                    isMicrophoneActiveAndListening = isHomeWakeListening,
-                    activeWakePhrase = activeWakePhraseForIndicator,
-                    audioRmsDb = audioRmsDb,
-                    lastHeardText = lastHeardText,
-                    hideWhenInactive = true,
-                    onToggleMicrophone = onToggleListening,
-                    testTag = "home_microphone_wake_word_listening_indicator"
-                )
+                val isHomeWakeListening = isListening && !isSleepMode && !lowPowerMode
 
                 // Independent Latched Panel 1: Wake Word Radar Panel (never auto-closed by RMS/heartbeat or backdrop taps)
                 AnimatedVisibility(
@@ -1425,6 +1603,8 @@ fun HomeScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(max = 280.dp)
+                                .verticalScroll(rememberScrollState())
                                 .padding(bottom = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1450,13 +1630,13 @@ fun HomeScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
-                                        contentDescription = "Close Wake Word Radar Panel"
+                                        contentDescription = stringResource(R.string.home_wake_radar_close_desc)
                                     )
                                 }
                             }
 
                             WakeWordListeningStatusBanner(
-                                isListening = isListening && !isSleepMode,
+                                isListening = isListening && !isSleepMode && !lowPowerMode,
                                 audioRmsDb = audioRmsDb,
                                 activeWakePhrase = chats.firstOrNull { it.isDefaultWakeChat }?.wakeWord ?: "Hey Gemini",
                                 lastHeardText = lastHeardText,
@@ -1465,7 +1645,8 @@ fun HomeScreen(
 
                             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
                                 WakeWordRadarCard(
-                                    isListening = (isHandsFreeActive || isListening) && !isSleepMode,
+                                    isListening = isListening && !isSleepMode && !lowPowerMode,
+                                    isHandsFreeActive = isHandsFreeActive && !isSleepMode && !lowPowerMode,
                                     audioRmsDb = audioRmsDb,
                                     statusMessage = statusMessage,
                                     lastHeardText = lastHeardText,
@@ -1476,17 +1657,38 @@ fun HomeScreen(
                                 )
                             }
 
-                            Row(
+                            FlowRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 2.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                androidx.compose.material3.FilledTonalButton(
+                                FilledTonalButton(
+                                    onClick = onOpenWakeSettings,
+                                    modifier = Modifier
+                                        .testTag("home_wake_radar_settings_button")
+                                        .minimumInteractiveComponentSize()
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.home_wake_radar_settings_button),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                FilledTonalButton(
                                     onClick = onNavigateToWakeWordStudio,
                                     modifier = Modifier
-                                        .weight(1f)
                                         .testTag("open_wake_word_studio_button")
                                         .minimumInteractiveComponentSize()
                                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
@@ -1498,7 +1700,12 @@ fun HomeScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Wake Studio", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        text = stringResource(R.string.home_wake_radar_studio_button),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
 
                                 androidx.compose.material3.OutlinedButton(
@@ -1517,7 +1724,9 @@ fun HomeScreen(
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = if (isSleepMode) "Wake Up" else "Sleep",
-                                        style = MaterialTheme.typography.labelMedium
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -1628,8 +1837,39 @@ fun HomeScreen(
                                         )
                                     }
                                     if (!userEmail.isNullOrBlank() || !userDisplayName.isNullOrBlank()) {
+                                        var showHomeSignOutConfirmDialog by remember { mutableStateOf(false) }
+                                        if (showHomeSignOutConfirmDialog) {
+                                            AlertDialog(
+                                                onDismissRequest = { showHomeSignOutConfirmDialog = false },
+                                                modifier = Modifier.testTag("home_confirm_sign_out_dialog"),
+                                                title = { Text("Sign Out of Google Account?") },
+                                                text = {
+                                                    Text("Cloud sync will pause until you sign back in. Local Room conversations and wake words remain saved on this device.")
+                                                },
+                                                confirmButton = {
+                                                    Button(
+                                                        onClick = {
+                                                            showHomeSignOutConfirmDialog = false
+                                                            onSignOut()
+                                                        },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                                        modifier = Modifier.testTag("home_confirm_sign_out_button")
+                                                    ) {
+                                                        Text("Sign Out")
+                                                    }
+                                                },
+                                                dismissButton = {
+                                                    TextButton(
+                                                        onClick = { showHomeSignOutConfirmDialog = false },
+                                                        modifier = Modifier.testTag("home_cancel_sign_out_button")
+                                                    ) {
+                                                        Text("Cancel")
+                                                    }
+                                                }
+                                            )
+                                        }
                                         IconButton(
-                                            onClick = onSignOut,
+                                            onClick = { showHomeSignOutConfirmDialog = true },
                                             modifier = Modifier
                                                 .testTag("google_sign_out_button")
                                                 .minimumInteractiveComponentSize()
@@ -1680,6 +1920,52 @@ fun HomeScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (!effectiveWakeRadarOpen) {
+                        item(key = "home_wake_status_indicators") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                com.example.ui.components.WakeWordScreenPulseAnimation(
+                                    isActivelyListening = isHomeWakeListening,
+                                    activeWakePhrase = activeWakePhraseForIndicator,
+                                    audioRmsDb = audioRmsDb,
+                                    pollingIntervalMs = pollingMsForIndicator,
+                                    testTag = "home_wake_word_screen_pulse_animation"
+                                )
+                                com.example.ui.components.WakeWordGlowingStatusWidget(
+                                    isActivelyListening = isHomeWakeListening,
+                                    activeWakePhrase = activeWakePhraseForIndicator,
+                                    screenOffBatterySaverEnabled = screenOffSaverForIndicator,
+                                    pollingIntervalMs = pollingMsForIndicator,
+                                    hideWhenInactive = true,
+                                    testTag = "home_wake_word_glowing_status_widget",
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                )
+                                com.example.ui.components.MicrophoneWakeWordListeningIndicator(
+                                    isMicrophoneActiveAndListening = isHomeWakeListening,
+                                    activeWakePhrase = activeWakePhraseForIndicator,
+                                    audioRmsDb = audioRmsDb,
+                                    lastHeardText = lastHeardText,
+                                    hideWhenInactive = true,
+                                    onToggleMicrophone = onToggleListening,
+                                    testTag = "home_microphone_wake_word_listening_indicator"
+                                )
+                                com.example.ui.components.SubtleWakeWordRespondingIndicator(
+                                    isActivelyListening = isHomeWakeListening,
+                                    audioRmsDb = audioRmsDb,
+                                    isWakeWordResponding = lastHeardText.isNotBlank(),
+                                    testTag = "home_subtle_wake_word_responding_indicator",
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                )
+                                com.example.ui.components.VoiceGestureReactiveIndicator(
+                                    testTag = "home_voice_gesture_reactive_indicator",
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
                     if (effectiveAnalyticsDrawerOpen) {
                         item(key = "wake_session_bar_chart_dashboard") {
                             WakeWordSessionBarChartCard(
@@ -1934,19 +2220,27 @@ fun HomeScreen(
                 when (targetScreen) {
                     is com.example.Screen.Home -> Unit
                     is com.example.Screen.Settings -> onNavigateToSettings()
+                    is com.example.Screen.WakeWordSettings -> onOpenWakeSettings()
+                    is com.example.Screen.WakeWordCalibration -> onOpenWakeSettings()
+                    is com.example.Screen.NeuralVoicesSettings -> onOpenNeuralVoicesSettings()
+                    is com.example.Screen.CustomDictationSettings -> onOpenCustomDictationSettings()
                     is com.example.Screen.WakeWordStudio -> onNavigateToWakeWordStudio()
                     is com.example.Screen.History -> onNavigateToHistory()
                     is com.example.Screen.VoiceInteractionHistory ->
                         (onNavigateToVoiceInteractionHistory ?: onNavigateToHistory).invoke()
                     is com.example.Screen.DiagnosticLog -> onNavigateToDiagnostics()
                     is com.example.Screen.CloudBackupVault -> onOpenCloudBackupVault()
-                    is com.example.Screen.VoxBridgeStudio -> onOpenVoxBridgeStudio()
+                    is com.example.Screen.TasksWindow -> onOpenTasksWindow()
+                    is com.example.Screen.RedditPostStudio -> onOpenRedditStudio()
+                    is com.example.Screen.RedditWatchedPosts -> onOpenRedditWatcher()
                     is com.example.Screen.Chat -> onSelectChat(targetScreen.chatId)
                 }
             },
             onQuitExit = onPowerExit,
             onDismiss = { com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer() },
-            signedInEmailOverride = userEmail
+            signedInEmailOverride = userEmail,
+            onOpenCloudBackupVault = onOpenCloudBackupVault,
+            onOpenTasksWindow = onOpenTasksWindow
         )
     }
     }
@@ -1955,6 +2249,7 @@ fun HomeScreen(
 
 
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WakeWordRadarCard(
     isListening: Boolean,
@@ -1962,47 +2257,65 @@ fun WakeWordRadarCard(
     statusMessage: String,
     lastHeardText: String,
     onToggleListening: () -> Unit,
-    onOpenWakeSettings: () -> Unit
+    onOpenWakeSettings: () -> Unit,
+    isHandsFreeActive: Boolean = isListening
 ) {
+    val isReconnecting = !isListening && isHandsFreeActive
+    val activeAccent = Color(0xFF10B981)
+    val reconnectingAccent = Color(0xFFF59E0B)
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 56.dp)
             .testTag("wake_word_radar_card"),
         shape = RoundedCornerShape(26.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
         ),
-        border = if (isListening) {
-            androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
-        } else null,
+        border = when {
+            isListening -> androidx.compose.foundation.BorderStroke(1.5.dp, activeAccent.copy(alpha = 0.55f))
+            isReconnecting -> androidx.compose.foundation.BorderStroke(1.5.dp, reconnectingAccent.copy(alpha = 0.55f))
+            else -> null
+        },
         onClick = onOpenWakeSettings
     ) {
         Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // 1. Status Section
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(0.8f)) {
+            // 1. Status Section (Routes to Screen.WakeWordSettings on card tap)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Box(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isListening) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outline
+                            when {
+                                isListening -> activeAccent
+                                isReconnecting -> reconnectingAccent
+                                else -> MaterialTheme.colorScheme.outline
+                            }
                         )
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f, fill = false)) {
                     Text(
-                        text = if (isListening) "RADAR ACTIVE" else "RADAR PAUSED",
+                        text = when {
+                            isListening -> stringResource(R.string.wake_radar_card_active_label)
+                            isReconnecting -> stringResource(R.string.wake_radar_card_reconnecting_label)
+                            else -> stringResource(R.string.wake_radar_card_paused_label)
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
-                        color = if (isListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        color = when {
+                            isListening -> activeAccent
+                            isReconnecting -> reconnectingAccent
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (lastHeardText.isNotBlank() && isListening) {
                         Text(
@@ -2010,14 +2323,19 @@ fun WakeWordRadarCard(
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis
                         )
                     } else {
                         Text(
-                            text = "Say wake phrase to jump to chat",
+                            text = if (isReconnecting) {
+                                stringResource(R.string.wake_radar_card_reconnecting_hint)
+                            } else {
+                                stringResource(R.string.wake_radar_card_settings_hint)
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            maxLines = 1
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -2027,38 +2345,86 @@ fun WakeWordRadarCard(
             VoiceWaveformVisualizer(
                 isListening = isListening,
                 audioRmsDb = audioRmsDb,
-                modifier = Modifier.weight(1.2f).padding(horizontal = 8.dp),
+                modifier = Modifier.weight(0.95f).padding(horizontal = 6.dp),
                 height = 24.dp,
                 barCount = 18
             )
 
-            // 3. Toggle Button Section (with 400ms click debounce)
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                modifier = Modifier
+                    .size(18.dp)
+                    .padding(end = 2.dp)
+            )
+
+            // 3. Toggle Button Section (primary color + secondary highlight ring, 48dp touch target, RECORD_AUDIO permission gate & long-press sheet)
+            val hudExtendedColors = com.example.ui.theme.LocalGemiExtendedColors.current
             var lastHudClickAtMs by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
             val currentOnToggleListening by androidx.compose.runtime.rememberUpdatedState(onToggleListening)
-            IconButton(
-                onClick = {
-                    val now = System.currentTimeMillis()
-                    if (lastHudClickAtMs > 0L && (now - lastHudClickAtMs) < com.example.ui.components.MIN_RADAR_PILL_CLICK_DEBOUNCE_MS) {
-                        return@IconButton
-                    }
-                    lastHudClickAtMs = now
-                    currentOnToggleListening()
-                },
+            val hudMicPermController = com.example.ui.components.rememberPrimaryMicPermissionController(
+                onGrantedTap = { currentOnToggleListening() }
+            )
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
+                    .minimumInteractiveComponentSize()
                     .clip(CircleShape)
-                    .background(
-                        if (isListening) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f)
-                        else MaterialTheme.colorScheme.primary
+                    .combinedClickable(
+                        onClick = {
+                            val now = System.currentTimeMillis()
+                            if (lastHudClickAtMs > 0L && (now - lastHudClickAtMs) < com.example.ui.components.MIN_RADAR_PILL_CLICK_DEBOUNCE_MS) {
+                                return@combinedClickable
+                            }
+                            lastHudClickAtMs = now
+                            if (isListening || isReconnecting) {
+                                currentOnToggleListening()
+                            } else {
+                                hudMicPermController.onMicTap()
+                            }
+                        },
+                        onLongClick = { hudMicPermController.onMicLongPress() }
                     )
                     .testTag("toggle_listening_hud_button")
             ) {
-                Icon(
-                    imageVector = if (isListening) Icons.Default.MicOff else Icons.Default.Mic,
-                    contentDescription = null,
-                    tint = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                isListening -> MaterialTheme.colorScheme.errorContainer
+                                isReconnecting -> reconnectingAccent.copy(alpha = 0.2f)
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            color = when {
+                                isListening -> hudExtendedColors.wakeWordHighlight
+                                isReconnecting -> reconnectingAccent
+                                else -> hudExtendedColors.micHighlightRing
+                            },
+                            shape = CircleShape
+                        )
+                ) {
+                    Icon(
+                        imageVector = if (isListening || isReconnecting) Icons.Default.MicOff else Icons.Default.Mic,
+                        contentDescription = when {
+                            isListening || isReconnecting -> "Pause Radar Listening"
+                            !hudMicPermController.isMicPermissionGranted -> "Grant Microphone Permission"
+                            else -> "Enable Radar Listening"
+                        },
+                        tint = when {
+                            isListening -> MaterialTheme.colorScheme.error
+                            isReconnecting -> reconnectingAccent
+                            else -> MaterialTheme.colorScheme.onPrimary
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
@@ -2310,7 +2676,7 @@ fun ChatSessionCard(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = chat.summary,
+                                text = chat.summary.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
@@ -2322,24 +2688,30 @@ fun ChatSessionCard(
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val cardExtendedColors = com.example.ui.theme.LocalGemiExtendedColors.current
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .border(
+                                    width = 1.dp,
+                                    color = cardExtendedColors.wakeWordHighlight.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(6.dp)
+                                )
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     imageVector = Icons.Default.Mic,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = cardExtendedColors.wakeWordHighlight,
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "\"${chat.wakeWord}\"",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }

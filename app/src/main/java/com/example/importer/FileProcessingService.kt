@@ -160,71 +160,140 @@ class FileProcessingService : Service() {
         var extractedStatus = "Context ready"
         var extractedError: String? = null
         try {
-            val fileName = resolveFileName(applicationContext, uri)
+            val meta = com.example.media.MediaAttachmentManager.queryDisplayNameAndSize(applicationContext, uri)
+            val fileName = meta.displayName
             val rawMimeType = resolveMimeType(applicationContext, uri, fileName)
-            val bytes = applicationContext.contentResolver.openInputStream(uri)?.use { stream ->
-                stream.readBytes()
-            } ?: ByteArray(0)
-            val isPdf = com.example.cache.ChatMemoryBufferManager.isPdfAttachment(fileName, rawMimeType, uri.toString()) ||
-                com.example.cache.ChatMemoryBufferManager.hasPdfMagicHeader(bytes)
-            val mimeType = if (isPdf) "application/pdf" else rawMimeType
+            val isMediaOrAudio = rawMimeType.startsWith("image/", ignoreCase = true) ||
+                rawMimeType.startsWith("video/", ignoreCase = true) ||
+                rawMimeType.startsWith("audio/", ignoreCase = true)
 
-            if (isPdf && bytes.size > com.example.cache.ChatMemoryBufferManager.MAX_INLINE_MULTIMODAL_BYTES) {
-                extractedError = "PDF ($fileName) exceeds Gemini's 20 MB inline multimodal limit."
-                extractedStatus = extractedError
-                showToastOnMain(extractedError)
+            when (val earlyCheck = com.example.media.DocumentTextExtractor.validateMetadataEarly(
+                fileName = fileName,
+                mimeType = rawMimeType,
+                reportedSizeBytes = meta.reportedSizeBytes,
+                isMediaOrAudio = isMediaOrAudio
+            )) {
+                is com.example.media.DocumentValidationResult.Rejected -> {
+                    extractedError = earlyCheck.reason
+                    extractedStatus = earlyCheck.reason
+                    showToastOnMain(earlyCheck.reason)
+                    return@withContext
+                }
+                com.example.media.DocumentValidationResult.Valid -> Unit
+            }
+
+            val isLikelyPdf = com.example.cache.ChatMemoryBufferManager.isPdfAttachment(fileName, rawMimeType, uri.toString())
+            val maxAllowedBytes = when {
+                isLikelyPdf -> com.example.cache.ChatMemoryBufferManager.MAX_INLINE_MULTIMODAL_BYTES.toLong()
+                isMediaOrAudio -> 64L * 1024L * 1024L
+                else -> com.example.media.DocumentTextExtractor.MAX_NON_PDF_DOCUMENT_BYTES
+            }
+
+            val copyResult = kotlinx.coroutines.withTimeoutOrNull(com.example.media.DocumentTextExtractor.STREAM_COPY_TIMEOUT_MS) {
+                com.example.media.MediaAttachmentManager.copyUriToPrivateCacheBounded(
+                    context = applicationContext,
+                    uri = uri,
+                    originalFileName = fileName,
+                    maxBytes = maxAllowedBytes
+                )
+            } ?: run {
+                val err = "Timed out reading $fileName from storage provider."
+                extractedError = err
+                extractedStatus = err
+                showToastOnMain(err)
                 return@withContext
             }
 
-            val extractedText = if (isPdf) "" else extractReadableText(uri, bytes, mimeType)
+            val (cachedUri, headerBytes, _) = when (copyResult) {
+                is com.example.media.CachedCopyResult.Success -> Triple(copyResult.uri, copyResult.headerBytes, copyResult.byteCount)
+                is com.example.media.CachedCopyResult.TooLarge -> {
+                    val maxMb = copyResult.limitBytes / (1024L * 1024L)
+                    val err = "$fileName exceeds the $maxMb MB attachment limit."
+                    extractedError = err
+                    extractedStatus = err
+                    showToastOnMain(err)
+                    return@withContext
+                }
+                is com.example.media.CachedCopyResult.Error -> {
+                    val err = "Could not read $fileName: ${copyResult.message}"
+                    extractedError = err
+                    extractedStatus = err
+                    showToastOnMain(err)
+                    return@withContext
+                }
+            }
 
-            if (bytes.isNotEmpty() || extractedText.isNotBlank()) {
+            val isPdf = isLikelyPdf || com.example.cache.ChatMemoryBufferManager.hasPdfMagicHeader(headerBytes)
+            val mimeType = if (isPdf) "application/pdf" else rawMimeType
+
+            when (val headerCheck = com.example.media.DocumentTextExtractor.validateHeaderBytes(
+                headerBytes = headerBytes,
+                fileName = fileName,
+                mimeType = mimeType,
+                isMediaOrAudio = isMediaOrAudio
+            )) {
+                is com.example.media.DocumentValidationResult.Rejected -> {
+                    extractedError = headerCheck.reason
+                    extractedStatus = headerCheck.reason
+                    showToastOnMain(headerCheck.reason)
+                    return@withContext
+                }
+                com.example.media.DocumentValidationResult.Valid -> Unit
+            }
+
+            val bytes = applicationContext.contentResolver.openInputStream(cachedUri)?.use { stream ->
+                stream.readBytes()
+            } ?: ByteArray(0)
+
+            if (isPdf && bytes.size > com.example.cache.ChatMemoryBufferManager.MAX_INLINE_MULTIMODAL_BYTES) {
+                val err = "PDF ($fileName) exceeds Gemini's 20 MB inline multimodal limit."
+                extractedError = err
+                extractedStatus = err
+                showToastOnMain(err)
+                return@withContext
+            }
+
+            val isNonDocBinary = isPdf || mimeType.startsWith("image/", ignoreCase = true) ||
+                mimeType.startsWith("video/", ignoreCase = true) ||
+                mimeType.startsWith("audio/", ignoreCase = true)
+            val extractedText = if (isNonDocBinary) {
+                ""
+            } else {
+                extractReadableText(cachedUri, bytes, mimeType, fileName)
+            }
+            val hasExtractedText = extractedText.isNotBlank() && !isNonDocBinary
+            val effectivePayloadBytes = if (hasExtractedText) {
+                extractedText.toByteArray(Charsets.UTF_8)
+            } else {
+                bytes
+            }
+
+            if (effectivePayloadBytes.isNotEmpty() || extractedText.isNotBlank()) {
                 val payload = AttachmentPayload(
-                    uri = uri,
+                    uri = cachedUri,
                     fileName = fileName,
                     mimeType = mimeType,
-                    bytes = bytes,
-                    sizeBytes = bytes.size.toLong()
+                    bytes = effectivePayloadBytes,
+                    sizeBytes = bytes.size.toLong().coerceAtLeast(effectivePayloadBytes.size.toLong()),
+                    isPreExtractedUtf8Text = hasExtractedText
                 )
                 _stagedAttachmentFlow.value = payload
                 extractedStatus = "Attached $fileName (${formatFileSize(payload.sizeBytes)})"
-
-                // Only pre-insert bounded text context for non-PDF readable text documents;
-                // PDFs stay staged as binary multimodal attachments until sent with a clean badge.
-                if (!isPdf && targetChatId != null && targetChatId > 0L && extractedText.isNotBlank()) {
-                    val db = AppDatabase.getDatabase(applicationContext, serviceScope)
-                    val summaryMsg = com.example.data.model.ChatMessage(
-                        id = 0L,
-                        chatId = targetChatId,
-                        sender = "user",
-                        content = "📎 [Attached File: $fileName]\n\n${extractedText.take(8000)}",
-                        timestamp = System.currentTimeMillis(),
-                        attachmentUri = uri.toString(),
-                        attachmentName = fileName,
-                        attachmentMimeType = mimeType,
-                        attachmentSizeBytes = payload.sizeBytes
-                    )
-                    try {
-                        db.chatDao().insertMessageSafely(summaryMsg)
-                        db.chatDao().updateChatTimestamp(targetChatId, System.currentTimeMillis())
-                    } catch (sqlEx: SQLiteConstraintException) {
-                        Log.w(TAG, "Constraint conflict attaching file context; retrying with REPLACE", sqlEx)
-                        runCatching { db.chatDao().insertOrReplaceMessage(summaryMsg.copy(id = 0L)) }
-                    }
-                }
                 showToastOnMain(extractedStatus)
             } else {
-                extractedError = "Could not extract text or media from the selected file."
-                extractedStatus = extractedError
-                showToastOnMain(extractedError)
+                val err = "Could not extract readable text or media from $fileName."
+                extractedError = err
+                extractedStatus = err
+                showToastOnMain(err)
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to extract context from file", e)
-            extractedError = "Could not attach file: ${e.localizedMessage ?: "Unreadable file"}"
-            extractedStatus = extractedError
-            showToastOnMain(extractedError)
+            val err = "Could not attach file: ${e.localizedMessage ?: "Unreadable file"}"
+            extractedError = err
+            extractedStatus = err
+            showToastOnMain(err)
         } finally {
             _serviceProgressState.value = ImportProgressState(
                 isImporting = false,
@@ -235,29 +304,30 @@ class FileProcessingService : Service() {
         }
     }
 
-    private fun extractReadableText(uri: Uri, bytes: ByteArray, mimeType: String): String {
-        if (mimeType.startsWith("image/", ignoreCase = true)) return ""
-        if (com.example.cache.ChatMemoryBufferManager.isPdfAttachment(null, mimeType, uri.toString()) ||
+    private fun extractReadableText(uri: Uri, bytes: ByteArray, mimeType: String, fileName: String = ""): String {
+        if (mimeType.startsWith("image/", ignoreCase = true) || mimeType.startsWith("video/", ignoreCase = true)) return ""
+        if (com.example.cache.ChatMemoryBufferManager.isPdfAttachment(fileName, mimeType, uri.toString()) ||
             com.example.cache.ChatMemoryBufferManager.hasPdfMagicHeader(bytes)
         ) {
             return ""
         }
         return try {
             if (bytes.isNotEmpty()) {
-                String(bytes, Charsets.UTF_8).take(200_000)
+                com.example.media.DocumentTextExtractor.extractReadableText(
+                    bytes = bytes,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    maxChars = 200_000
+                )
             } else {
-                val sb = StringBuilder()
-                applicationContext.contentResolver.openInputStream(uri)?.use { input ->
-                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->
-                        val buf = CharArray(4096)
-                        var n: Int
-                        while (reader.read(buf).also { n = it } != -1) {
-                            sb.append(buf, 0, n)
-                            if (sb.length >= 200_000) break
-                        }
-                    }
-                }
-                sb.toString()
+                val streamBytes = applicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: ByteArray(0)
+                com.example.media.DocumentTextExtractor.extractReadableText(
+                    bytes = streamBytes,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    maxChars = 200_000
+                )
             }
         } catch (_: Throwable) {
             ""
@@ -372,23 +442,22 @@ class FileProcessingService : Service() {
          * Comprehensive MIME types for `.md`, `.txt`, `.pdf`, `.doc`, `.docx`, `.html`, `.json`, `.csv`, and images.
          */
         val SUPPORTED_MIME_TYPES = arrayOf(
-            "text/*",
-            "text/markdown",
-            "text/x-markdown",
-            "text/plain",
-            "text/html",
-            "text/csv",
             "application/pdf",
-            "application/msword",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "image/*",
+            "video/*",
+            "text/*",
             "application/json",
-            "application/octet-stream",
-            "image/*"
+            "application/xml",
+            "*/*"
         )
 
         val SUPPORTED_EXTENSIONS = setOf(
-            "md", "markdown", "txt", "pdf", "doc", "docx", "html", "htm", "json", "csv", "log",
-            "png", "jpg", "jpeg", "webp"
+            "md", "markdown", "txt", "pdf", "doc", "docx", "rtf", "html", "htm", "json", "csv", "tsv",
+            "xml", "yaml", "yml", "kt", "kts", "java", "py", "js", "ts", "jsx", "tsx", "css", "toml",
+            "sql", "ini", "cfg", "conf", "properties", "gradle", "sh", "log",
+            "c", "cpp", "h", "hpp", "rs", "go", "swift", "rb", "php", "bat", "ps1",
+            "png", "jpg", "jpeg", "webp", "heic", "heif",
+            "mp4", "mov", "webm", "mkv", "3gp", "m4v"
         )
 
         private val _serviceProgressState = MutableStateFlow(ImportProgressState())
@@ -449,30 +518,49 @@ class FileProcessingService : Service() {
             val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
             return when (ext) {
                 "md", "markdown" -> "text/markdown"
-                "txt", "log" -> "text/plain"
+                "txt", "log", "toml", "ini", "cfg", "conf", "properties", "sql",
+                "kt", "kts", "java", "py", "js", "ts", "jsx", "tsx", "gradle", "sh",
+                "c", "cpp", "h", "hpp", "rs", "go", "swift", "rb", "php", "bat", "ps1" -> "text/plain"
                 "pdf" -> "application/pdf"
                 "doc" -> "application/msword"
                 "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                "rtf" -> "application/rtf"
                 "html", "htm" -> "text/html"
+                "css" -> "text/css"
                 "json" -> "application/json"
+                "xml" -> "application/xml"
+                "yaml", "yml" -> "text/yaml"
                 "csv" -> "text/csv"
+                "tsv" -> "text/tab-separated-values"
                 "png" -> "image/png"
                 "jpg", "jpeg" -> "image/jpeg"
                 "webp" -> "image/webp"
+                "mp4", "m4v" -> "video/mp4"
+                "mov" -> "video/quicktime"
+                "webm" -> "video/webm"
+                "mkv" -> "video/x-matroska"
+                "3gp" -> "video/3gpp"
                 else -> crType ?: "text/plain"
             }
         }
 
         fun isSupportedFile(fileName: String, mimeType: String?): Boolean {
-            val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
-            if (ext.isNotEmpty()) {
-                return ext in SUPPORTED_EXTENSIONS
+            if (com.example.media.DocumentTextExtractor.isExplicitlyUnsupportedBinary(fileName, mimeType)) {
+                return false
             }
-            val cleanMime = mimeType?.lowercase(Locale.US).orEmpty()
+            val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+            if (ext.isNotEmpty() && ext in SUPPORTED_EXTENSIONS) {
+                return true
+            }
+            val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
             return cleanMime.startsWith("text/") ||
                 cleanMime.startsWith("image/") ||
+                cleanMime.startsWith("video/") ||
                 cleanMime.contains("pdf") ||
                 cleanMime.contains("json") ||
+                cleanMime.contains("xml") ||
+                cleanMime.contains("yaml") ||
+                cleanMime.contains("rtf") ||
                 cleanMime.contains("word") ||
                 cleanMime.contains("html") ||
                 cleanMime.contains("markdown")

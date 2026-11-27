@@ -441,3 +441,160 @@ test("VoxBridge v1.3: enforces owner-only CRUD and schema limits on VXB_E2EE_V1 
   await assertSucceeds(channelRef.delete());
   await assertSucceeds(vaultRef.delete());
 });
+
+test("VoicePackSyncStateDoc: enforces owner isolation, sync_state docId, and metadata schema", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const syncRef = aliceDb.collection("users").doc(ALICE_UID).collection("voice_packs").doc("sync_state");
+  const validPayload = {
+    userId: ALICE_UID,
+    downloadedPackIds: ["en-us-x-iom-local", "en-gb-x-gba-local"],
+    activeVoicePersona: "en-us-x-iom-local",
+    regionalLanguageTag: "en-US",
+    originatingDeviceLabel: "Galaxy Note 20 5G",
+    updatedAtMs: 1700000005000,
+    updatedAt: now,
+  };
+
+  await assertSucceeds(syncRef.set(validPayload, { merge: true }));
+  await assertSucceeds(syncRef.get());
+  await assertSucceeds(
+    syncRef.set({ ...validPayload, originatingDeviceLabel: "Lenovo IdeaTab Gen 2", updatedAtMs: 1700000010000 }, { merge: true })
+  );
+
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("voice_packs").doc("sync_state").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("voice_packs").doc("sync_state").get());
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("voice_packs").doc("invalid_doc").set(validPayload)
+  );
+  await assertSucceeds(syncRef.delete());
+});
+
+function buildValidDeviceProfilePayload(userId = ALICE_UID, hardwareKey = "SAMSUNG_SM_N981U", now = new Date(Date.now() - 1000)) {
+  return {
+    userId,
+    hardwareKey,
+    profileSchemaVersion: 1,
+    profileRevision: 3,
+    lkgEpochMs: 1700000100000,
+    autonomousTuningEnabled: true,
+    usagePosture: "HANDHELD_COMPACT",
+    primaryInputMode: "VOICE_AND_SPEN",
+    roomAcousticsIntent: "QUIET_HOME_OFFICE",
+    rmsNoiseGateDb: -42.5,
+    silenceThresholdMs: 3500,
+    wakeSensitivityThreshold: 0.62,
+    passiveListeningEnabled: true,
+    preferBuiltInMic: true,
+    enableLandscapeTwoPane: false,
+    enableSPenQuickActions: true,
+    floatingPillNormX: 0.5,
+    floatingPillNormY: 0.25,
+    overlayScaleFactor: 1.0,
+    activeAcousticSlot: "AUTO_QUIET",
+    silentAutoSwapEnabled: true,
+    quietSlotConfidence: 0.85,
+    noisySlotConfidence: 0.80,
+    blacklistedDeltaHashes: ["delta_a1b2c3"],
+    updatedAtMs: 1700000100000,
+    updatedAt: now,
+  };
+}
+
+test("DeviceProfileDoc v58.1: enforces owner isolation, 1:1 Kotlin key parity, >=1500ms silence floor, acoustic slot/confidence bounds, and shadow-field rejection", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const createdTime = new Date(Date.now() - 2000);
+  const updatedTime = new Date(Date.now() - 500);
+
+  const note20Ref = aliceDb.collection("users").doc(ALICE_UID).collection("device_profiles").doc("SAMSUNG_SM_N981U");
+  const lenovoRef = aliceDb.collection("users").doc(ALICE_UID).collection("device_profiles").doc("LENOVO_TB336FU");
+
+  // 1. Owner create, get, list, full .set() update, and partial .update() succeed
+  await assertSucceeds(note20Ref.set(buildValidDeviceProfilePayload(ALICE_UID, "SAMSUNG_SM_N981U", createdTime)));
+  await assertSucceeds(lenovoRef.set({
+    ...buildValidDeviceProfilePayload(ALICE_UID, "LENOVO_TB336FU", createdTime),
+    enableLandscapeTwoPane: true,
+    enableSPenQuickActions: false,
+    activeAcousticSlot: "AUTO_NOISY",
+  }));
+  await assertSucceeds(note20Ref.get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("device_profiles").get());
+
+  // Partial update and full idempotent set with monotonic lkgEpochMs + acoustic slot summary health
+  await assertSucceeds(
+    note20Ref.update({
+      profileRevision: 4,
+      lkgEpochMs: 1700000200000,
+      rmsNoiseGateDb: -39.0,
+      silenceThresholdMs: 3200,
+      activeAcousticSlot: "DEVELOPER",
+      quietSlotConfidence: 0.90,
+      noisySlotConfidence: 0.88,
+      updatedAtMs: 1700000200000,
+      updatedAt: updatedTime,
+    })
+  );
+  await assertSucceeds(
+    note20Ref.set({
+      ...buildValidDeviceProfilePayload(ALICE_UID, "SAMSUNG_SM_N981U", updatedTime),
+      profileRevision: 5,
+      lkgEpochMs: 1700000300000,
+      silenceThresholdMs: 0, // 0 = manual send / off is valid
+    })
+  );
+
+  // 2. Cross-user & unauthenticated reads/writes rejected
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("device_profiles").doc("SAMSUNG_SM_N981U").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("device_profiles").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("device_profiles").doc("SAMSUNG_SM_N981U").get());
+
+  // 3. Positive silenceThresholdMs below 1500ms floor (e.g. 900ms) or invalid acoustic slot/confidence rejected
+  await assertFails(
+    note20Ref.update({
+      silenceThresholdMs: 900,
+      updatedAt: updatedTime,
+    })
+  );
+  await assertFails(
+    note20Ref.update({
+      activeAcousticSlot: "INVALID_SLOT",
+      updatedAt: updatedTime,
+    })
+  );
+  await assertFails(
+    note20Ref.update({
+      quietSlotConfidence: 1.5,
+      updatedAt: updatedTime,
+    })
+  );
+
+  // 4. Shadow field injection & unknown hardwareKey rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("device_profiles").doc("GENERAL_ANDROID").set({
+      ...buildValidDeviceProfilePayload(ALICE_UID, "GENERAL_ANDROID", createdTime),
+      shadowAdminFlag: true,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("device_profiles").doc("UNKNOWN_PHONE").set(
+      buildValidDeviceProfilePayload(ALICE_UID, "UNKNOWN_PHONE", createdTime)
+    )
+  );
+
+  // 5. Future tampered timestamp rejected
+  await assertFails(
+    note20Ref.update({
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+
+  await assertSucceeds(lenovoRef.delete());
+  await assertSucceeds(note20Ref.delete());
+});
+
+

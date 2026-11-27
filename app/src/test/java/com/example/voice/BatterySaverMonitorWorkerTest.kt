@@ -11,6 +11,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import android.os.BatteryManager
+import android.os.Looper
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -21,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -36,7 +39,8 @@ class BatterySaverMonitorWorkerTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         simulatedActiveVoiceUse = false
-        BatterySaverMonitorWorker.powerSaveModeOverrideForTesting = null
+        BatterySaverMonitorWorker.resetTestingOverrides()
+        BatterySaverMonitorWorker.unregisterBackgroundBatteryObserver(context)
         WakeWordVoiceService.setSleepMode(false)
         WakeWordVoiceService.setBatterySaverPaused(false)
         WakeWordVoiceService.setIntentionallyPaused(false)
@@ -57,7 +61,8 @@ class BatterySaverMonitorWorkerTest {
 
     @After
     fun tearDown() {
-        BatterySaverMonitorWorker.powerSaveModeOverrideForTesting = null
+        BatterySaverMonitorWorker.resetTestingOverrides()
+        BatterySaverMonitorWorker.unregisterBackgroundBatteryObserver(context)
         WakeWordVoiceService.setSleepMode(false)
         WakeWordVoiceService.setBatterySaverPaused(false)
         WakeWordVoiceService.setIntentionallyPaused(false)
@@ -117,6 +122,78 @@ class BatterySaverMonitorWorkerTest {
         assertFalse(coordinator.isIntentionallyPaused)
         assertFalse(audioRecorder.isIntentionallyPaused)
         assertFalse(WakeWordVoiceService.isIntentionallyPaused)
+        assertFalse(WakeWordVoiceService.isBatterySaverPausedGlobal.value)
+    }
+
+    @Test
+    fun `battery observer pauses wake word below 15 percent unplugged and resumes on charge or recovery`() = runBlocking {
+        BatterySaverMonitorWorker.powerSaveModeOverrideForTesting = false
+        BatterySaverMonitorWorker.batteryPercentOverrideForTesting = 12
+        BatterySaverMonitorWorker.isChargingOverrideForTesting = false
+
+        val stateLow = BatterySaverMonitorWorker.evaluateAndApplyBatteryState(context)
+        assertEquals(12, stateLow.batteryPercent)
+        assertTrue(stateLow.isBelowThresholdUnplugged)
+        assertTrue(stateLow.isWakeBatterySaverActive)
+        assertEquals("ACTIVE", stateLow.statusShortBadge)
+        assertTrue(stateLow.statusBadgeLabel.contains("ACTIVE"))
+        assertTrue(coordinator.isIntentionallyPaused)
+        assertTrue(audioRecorder.isIntentionallyPaused)
+        assertTrue(WakeWordVoiceService.isBatterySaverPausedGlobal.value)
+
+        // Plugging in at 12% clears low-battery pause and marks status DISABLED
+        BatterySaverMonitorWorker.isChargingOverrideForTesting = true
+        val stateCharging = BatterySaverMonitorWorker.evaluateAndApplyBatteryState(context)
+        assertFalse(stateCharging.isBelowThresholdUnplugged)
+        assertFalse(stateCharging.isWakeBatterySaverActive)
+        assertEquals("DISABLED", stateCharging.statusShortBadge)
+        assertTrue(stateCharging.statusBadgeLabel.contains("DISABLED"))
+        assertFalse(coordinator.isIntentionallyPaused)
+        assertFalse(audioRecorder.isIntentionallyPaused)
+        assertFalse(WakeWordVoiceService.isBatterySaverPausedGlobal.value)
+
+        // Unplugged at exactly 15% stays DISABLED (threshold is strictly < 15%)
+        BatterySaverMonitorWorker.batteryPercentOverrideForTesting = 15
+        BatterySaverMonitorWorker.isChargingOverrideForTesting = false
+        val stateAt15 = BatterySaverMonitorWorker.evaluateAndApplyBatteryState(context)
+        assertFalse(stateAt15.isBelowThresholdUnplugged)
+        assertFalse(stateAt15.isWakeBatterySaverActive)
+        assertEquals("DISABLED", stateAt15.statusShortBadge)
+    }
+
+    @Test
+    fun `background battery broadcast receiver reacts to live ACTION_BATTERY_CHANGED intents`() {
+        BatterySaverMonitorWorker.powerSaveModeOverrideForTesting = false
+        BatterySaverMonitorWorker.registerBackgroundBatteryObserver(context)
+
+        val lowIntent = Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+            putExtra(BatteryManager.EXTRA_LEVEL, 11)
+            putExtra(BatteryManager.EXTRA_SCALE, 100)
+            putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+            putExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        }
+        context.sendBroadcast(lowIntent)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        val activeUiState = BatterySaverMonitorWorker.batterySaverUiState.value
+        assertEquals(11, activeUiState.batteryPercent)
+        assertTrue(activeUiState.isWakeBatterySaverActive)
+        assertEquals("ACTIVE", activeUiState.statusShortBadge)
+        assertTrue(WakeWordVoiceService.isBatterySaverPausedGlobal.value)
+
+        val healthyIntent = Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+            putExtra(BatteryManager.EXTRA_LEVEL, 64)
+            putExtra(BatteryManager.EXTRA_SCALE, 100)
+            putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+            putExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        }
+        context.sendBroadcast(healthyIntent)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        val disabledUiState = BatterySaverMonitorWorker.batterySaverUiState.value
+        assertEquals(64, disabledUiState.batteryPercent)
+        assertFalse(disabledUiState.isWakeBatterySaverActive)
+        assertEquals("DISABLED", disabledUiState.statusShortBadge)
         assertFalse(WakeWordVoiceService.isBatterySaverPausedGlobal.value)
     }
 

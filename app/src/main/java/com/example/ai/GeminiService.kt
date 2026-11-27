@@ -27,13 +27,42 @@ open class GeminiService {
         attachmentMimeType: String? = null,
         requestAudio: Boolean = false,
         onAudioChunk: ((ByteArray) -> Unit)? = null
+    ): Flow<String> = streamChatResponseWithAdditionalParts(
+        context = context,
+        systemInstruction = systemInstruction,
+        history = history,
+        userPrompt = userPrompt,
+        userAudioBytes = userAudioBytes,
+        attachmentBytes = attachmentBytes,
+        attachmentMimeType = attachmentMimeType,
+        requestAudio = requestAudio,
+        onAudioChunk = onAudioChunk,
+        additionalAttachmentParts = emptyList()
+    )
+
+    /**
+     * Streams responses from Gemini with support for additional multimodal parts (e.g. sampled
+     * video keyframes + compressed clip), Orion neural speech, graceful text fallback, and 429 failover.
+     */
+    open fun streamChatResponseWithAdditionalParts(
+        context: android.content.Context? = null,
+        systemInstruction: String,
+        history: List<ChatMessage>,
+        userPrompt: String,
+        userAudioBytes: ByteArray? = null,
+        attachmentBytes: ByteArray? = null,
+        attachmentMimeType: String? = null,
+        requestAudio: Boolean = false,
+        onAudioChunk: ((ByteArray) -> Unit)? = null,
+        additionalAttachmentParts: List<Pair<ByteArray, String>> = emptyList()
     ): Flow<String> = flow {
         val hasNonAudioAttachment = attachmentBytes != null &&
             attachmentBytes.isNotEmpty() &&
             !attachmentMimeType.isNullOrBlank() &&
             !attachmentMimeType.lowercase().startsWith("audio/")
+        val hasExtraAttachment = additionalAttachmentParts.any { it.first.isNotEmpty() && it.second.isNotBlank() }
         val permittedAudioBytes = if (requestAudio && userPrompt.trim().isNotBlank()) userAudioBytes else null
-        if (userPrompt.trim().isBlank() && !hasNonAudioAttachment) {
+        if (userPrompt.trim().isBlank() && !hasNonAudioAttachment && !hasExtraAttachment) {
             android.util.Log.w("GeminiService", "Blocked stalled/empty STT turn from reaching text-only Gemini endpoint")
             return@flow
         }
@@ -45,7 +74,8 @@ open class GeminiService {
             userAudioBytes = permittedAudioBytes,
             attachmentBytes = if (hasNonAudioAttachment) attachmentBytes else null,
             attachmentMimeType = if (hasNonAudioAttachment) attachmentMimeType else null,
-            requestAudio = requestAudio
+            requestAudio = requestAudio,
+            additionalAttachmentParts = additionalAttachmentParts
         ).collect { chunk ->
             if (chunk.pcmAudioBytes != null) {
                 onAudioChunk?.invoke(chunk.pcmAudioBytes)
@@ -80,6 +110,10 @@ open class GeminiService {
             .filter { !it.isDeleted && it.sanitizedTextContent.isNotBlank() }
             .take(6)
         if (validMessages.size < 2) return@withContext null
+
+        if (GeminiRepository.getInstance().isOfflineMode(context)) {
+            return@withContext buildFallbackSummary(validMessages)
+        }
 
         val transcriptSnippet = validMessages.joinToString("\n") { msg ->
             val role = if (msg.sender.equals("user", ignoreCase = true)) "User" else "Gemini"

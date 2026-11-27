@@ -98,6 +98,12 @@ enum class HapticPatternType(
         timingsMs = longArrayOf(0L, 38L),
         amplitudes = intArrayOf(0, 68),
         fallbackDurationMs = 28L
+    ),
+    TTS_ENGINE_SWITCHED(
+        displayName = "Neural TTS Engine Switched (Tactile Double Tick)",
+        timingsMs = longArrayOf(0L, 30L, 38L, 50L),
+        amplitudes = intArrayOf(0, 155, 0, 215),
+        fallbackDurationMs = 50L
     )
 }
 
@@ -162,19 +168,7 @@ object AudioCommandSanitizer {
         "resume listening",
         "gemini resume"
     )
-    val DEFAULT_WAKE_WORDS = listOf(
-        "hey gemini",
-        "ok gemini",
-        "okay gemini",
-        "hi gemini",
-        "hey jimmy",
-        "ok jimmy",
-        "okay jimmy",
-        "hi jimmy",
-        "gemini",
-        "jimmy",
-        "open"
-    )
+    val DEFAULT_WAKE_WORDS = WakeTriggerSanitizer.DEFAULT_WAKE_WORDS
 
     val DEFAULT_HISTORY_COMMAND_SYNONYMS = listOf(
         "open history",
@@ -318,34 +312,7 @@ object AudioCommandSanitizer {
     fun stripWakeWordTrigger(
         rawText: String,
         customWakeWords: Collection<String> = emptyList()
-    ): String {
-        var cleaned = rawText.trim()
-        if (cleaned.isBlank()) return ""
-
-        val wakeTargets = (customWakeWords.map { it.trim() } + DEFAULT_WAKE_WORDS)
-            .filter { it.isNotBlank() }
-            .distinctBy { it.lowercase() }
-            // Sort longest first so multi-word wake phrases ("hey gemini", "hey jimmy") match before single words ("gemini", "jimmy")
-            .sortedByDescending { it.length }
-
-        var changed = true
-        while (changed && cleaned.isNotBlank()) {
-            changed = false
-            for (wake in wakeTargets) {
-                val escapedWake = Regex.escape(wake)
-                val standaloneRegex = Regex("(?i)^[,\\s.!?-]*(?:(?:hey|ok|okay|hi)\\s+)?$escapedWake[,\\s.!?-]*$")
-                if (standaloneRegex.matches(cleaned)) {
-                    return ""
-                }
-                val leadingRegex = Regex("(?i)^[,\\s.!?-]*(?:(?:hey|ok|okay|hi)\\s+)?$escapedWake\\b[,:\\s.!?;-]*")
-                if (leadingRegex.containsMatchIn(cleaned)) {
-                    cleaned = cleaned.replaceFirst(leadingRegex, "").trim()
-                    changed = true
-                }
-            }
-        }
-        return cleaned
-    }
+    ): String = WakeTriggerSanitizer.stripWakeWordTrigger(rawText, customWakeWords)
 
     /**
      * Returns true if the text is empty or consists solely of a wake word trigger phrase (such as "open").
@@ -576,13 +543,33 @@ object AudioCommandSanitizer {
     }
 
     /**
-     * Triggers a distinct double-pulse haptic confirmation when a wake-word phrase is recognized.
+     * Triggers a distinct double-pulse haptic confirmation when a wake-word phrase is recognized,
+     * honoring the user's [com.example.util.AppSettingsManager.wakeWordDetectedHapticEnabled] setting.
      */
     fun playWakeWordHaptic(context: Context, matchedWakeWord: String = "Wake Word"): Boolean {
+        if (!com.example.util.AppSettingsManager.isWakeWordDetectedHapticEnabled(context)) {
+            return false
+        }
         return triggerHapticFeedback(
             context = context,
             pattern = HapticPatternType.WAKE_WORD_DETECTED,
             reason = "Wake word \"$matchedWakeWord\" matched"
+        )
+    }
+
+    /**
+     * Triggers a tactile confirmation double-tick when switching between TTS neural engines or voices,
+     * honoring the user's [com.example.util.AppSettingsManager.ttsEngineSwitchHapticEnabled] setting.
+     */
+    fun playTtsEngineSwitchHaptic(context: Context, engineLabel: String = "Neural TTS"): Boolean {
+        if (!com.example.util.AppSettingsManager.isTtsEngineSwitchHapticEnabled(context)) {
+            return false
+        }
+        return triggerHapticFeedback(
+            context = context,
+            pattern = HapticPatternType.TTS_ENGINE_SWITCHED,
+            reason = "Switched TTS neural engine to $engineLabel",
+            bypassDebounce = true
         )
     }
 

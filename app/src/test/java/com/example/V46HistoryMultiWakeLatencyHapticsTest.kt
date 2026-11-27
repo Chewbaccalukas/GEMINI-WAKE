@@ -30,6 +30,7 @@ import com.example.data.model.ChatSession
 import com.example.data.model.TriggerType
 import com.example.data.model.WakeWord
 import com.example.data.repository.ChatRepository
+import com.example.ui.*
 import com.example.ui.MainViewModel
 import com.example.ui.components.ChatResponseDazzlerSettingsCard
 import com.example.ui.components.SettingsDiagnosticsTabContent
@@ -66,7 +67,7 @@ import org.robolectric.shadows.ShadowToast
 
 /**
  * Targeted v46.0 verification suite covering:
- * 1. Release version invariants (`versionCode = 46`, `versionName = "46.0"`, Room strictly `v29`).
+ * 1. Release version invariants (`versionCode = 51`, `versionName = "51.0"`, Room strictly `v29`).
  * 2. Configurable Voice Response Delay (`0..1000 ms`, default `180 ms`) in AppSettingsManager & SettingsScreen.
  * 3. Silent Diagnostics HUD toggle (zero Toasts/audio), `LatencyTelemetryTracker` (`BT` vs `BUILTIN`,
  *    TTFT, chunk cadence), and normalized viewport HUD coordinate clamping across rotations.
@@ -116,8 +117,8 @@ class V46HistoryMultiWakeLatencyHapticsTest {
 
     @Test
     fun v46VersionRoom29_andVoiceResponseDelayDefaultAndClamping_holdOnNote20Portrait() {
-        assertEquals(47, BuildConfig.VERSION_CODE)
-        assertEquals("47.0", BuildConfig.VERSION_NAME)
+        assertEquals(59, BuildConfig.VERSION_CODE)
+        assertEquals("58.1", BuildConfig.VERSION_NAME)
 
         val memDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
@@ -235,6 +236,10 @@ class V46HistoryMultiWakeLatencyHapticsTest {
                     }
                 }
             }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("settings_diagnostics_tab_content")
+                .performScrollToKey("diagnostics_silent_debug_hud_card")
             composeTestRule.waitForIdle()
 
             composeTestRule.onNodeWithTag("settings_diagnostics_silent_hud_card").assertIsDisplayed()

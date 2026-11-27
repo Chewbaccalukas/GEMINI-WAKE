@@ -376,14 +376,29 @@ object ContextualReminderManager {
     private fun ensureNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val channel = NotificationChannel(
-                NOTIFICATION_CHANNEL_ID,
-                "Contextual Chat Reminders",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Notifications for contextual task reminders scheduled inside chats"
+            if (nm.getNotificationChannel(NOTIFICATION_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    NOTIFICATION_CHANNEL_ID,
+                    "Contextual Chat Reminders",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Notifications for contextual task reminders scheduled inside chats"
+                }
+                nm.createNotificationChannel(channel)
             }
-            nm.createNotificationChannel(channel)
+            val silentId = "${NOTIFICATION_CHANNEL_ID}_visual"
+            if (nm.getNotificationChannel(silentId) == null) {
+                val silentChannel = NotificationChannel(
+                    silentId,
+                    "Contextual Chat Reminders (Visual)",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Visual-only reminder alerts used while microphone is active"
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+                nm.createNotificationChannel(silentChannel)
+            }
         }
     }
 
@@ -409,16 +424,34 @@ object ContextualReminderManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
+        val audioGated = com.example.voice.AudioStateMediator.shouldSuppressAudibleFeedback()
+        val channelId = if (audioGated) "${NOTIFICATION_CHANNEL_ID}_visual" else NOTIFICATION_CHANNEL_ID
+        val titleText = "Reminder • ${reminder.chatTitle}"
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Reminder • ${reminder.chatTitle}")
+            .setContentTitle(titleText)
             .setContentText(reminder.taskText)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+
+        if (audioGated) {
+            builder.setPriority(NotificationCompat.PRIORITY_LOW)
+                .setSound(null)
+                .setVibrate(longArrayOf(0L))
+                .setSilent(true)
+            com.example.voice.AudioStateMediator.dispatchSystemCue(
+                context = context,
+                category = "CHAT_REMINDER",
+                summary = "$titleText: ${reminder.taskText}",
+                hapticPattern = com.example.voice.HapticPatternType.VOICE_COMMAND_TRIGGERED,
+                emitVisualBanner = true,
+                audibleAction = {}
+            )
+        } else {
+            builder.setPriority(NotificationCompat.PRIORITY_HIGH)
+        }
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        nm?.notify(reminder.id.hashCode(), notification)
+        nm?.notify(reminder.id.hashCode(), builder.build())
     }
 }

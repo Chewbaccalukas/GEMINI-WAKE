@@ -1,8 +1,13 @@
 package com.example.voice
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.PowerManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -18,14 +23,53 @@ import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
 
 /**
- * WorkManager [CoroutineWorker] that monitors Android's Battery Saver mode
- * ([PowerManager.isPowerSaveMode]) and pauses [SpeechRecognitionCoordinator],
- * [AudioRecorder], and [WakeWordVoiceService] microphone hardware when the app
- * is not in active voice use.
+ * Snapshot of the real-time wake-word detection battery-saver state exposed to Settings UI
+ * and diagnostic monitors.
+ */
+data class WakeBatterySaverUiState(
+    val batteryPercent: Int = 100,
+    val thresholdPercent: Int = BatterySaverMonitorWorker.LOW_BATTERY_PAUSE_THRESHOLD_PCT,
+    val isCharging: Boolean = false,
+    val isSystemPowerSaveMode: Boolean = false,
+    val isBelowThresholdUnplugged: Boolean = false,
+    val isWakeBatterySaverActive: Boolean = false
+) {
+    val statusBadgeLabel: String
+        get() = if (isWakeBatterySaverActive) {
+            "ACTIVE • PAUSED (<$thresholdPercent%)"
+        } else {
+            "DISABLED • NORMAL (≥$thresholdPercent%)"
+        }
+
+    val statusShortBadge: String
+        get() = if (isWakeBatterySaverActive) "ACTIVE" else "DISABLED"
+
+    val detailSummary: String
+        get() = when {
+            isBelowThresholdUnplugged ->
+                "Battery at $batteryPercent% (below $thresholdPercent% threshold) — wake-word detection paused to conserve power"
+            isSystemPowerSaveMode && isWakeBatterySaverActive ->
+                "System Battery Saver active ($batteryPercent%) — wake-word detection paused"
+            isCharging ->
+                "Battery at $batteryPercent% (Charging) — wake-word battery-saver disabled"
+            else ->
+                "Battery at $batteryPercent% (≥$thresholdPercent% threshold) — wake-word detection active"
+        }
+}
+
+/**
+ * WorkManager [CoroutineWorker] + real-time background [BroadcastReceiver] observer that monitors
+ * both Android's Battery Saver mode ([PowerManager.isPowerSaveMode]) and live device battery level
+ * (`< 15%` unplugged threshold), pausing [SpeechRecognitionCoordinator], [AudioRecorder], and
+ * [WakeWordVoiceService] microphone hardware when power drops below `15%` (or System Battery Saver
+ * turns on) while not in active voice use.
  *
- * - Runs on a periodic 15-minute schedule ([schedulePeriodicWork]) and immediately
- *   when the app transitions to the background ([enqueueImmediateCheck]).
- * - Automatically resumes listening when Battery Saver mode turns off.
+ * - Observes `Intent.ACTION_BATTERY_CHANGED`, `ACTION_BATTERY_LOW`, `ACTION_BATTERY_OKAY`,
+ *   `ACTION_POWER_CONNECTED`, `ACTION_POWER_DISCONNECTED`, and `ACTION_POWER_SAVE_MODE_CHANGED`
+ *   in the background via [registerBackgroundBatteryObserver].
+ * - Runs on a periodic 15-minute schedule ([schedulePeriodicWork]) and immediately when the app
+ *   transitions to the background ([enqueueImmediateCheck]).
+ * - Automatically resumes listening when battery rises to `>= 15%` / starts charging and Battery Saver turns off.
  */
 class BatterySaverMonitorWorker(
     appContext: Context,
@@ -34,40 +78,16 @@ class BatterySaverMonitorWorker(
 
     override suspend fun doWork(): Result {
         return try {
-            val isPowerSaveActive = isBatterySaverActive(applicationContext)
-            val inActiveUse = isInActiveVoiceUse()
-
-            Log.d(
-                TAG,
-                "BatterySaverMonitorWorker check: isPowerSaveActive=$isPowerSaveActive, " +
-                    "inActiveUse=$inActiveUse, wasPausedByBatterySaver=${_isPausedByBatterySaver.value}"
+            val state = evaluateAndApplyBatteryState(applicationContext)
+            Result.success(
+                Data.Builder()
+                    .putBoolean(KEY_BATTERY_SAVER_ACTIVE, state.isWakeBatterySaverActive)
+                    .putInt(KEY_BATTERY_PERCENT, state.batteryPercent)
+                    .putBoolean(KEY_LOW_BATTERY_TRIGGERED, state.isBelowThresholdUnplugged)
+                    .putBoolean(KEY_PAUSED_COORDINATOR, _isPausedByBatterySaver.value)
+                    .putBoolean(KEY_AUTO_RESUMED, lastEvaluationAutoResumed)
+                    .build()
             )
-
-            if (isPowerSaveActive && !inActiveUse) {
-                applyBatterySaverPause(applicationContext)
-                Result.success(
-                    Data.Builder()
-                        .putBoolean(KEY_BATTERY_SAVER_ACTIVE, true)
-                        .putBoolean(KEY_PAUSED_COORDINATOR, true)
-                        .build()
-                )
-            } else if (!isPowerSaveActive && _isPausedByBatterySaver.value) {
-                resumeFromBatterySaverPause(applicationContext)
-                Result.success(
-                    Data.Builder()
-                        .putBoolean(KEY_BATTERY_SAVER_ACTIVE, false)
-                        .putBoolean(KEY_PAUSED_COORDINATOR, false)
-                        .putBoolean(KEY_AUTO_RESUMED, true)
-                        .build()
-                )
-            } else {
-                Result.success(
-                    Data.Builder()
-                        .putBoolean(KEY_BATTERY_SAVER_ACTIVE, isPowerSaveActive)
-                        .putBoolean(KEY_PAUSED_COORDINATOR, _isPausedByBatterySaver.value)
-                        .build()
-                )
-            }
         } catch (e: Exception) {
             Log.w(TAG, "BatterySaverMonitorWorker encountered error: ${e.message}", e)
             Result.success()
@@ -77,16 +97,27 @@ class BatterySaverMonitorWorker(
     companion object {
         private const val TAG = "BatterySaverWorker"
 
+        /** Battery percentage threshold below which (`< 15%` unplugged) wake-word detection pauses to conserve power. */
+        const val LOW_BATTERY_PAUSE_THRESHOLD_PCT = 15
+
         const val UNIQUE_PERIODIC_WORK_NAME = "gemini_wake_battery_saver_periodic_monitor"
         const val UNIQUE_IMMEDIATE_WORK_NAME = "gemini_wake_battery_saver_immediate_check"
         const val PERIODIC_INTERVAL_MINUTES = 15L
 
         const val KEY_BATTERY_SAVER_ACTIVE = "battery_saver_active"
+        const val KEY_BATTERY_PERCENT = "battery_percent"
+        const val KEY_LOW_BATTERY_TRIGGERED = "low_battery_below_15_triggered"
         const val KEY_PAUSED_COORDINATOR = "paused_coordinator"
         const val KEY_AUTO_RESUMED = "auto_resumed"
 
         private val _isPausedByBatterySaver = MutableStateFlow(false)
         val isPausedByBatterySaver: StateFlow<Boolean> = _isPausedByBatterySaver.asStateFlow()
+
+        private val _batterySaverUiState = MutableStateFlow(WakeBatterySaverUiState())
+        val batterySaverUiState: StateFlow<WakeBatterySaverUiState> = _batterySaverUiState.asStateFlow()
+
+        @Volatile
+        private var lastEvaluationAutoResumed: Boolean = false
 
         @Volatile
         private var coordinatorRef: WeakReference<SpeechRecognitionCoordinator>? = null
@@ -100,13 +131,95 @@ class BatterySaverMonitorWorker(
         @Volatile
         var onBatterySaverStateChanged: ((pausedByBatterySaver: Boolean) -> Unit)? = null
 
-        /** Optional test override for [PowerManager.isPowerSaveMode] in unit tests. */
+        /** Optional test overrides for deterministic unit & Robolectric tests. */
         @Volatile
         var powerSaveModeOverrideForTesting: Boolean? = null
 
+        @Volatile
+        var batteryPercentOverrideForTesting: Int? = null
+
+        @Volatile
+        var isChargingOverrideForTesting: Boolean? = null
+
+        private val observerLock = Any()
+
+        @Volatile
+        private var isBackgroundObserverRegistered = false
+
+        @Volatile
+        private var registeredAppContext: Context? = null
+
+        private val backgroundBatteryReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val ctx = context?.applicationContext ?: registeredAppContext ?: return
+                val action = intent?.action ?: return
+                when (action) {
+                    Intent.ACTION_BATTERY_CHANGED -> {
+                        evaluateAndApplyBatteryState(ctx, explicitBatteryIntent = intent)
+                    }
+                    Intent.ACTION_BATTERY_LOW,
+                    Intent.ACTION_BATTERY_OKAY,
+                    Intent.ACTION_POWER_CONNECTED,
+                    Intent.ACTION_POWER_DISCONNECTED,
+                    PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                        evaluateAndApplyBatteryState(ctx, explicitBatteryIntent = null)
+                    }
+                }
+            }
+        }
+
+        fun resetTestingOverrides() {
+            powerSaveModeOverrideForTesting = null
+            batteryPercentOverrideForTesting = null
+            isChargingOverrideForTesting = null
+        }
+
+        /**
+         * Registers the application-scoped background battery & power-save observer if not already active,
+         * immediately hydrating [batterySaverUiState] from the sticky `ACTION_BATTERY_CHANGED` broadcast.
+         */
+        fun registerBackgroundBatteryObserver(context: Context) {
+            val appCtx = context.applicationContext ?: context
+            synchronized(observerLock) {
+                registeredAppContext = appCtx
+                if (!isBackgroundObserverRegistered) {
+                    runCatching {
+                        val filter = IntentFilter().apply {
+                            addAction(Intent.ACTION_BATTERY_CHANGED)
+                            addAction(Intent.ACTION_BATTERY_LOW)
+                            addAction(Intent.ACTION_BATTERY_OKAY)
+                            addAction(Intent.ACTION_POWER_CONNECTED)
+                            addAction(Intent.ACTION_POWER_DISCONNECTED)
+                            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                        }
+                        ContextCompat.registerReceiver(
+                            appCtx,
+                            backgroundBatteryReceiver,
+                            filter,
+                            ContextCompat.RECEIVER_NOT_EXPORTED
+                        )
+                        isBackgroundObserverRegistered = true
+                    }.onFailure { e ->
+                        Log.w(TAG, "Unable to register backgroundBatteryReceiver: ${e.message}")
+                    }
+                }
+            }
+            refreshBatterySaverStatus(appCtx)
+        }
+
+        fun unregisterBackgroundBatteryObserver(context: Context) {
+            val appCtx = context.applicationContext ?: registeredAppContext ?: context
+            synchronized(observerLock) {
+                if (isBackgroundObserverRegistered) {
+                    runCatching { appCtx.unregisterReceiver(backgroundBatteryReceiver) }
+                    isBackgroundObserverRegistered = false
+                }
+            }
+        }
+
         /**
          * Registers the active [SpeechRecognitionCoordinator] and [AudioRecorder] instances
-         * so [BatterySaverMonitorWorker] can directly pause and resume them.
+         * so [BatterySaverMonitorWorker] and the background battery observer can directly pause and resume them.
          */
         fun registerVoiceComponents(
             coordinator: SpeechRecognitionCoordinator,
@@ -131,6 +244,128 @@ class BatterySaverMonitorWorker(
         }
 
         /**
+         * Reads `(batteryPercent, isCharging)` from test overrides, an explicit [Intent.ACTION_BATTERY_CHANGED],
+         * or the sticky system broadcast, falling back gracefully to `(100, false)` in unconfigured unit tests.
+         */
+        fun readBatteryTelemetry(
+            context: Context,
+            explicitBatteryIntent: Intent? = null
+        ): Pair<Int, Boolean> {
+            val overridePct = batteryPercentOverrideForTesting
+            val overrideCharging = isChargingOverrideForTesting
+            if (overridePct != null && overrideCharging != null) {
+                return overridePct.coerceIn(0, 100) to overrideCharging
+            }
+
+            val appCtx = context.applicationContext ?: context
+            val batteryIntent = explicitBatteryIntent?.takeIf { it.action == Intent.ACTION_BATTERY_CHANGED }
+                ?: runCatching {
+                    appCtx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                }.getOrNull()
+
+            var resolvedPct: Int? = overridePct?.coerceIn(0, 100)
+            var resolvedCharging: Boolean? = overrideCharging
+
+            if (batteryIntent != null) {
+                if (resolvedPct == null) {
+                    val level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = batteryIntent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                    if (level >= 0 && scale > 0) {
+                        resolvedPct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+                    }
+                }
+                if (resolvedCharging == null) {
+                    val status = batteryIntent.getIntExtra(
+                        BatteryManager.EXTRA_STATUS,
+                        BatteryManager.BATTERY_STATUS_UNKNOWN
+                    )
+                    val plugged = batteryIntent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+                    resolvedCharging = plugged != 0 ||
+                        status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                        status == BatteryManager.BATTERY_STATUS_FULL
+                }
+            }
+
+            if (resolvedPct == null) {
+                val bm = appCtx.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                val capacity = runCatching {
+                    bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+                }.getOrDefault(-1)
+                resolvedPct = if (capacity in 1..100) capacity else 100
+            }
+
+            return resolvedPct to (resolvedCharging ?: false)
+        }
+
+        /**
+         * Refreshes [batterySaverUiState] without mutating active pause state unless needed.
+         */
+        fun refreshBatterySaverStatus(
+            context: Context,
+            explicitBatteryIntent: Intent? = null
+        ): WakeBatterySaverUiState {
+            val (pct, charging) = readBatteryTelemetry(context, explicitBatteryIntent)
+            val powerSave = isBatterySaverActive(context)
+            val belowThresholdUnplugged = pct in 0 until LOW_BATTERY_PAUSE_THRESHOLD_PCT && !charging
+            val activePause = _isPausedByBatterySaver.value ||
+                WakeWordVoiceService.isBatterySaverPausedGlobal.value ||
+                belowThresholdUnplugged ||
+                powerSave
+            val updated = WakeBatterySaverUiState(
+                batteryPercent = pct,
+                thresholdPercent = LOW_BATTERY_PAUSE_THRESHOLD_PCT,
+                isCharging = charging,
+                isSystemPowerSaveMode = powerSave,
+                isBelowThresholdUnplugged = belowThresholdUnplugged,
+                isWakeBatterySaverActive = activePause
+            )
+            _batterySaverUiState.value = updated
+            return updated
+        }
+
+        /**
+         * Evaluates both the `< 15%` low-battery threshold and Android Battery Saver state,
+         * pausing or auto-resuming the wake-word detection service and coordinator accordingly.
+         */
+        fun evaluateAndApplyBatteryState(
+            context: Context,
+            explicitBatteryIntent: Intent? = null
+        ): WakeBatterySaverUiState {
+            val appCtx = context.applicationContext ?: context
+            val (pct, charging) = readBatteryTelemetry(appCtx, explicitBatteryIntent)
+            val isPowerSaveActive = isBatterySaverActive(appCtx)
+            val isBelowThresholdUnplugged = pct in 0 until LOW_BATTERY_PAUSE_THRESHOLD_PCT && !charging
+            val shouldConservePower = isPowerSaveActive || isBelowThresholdUnplugged
+            val inActiveUse = isInActiveVoiceUse()
+
+            lastEvaluationAutoResumed = false
+
+            Log.d(
+                TAG,
+                "Battery check: pct=$pct%, charging=$charging, below15=$isBelowThresholdUnplugged, " +
+                    "powerSave=$isPowerSaveActive, inActiveUse=$inActiveUse, wasPaused=${_isPausedByBatterySaver.value}"
+            )
+
+            if (shouldConservePower && !inActiveUse) {
+                applyBatterySaverPause(appCtx)
+            } else if (!shouldConservePower && _isPausedByBatterySaver.value) {
+                resumeFromBatterySaverPause(appCtx)
+                lastEvaluationAutoResumed = true
+            }
+
+            val updated = WakeBatterySaverUiState(
+                batteryPercent = pct,
+                thresholdPercent = LOW_BATTERY_PAUSE_THRESHOLD_PCT,
+                isCharging = charging,
+                isSystemPowerSaveMode = isPowerSaveActive,
+                isBelowThresholdUnplugged = isBelowThresholdUnplugged,
+                isWakeBatterySaverActive = _isPausedByBatterySaver.value || WakeWordVoiceService.isBatterySaverPausedGlobal.value
+            )
+            _batterySaverUiState.value = updated
+            return updated
+        }
+
+        /**
          * Returns `true` if the user is actively speaking a command, recording a snippet,
          * or receiving a live AI / TTS response (so we never cut off an active turn).
          */
@@ -143,7 +378,7 @@ class BatterySaverMonitorWorker(
 
         /**
          * Pauses [SpeechRecognitionCoordinator], [AudioRecorder], and [WakeWordVoiceService]
-         * to conserve battery while Battery Saver is active.
+         * to conserve battery while `< 15%` unplugged or System Battery Saver is active.
          */
         fun applyBatterySaverPause(context: Context) {
             _isPausedByBatterySaver.value = true
@@ -152,15 +387,16 @@ class BatterySaverMonitorWorker(
             WakeWordVoiceService.setIntentionallyPaused(true)
             WakeWordVoiceService.setBatterySaverPaused(true)
             WakeWordVoiceService.startServiceSafely(
-                context = context.applicationContext,
+                context = context.applicationContext ?: context,
                 action = WakeWordVoiceService.ACTION_BATTERY_SAVER_PAUSE
             )
+            _batterySaverUiState.value = _batterySaverUiState.value.copy(isWakeBatterySaverActive = true)
             onBatterySaverStateChanged?.invoke(true)
         }
 
         /**
          * Clears the Battery Saver pause flag and resumes [SpeechRecognitionCoordinator]
-         * and [WakeWordVoiceService] when Battery Saver turns off or the user manually resumes.
+         * and [WakeWordVoiceService] when battery recovers (`>= 15%` or charging) and Battery Saver turns off.
          */
         fun resumeFromBatterySaverPause(context: Context) {
             _isPausedByBatterySaver.value = false
@@ -171,16 +407,23 @@ class BatterySaverMonitorWorker(
             }
             WakeWordVoiceService.setBatterySaverPaused(false)
             WakeWordVoiceService.startServiceSafely(
-                context = context.applicationContext,
+                context = context.applicationContext ?: context,
                 action = WakeWordVoiceService.ACTION_BATTERY_SAVER_RESUME
+            )
+            _batterySaverUiState.value = _batterySaverUiState.value.copy(
+                isBelowThresholdUnplugged = false,
+                isWakeBatterySaverActive = false
             )
             onBatterySaverStateChanged?.invoke(false)
         }
 
         /**
-         * Schedules the periodic 15-minute WorkManager battery-saver monitor task.
+         * Schedules the periodic 15-minute WorkManager battery-saver monitor task and registers
+         * the real-time background battery observer.
          */
         fun schedulePeriodicWork(context: Context) {
+            val appCtx = context.applicationContext ?: context
+            registerBackgroundBatteryObserver(appCtx)
             try {
                 val request = PeriodicWorkRequestBuilder<BatterySaverMonitorWorker>(
                     PERIODIC_INTERVAL_MINUTES,
@@ -189,7 +432,7 @@ class BatterySaverMonitorWorker(
                     .addTag(UNIQUE_PERIODIC_WORK_NAME)
                     .build()
 
-                WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+                WorkManager.getInstance(appCtx).enqueueUniquePeriodicWork(
                     UNIQUE_PERIODIC_WORK_NAME,
                     ExistingPeriodicWorkPolicy.KEEP,
                     request
@@ -204,12 +447,14 @@ class BatterySaverMonitorWorker(
          * moves to the background or when power state changes).
          */
         fun enqueueImmediateCheck(context: Context) {
+            val appCtx = context.applicationContext ?: context
+            registerBackgroundBatteryObserver(appCtx)
             try {
                 val request = OneTimeWorkRequestBuilder<BatterySaverMonitorWorker>()
                     .addTag(UNIQUE_IMMEDIATE_WORK_NAME)
                     .build()
 
-                WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                WorkManager.getInstance(appCtx).enqueueUniqueWork(
                     UNIQUE_IMMEDIATE_WORK_NAME,
                     ExistingWorkPolicy.REPLACE,
                     request

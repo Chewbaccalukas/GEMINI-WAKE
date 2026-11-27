@@ -606,10 +606,12 @@ fun WebSearchAndHistoryBar(
                                             onUseVoiceCommandTranscript(entry)
                                         },
                                         onCopy = {
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            val clip = ClipData.newPlainText("Voice Transcript", entry.recognizedTranscript)
-                                            clipboard.setPrimaryClip(clip)
-                                            Toast.makeText(context, "Voice transcript copied to clipboard", Toast.LENGTH_SHORT).show()
+                                            com.example.util.ClipboardHelper.copyPlainText(
+                                                context = context,
+                                                label = "Voice Transcript",
+                                                text = entry.recognizedTranscript,
+                                                toastMessage = "Voice transcript copied to clipboard"
+                                            )
                                         },
                                         onDelete = { onDeleteVoiceCommandEntry(entry.id) }
                                     )

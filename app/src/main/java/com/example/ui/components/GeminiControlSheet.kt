@@ -66,6 +66,8 @@ fun GeminiControlSheet(
     onToggleActiveKey: () -> Unit = {},
     geminiModelTier: com.example.util.GeminiModelTier? = null,
     onSetGeminiModelTier: ((com.example.util.GeminiModelTier) -> Unit)? = null,
+    geminiProcessingMode: com.example.util.GeminiProcessingMode? = null,
+    onSetGeminiProcessingMode: ((com.example.util.GeminiProcessingMode) -> Unit)? = null,
     useGoogleSearch: Boolean = false,
     onToggleGoogleSearch: (Boolean) -> Unit = {},
     useGoogleMaps: Boolean = false,
@@ -84,6 +86,8 @@ fun GeminiControlSheet(
     val context = androidx.compose.ui.platform.LocalContext.current
     val globalModelTier by com.example.util.AppSettingsManager.geminiModelTier.collectAsState()
     val effectiveModelTier = geminiModelTier ?: globalModelTier
+    val globalProcessingMode by com.example.util.AppSettingsManager.geminiProcessingMode.collectAsState()
+    val effectiveProcessingMode = geminiProcessingMode ?: globalProcessingMode
     val clipboardManager = LocalClipboardManager.current
     var primaryKeyDraft by remember(primaryApiKey) { mutableStateOf(primaryApiKey) }
     var backupKeyDraft by remember(backupApiKey) { mutableStateOf(backupApiKey) }
@@ -281,6 +285,14 @@ fun GeminiControlSheet(
                     com.example.util.AppSettingsManager.setGeminiModelTier(context, tier)
                 }
             },
+            selectedProcessingMode = effectiveProcessingMode,
+            onSelectProcessingMode = { mode ->
+                if (onSetGeminiProcessingMode != null) {
+                    onSetGeminiProcessingMode(mode)
+                } else {
+                    com.example.util.AppSettingsManager.setGeminiProcessingMode(context, mode)
+                }
+            },
             testTagPrefix = "control_sheet"
         )
 
@@ -418,7 +430,7 @@ fun GeminiControlSheet(
                 trailingIcon = {
                     IconButton(
                         onClick = {
-                            val clip = clipboardManager.getText()?.text?.trim().orEmpty()
+                            val clip = com.example.util.ClipboardHelper.readPlainText(context)?.trim().orEmpty()
                             if (clip.isNotBlank()) {
                                 primaryKeyDraft = clip
                                 onSavePrimaryApiKey(clip)
@@ -445,7 +457,7 @@ fun GeminiControlSheet(
                 trailingIcon = {
                     IconButton(
                         onClick = {
-                            val clip = clipboardManager.getText()?.text?.trim().orEmpty()
+                            val clip = com.example.util.ClipboardHelper.readPlainText(context)?.trim().orEmpty()
                             if (clip.isNotBlank()) {
                                 backupKeyDraft = clip
                                 onSaveBackupApiKey(clip)

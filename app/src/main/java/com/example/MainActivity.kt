@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.ui.*
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -20,6 +21,7 @@ import androidx.activity.viewModels
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -55,16 +57,15 @@ import com.example.ui.components.CreateEditChatDialog
 import com.example.ui.components.GeminiCouplerDialog
 import com.example.ui.components.ImportGeminiChatDialog
 import com.example.ui.components.MemoryBufferBridgeDialog
-import com.example.ui.components.WakeWordSettingsDialog
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.CloudBackupVaultScreen
 import com.example.ui.screens.DiagnosticLogScreen
-import com.example.ui.screens.GoogleAuthScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VoiceInteractionHistoryScreen
 import com.example.ui.screens.WakeWordRecordingScreen
+import com.example.ui.screens.WakeWordSettingsScreen
 import com.example.ui.auth.GoogleAuthManager
 import com.example.ui.theme.AppTheme
 import com.example.ui.theme.GeminiWakeTheme
@@ -73,28 +74,110 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import com.example.importer.FileProcessingService
 import com.example.ui.components.AudioPermissionRationaleDialog
+import com.example.ui.components.showAudioGatedSnackbar
 import com.example.util.WebLinkHistoryManager
 import com.example.util.configureAppCheck
 import com.example.voice.WakeWordVoiceService
-import androidx.navigation.NavType
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
 
 sealed class Screen {
     object Home : Screen()
     object History : Screen()
     object VoiceInteractionHistory : Screen()
     object Settings : Screen()
+    object WakeWordSettings : Screen()
+    object WakeWordCalibration : Screen()
+    object NeuralVoicesSettings : Screen()
+    object CustomDictationSettings : Screen()
     object WakeWordStudio : Screen()
     object DiagnosticLog : Screen()
     object CloudBackupVault : Screen()
-    object VoxBridgeStudio : Screen()
+    object TasksWindow : Screen()
+    object RedditPostStudio : Screen()
+    object RedditWatchedPosts : Screen()
     data class Chat(val chatId: Long) : Screen()
 
     companion object {
         fun ChatDetail(chatId: Long): Screen = Chat(chatId)
+    }
+}
+
+object AppRoutes {
+    const val HOME = "home"
+    const val CHAT = "chat"
+    const val CHAT_PREFIX = "chat/"
+    const val SETTINGS = "settings"
+    const val WAKE_WORD_SETTINGS = "settings/wake_word"
+    const val WAKE_WORD_SETTINGS_ALT = "wake_word_settings"
+    const val WAKE_WORD_CALIBRATION = "settings/wake_word_calibration"
+    const val WAKE_WORD_CALIBRATION_ALT = "wake_word_calibration"
+    const val NEURAL_VOICES_SETTINGS = "settings/neural_voices"
+    const val NEURAL_VOICES_SETTINGS_ALT = "neural_voices_settings"
+    const val CUSTOM_DICTATION_SETTINGS = "settings/custom_dictation"
+    const val CUSTOM_DICTATION_SETTINGS_ALT = "custom_dictation_settings"
+    const val SETTINGS_DIAGNOSTICS = "settings/diagnostics"
+    const val SETTINGS_VOICE_HISTORY = "settings/voice_history"
+    const val SETTINGS_KEYWORD_DICTIONARY = "settings/keyword_dictionary"
+    const val SETTINGS_KEYWORD_DICTIONARY_ALT = "keyword_dictionary"
+    const val STUDIO = "studio"
+    const val HISTORY = "history"
+    const val VOICE_INTERACTION_HISTORY = "voice_interaction_history"
+    const val DIAGNOSTICS = "diagnostics"
+    const val CLOUD_VAULT = "cloud_vault"
+    const val TASKS = "tasks"
+    const val REDDIT_STUDIO = "reddit_studio"
+    const val REDDIT_WATCHER = "reddit_watcher"
+
+    fun isValidRoute(route: String?): Boolean {
+        val clean = route?.trim() ?: return false
+        if (clean.isEmpty()) return false
+        return when {
+            clean == HOME ||
+                clean == CHAT ||
+                clean == HISTORY ||
+                clean == VOICE_INTERACTION_HISTORY ||
+                clean == SETTINGS ||
+                clean == WAKE_WORD_SETTINGS ||
+                clean == WAKE_WORD_SETTINGS_ALT ||
+                clean == WAKE_WORD_CALIBRATION ||
+                clean == WAKE_WORD_CALIBRATION_ALT ||
+                clean == NEURAL_VOICES_SETTINGS ||
+                clean == NEURAL_VOICES_SETTINGS_ALT ||
+                clean == CUSTOM_DICTATION_SETTINGS ||
+                clean == CUSTOM_DICTATION_SETTINGS_ALT ||
+                clean == SETTINGS_DIAGNOSTICS ||
+                clean == SETTINGS_VOICE_HISTORY ||
+                clean == SETTINGS_KEYWORD_DICTIONARY ||
+                clean == SETTINGS_KEYWORD_DICTIONARY_ALT ||
+                clean == STUDIO ||
+                clean == DIAGNOSTICS ||
+                clean == CLOUD_VAULT ||
+                clean == TASKS ||
+                clean == REDDIT_STUDIO ||
+                clean == REDDIT_WATCHER -> true
+            clean.startsWith(CHAT_PREFIX) -> {
+                val id = clean.removePrefix(CHAT_PREFIX).toLongOrNull()
+                id != null && id > 0L
+            }
+            else -> false
+        }
+    }
+
+    fun Screen.toAppRoute(): String = when (this) {
+        is Screen.Home -> HOME
+        is Screen.History -> HISTORY
+        is Screen.VoiceInteractionHistory -> VOICE_INTERACTION_HISTORY
+        is Screen.Settings -> SETTINGS
+        is Screen.WakeWordSettings -> WAKE_WORD_SETTINGS
+        is Screen.WakeWordCalibration -> WAKE_WORD_CALIBRATION
+        is Screen.NeuralVoicesSettings -> NEURAL_VOICES_SETTINGS
+        is Screen.CustomDictationSettings -> CUSTOM_DICTATION_SETTINGS
+        is Screen.WakeWordStudio -> STUDIO
+        is Screen.DiagnosticLog -> DIAGNOSTICS
+        is Screen.CloudBackupVault -> CLOUD_VAULT
+        is Screen.TasksWindow -> TASKS
+        is Screen.RedditPostStudio -> REDDIT_STUDIO
+        is Screen.RedditWatchedPosts -> REDDIT_WATCHER
+        is Screen.Chat -> "$CHAT_PREFIX$chatId"
     }
 }
 
@@ -117,6 +200,28 @@ class MainActivity : FragmentActivity() {
     private val incomingSharedText = mutableStateOf<String?>(null)
     private val incomingExternalWebUrl = mutableStateOf<String?>(null)
     private val incomingOpenBackupExport = mutableStateOf(false)
+    private var isActivityResumed: Boolean = false
+    private var boundWakeWordService: WakeWordVoiceService? = null
+    private var isVoiceServiceBound: Boolean = false
+    private val wakeWordServiceConnection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName?, service: android.os.IBinder?) {
+            val localBinder = service as? WakeWordVoiceService.LocalBinder
+            boundWakeWordService = localBinder?.getService()
+            WakeWordVoiceService.dispatchDiagnosticTrace(
+                "ACTIVITY_SERVICE_BOUND",
+                "connected=${boundWakeWordService != null}"
+            )
+        }
+
+        override fun onServiceDisconnected(name: android.content.ComponentName?) {
+            boundWakeWordService = null
+            WakeWordVoiceService.dispatchDiagnosticTrace(
+                "ACTIVITY_SERVICE_DISCONNECTED",
+                "component=${name?.shortClassName ?: "unknown"}"
+            )
+        }
+    }
+
     var currentScreen: Screen
         get() = viewModel.currentScreen.value
         set(value) {
@@ -141,11 +246,13 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val appTheme by viewModel.appTheme.collectAsStateWithLifecycle()
+            val appColorPalette by viewModel.appColorPalette.collectAsStateWithLifecycle()
             val currentChat by viewModel.currentChat.collectAsStateWithLifecycle()
             val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
 
-            val effectiveTheme = if (currentChat != null && currentChat!!.themeMode != AppTheme.SYSTEM) {
-                currentChat!!.themeMode
+            val activeChatTheme = currentChat?.themeMode
+            val effectiveTheme = if (activeChatTheme != null && activeChatTheme != AppTheme.SYSTEM) {
+                activeChatTheme
             } else {
                 appTheme
             }
@@ -157,7 +264,10 @@ class MainActivity : FragmentActivity() {
                 )
             }
 
-            GeminiWakeTheme(appTheme = effectiveTheme) {
+            GeminiWakeTheme(
+                appTheme = effectiveTheme,
+                colorPalette = appColorPalette
+            ) {
                 val authFlow = remember { GoogleAuthManager.observeAuthState() }
                 val managerUser by authFlow.collectAsStateWithLifecycle(
                     initialValue = try {
@@ -198,11 +308,42 @@ class MainActivity : FragmentActivity() {
                 }
                 LaunchedEffect(isFirstFrameRendered, currentUser?.uid) {
                     if (!isFirstFrameRendered) return@LaunchedEffect
-                    viewModel.onAuthStateChanged(currentUser)
-                    if (currentUser != null) {
+                    val verifiedUser = currentUser
+                        ?: runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull()
+                        ?: GoogleAuthManager.authUiState.value.currentUser
+                    if (verifiedUser != null) {
+                        viewModel.onAuthStateChanged(verifiedUser)
                         authViewModel.syncDriveFileAccessToken(this@MainActivity.applicationContext)
+                    } else if (authViewModel.currentUser.value == null &&
+                        GoogleAuthManager.authUiState.value.currentUser == null &&
+                        runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull() == null
+                    ) {
+                        viewModel.onAuthStateChanged(null)
+                    }
+                    runCatching {
+                        com.example.profile.HardwareProfileOptimizerAndSyncManager.runInstallOrLoginSyncCheckup(
+                            context = this@MainActivity.applicationContext,
+                            forceIdTokenRefresh = false
+                        )
                     }
                 }
+                val imeBottomPx = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(
+                    androidx.compose.ui.platform.LocalDensity.current
+                )
+                LaunchedEffect(isFirstFrameRendered, imeBottomPx > 0) {
+                    if (isFirstFrameRendered) {
+                        viewModel.onImeVisibilityChanged(imeBottomPx > 0)
+                    }
+                }
+                val currentConfig = androidx.compose.ui.platform.LocalConfiguration.current
+                LaunchedEffect(currentConfig.orientation, currentConfig.keyboard, currentConfig.hardKeyboardHidden, currentConfig.smallestScreenWidthDp) {
+                    com.example.profile.HardwareProfileOptimizerAndSyncManager.onConfigurationPostureChanged(currentConfig)
+                }
+                val activeDeviceEnvelope by com.example.profile.HardwareProfileOptimizerAndSyncManager.activeEnvelope.collectAsStateWithLifecycle()
+                val deviceSyncStatus by com.example.profile.HardwareProfileOptimizerAndSyncManager.syncCheckupStatus.collectAsStateWithLifecycle()
+                val deviceSyncMessage by com.example.profile.HardwareProfileOptimizerAndSyncManager.lastSyncCheckupMessage.collectAsStateWithLifecycle()
+                val isMicPausedRequiresForeground by com.example.voice.WakeWordVoiceService.isMicPausedRequiresForeground.collectAsStateWithLifecycle()
+                val bannerScope = rememberCoroutineScope()
 
                 androidx.compose.runtime.CompositionLocalProvider(
                     com.example.ui.components.LocalGlobalDrawerActions provides com.example.ui.components.GlobalDrawerActions(
@@ -220,55 +361,120 @@ class MainActivity : FragmentActivity() {
                             )
                         } else {
                             androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                val useTabletNavigationRail = maxWidth >= 600.dp
                                 androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
                                     androidx.compose.foundation.layout.Row(modifier = Modifier.fillMaxSize()) {
-                                        if (useTabletNavigationRail) {
-                                            com.example.voxbridge.ui.AdaptiveMainNavigationRail(
-                                                currentScreen = currentScreen,
-                                                activeChatId = currentChat?.id,
-                                                onNavigate = { target ->
-                                                    viewModel.navigateToScreen(target)
-                                                }
-                                            )
-                                        }
-                                        androidx.compose.foundation.layout.Box(
+                                        androidx.compose.foundation.layout.Column(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .fillMaxSize()
                                         ) {
-                                            MainApp(
-                                                viewModel = viewModel,
-                                                authViewModel = authViewModel,
-                                                wakeWordViewModelProvider = { wakeWordViewModel },
-                                                sessionStatisticsViewModel = if (isFirstFrameRendered) sessionStatisticsViewModel else null,
-                                                isFirstFrameRendered = isFirstFrameRendered,
-                                                currentScreen = currentScreen,
-                                                onNavigate = { target ->
-                                                    viewModel.navigateToScreen(target)
-                                                },
-                                                incomingSharedText = incomingSharedText.value,
-                                                incomingExternalWebUrl = incomingExternalWebUrl.value,
-                                                incomingOpenBackupExport = incomingOpenBackupExport.value,
-                                                onClearIncomingSharedText = { incomingSharedText.value = null },
-                                                onClearIncomingExternalWebUrl = { incomingExternalWebUrl.value = null },
-                                                onClearIncomingOpenBackupExport = { incomingOpenBackupExport.value = false },
-                                                renderGlobalOverlaysInMainApp = false,
-                                                externalPowerExitRequest = requestPowerExitFromSidePanel,
-                                                onConsumeExternalPowerExitRequest = { requestPowerExitFromSidePanel = false }
-                                            )
-
-                                            if (isFirstFrameRendered && (currentScreen is Screen.Home || currentScreen is Screen.Chat)) {
-                                                com.example.nexus.ui.NexusQuickAccessBarHost(
-                                                    mainViewModel = viewModel,
-                                                    nexusViewModel = nexusWorkspaceViewModel,
+                                            if (isFirstFrameRendered) {
+                                                com.example.ui.components.HardwareProfileProbationAndSyncBanner(
+                                                    envelope = activeDeviceEnvelope,
+                                                    syncStatus = deviceSyncStatus,
+                                                    syncMessage = deviceSyncMessage,
+                                                    isMicPausedRequiresForeground = isMicPausedRequiresForeground,
+                                                    onRollBackProbation = {
+                                                        com.example.profile.HardwareProfileOptimizerAndSyncManager.rollbackActiveProbationNow(
+                                                            this@MainActivity.applicationContext
+                                                        )
+                                                    },
+                                                    onRefreshSignIn = {
+                                                        bannerScope.launch {
+                                                            runCatching {
+                                                                GoogleAuthManager.onGoogleSignInClicked(this@MainActivity)
+                                                            }
+                                                            com.example.profile.HardwareProfileOptimizerAndSyncManager.runInstallOrLoginSyncCheckup(
+                                                                context = this@MainActivity.applicationContext,
+                                                                forceIdTokenRefresh = true
+                                                            )
+                                                        }
+                                                    },
+                                                    onRetrySyncCheckup = {
+                                                        bannerScope.launch {
+                                                            com.example.profile.HardwareProfileOptimizerAndSyncManager.runInstallOrLoginSyncCheckup(
+                                                                context = this@MainActivity.applicationContext,
+                                                                forceIdTokenRefresh = true
+                                                            )
+                                                        }
+                                                    },
+                                                    onResumeMicFromForeground = {
+                                                        com.example.voice.WakeWordVoiceService.resumeFromForegroundIfPausedByOs(
+                                                            this@MainActivity.applicationContext
+                                                        )
+                                                    }
+                                                )
+                                                if (currentScreen is Screen.Home || currentScreen is Screen.Settings) {
+                                                    com.example.ui.components.V581AutonomousTuningOptInCard(
+                                                        envelope = activeDeviceEnvelope,
+                                                        onEnableSmartTuning = { posture, inputMode, roomIntent ->
+                                                            com.example.profile.HardwareProfileOptimizerAndSyncManager.setAutonomousTuningAndIntents(
+                                                                context = this@MainActivity.applicationContext,
+                                                                enabled = true,
+                                                                posture = posture,
+                                                                inputMode = inputMode,
+                                                                roomIntent = roomIntent,
+                                                                markOptInShown = true
+                                                            )
+                                                        },
+                                                        onKeepManualOnly = {
+                                                            com.example.profile.HardwareProfileOptimizerAndSyncManager.dismissV581OptInCard(
+                                                                this@MainActivity.applicationContext
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            androidx.compose.foundation.layout.Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxSize()
+                                            ) {
+                                                MainApp(
+                                                    viewModel = viewModel,
+                                                    authViewModel = authViewModel,
+                                                    wakeWordViewModelProvider = { wakeWordViewModel },
+                                                    sessionStatisticsViewModel = if (isFirstFrameRendered) sessionStatisticsViewModel else null,
+                                                    isFirstFrameRendered = isFirstFrameRendered,
                                                     currentScreen = currentScreen,
-                                                    effectiveTheme = effectiveTheme
+                                                    onNavigate = { target ->
+                                                        viewModel.navigateToScreen(target)
+                                                    },
+                                                    incomingSharedText = incomingSharedText.value,
+                                                    incomingExternalWebUrl = incomingExternalWebUrl.value,
+                                                    incomingOpenBackupExport = incomingOpenBackupExport.value,
+                                                    onClearIncomingSharedText = { incomingSharedText.value = null },
+                                                    onClearIncomingExternalWebUrl = { incomingExternalWebUrl.value = null },
+                                                    onClearIncomingOpenBackupExport = { incomingOpenBackupExport.value = false },
+                                                    renderGlobalOverlaysInMainApp = false,
+                                                    externalPowerExitRequest = requestPowerExitFromSidePanel,
+                                                    onConsumeExternalPowerExitRequest = { requestPowerExitFromSidePanel = false }
                                                 )
-                                                com.example.nexus.ui.NexusWorkspaceOverlay(
-                                                    nexusViewModel = nexusWorkspaceViewModel,
-                                                    speechCoordinator = viewModel.speechRecognitionCoordinator
-                                                )
+
+                                                if (isFirstFrameRendered && (currentScreen is Screen.Home || currentScreen is Screen.Chat)) {
+                                                    com.example.nexus.ui.NexusQuickAccessBarHost(
+                                                        mainViewModel = viewModel,
+                                                        nexusViewModel = nexusWorkspaceViewModel,
+                                                        currentScreen = currentScreen,
+                                                        effectiveTheme = effectiveTheme
+                                                    )
+                                                    com.example.nexus.ui.NexusWorkspaceOverlay(
+                                                        nexusViewModel = nexusWorkspaceViewModel,
+                                                        speechCoordinator = viewModel.speechRecognitionCoordinator
+                                                    )
+                                                }
+                                                if (isFirstFrameRendered) {
+                                                    val timedWakeCueState by viewModel.timedWakeCueCardState.collectAsStateWithLifecycle()
+                                                    com.example.ui.components.TimedWakeUpCueCardHost(
+                                                        cueState = timedWakeCueState,
+                                                        onSelectQuickAction = { action ->
+                                                            viewModel.executeTimedWakeCueQuickAction(action)
+                                                        },
+                                                        onDismiss = {
+                                                            com.example.profile.AcousticProfileVaultManager.dismissTimedWakeCueCard()
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -277,6 +483,7 @@ class MainActivity : FragmentActivity() {
                                         MainGlobalDrawersAndAlertsLayer(
                                             viewModel = viewModel,
                                             authViewModel = authViewModel,
+                                            nexusWorkspaceViewModel = nexusWorkspaceViewModel,
                                             currentScreen = currentScreen,
                                             onNavigate = { target -> viewModel.navigateToScreen(target) },
                                             onQuitExit = { requestPowerExitFromSidePanel = true }
@@ -327,6 +534,12 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (!isVoiceServiceBound) {
+            runCatching {
+                val serviceIntent = Intent(this, WakeWordVoiceService::class.java)
+                isVoiceServiceBound = bindService(serviceIntent, wakeWordServiceConnection, Context.BIND_AUTO_CREATE)
+            }
+        }
         if (!isBluetoothAudioReceiverRegistered) {
             runCatching {
                 val filter = android.content.IntentFilter().apply {
@@ -354,15 +567,25 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
+        viewModel.onAppResumed()
+        com.example.voice.WakeWordVoiceService.resumeFromForegroundIfPausedByOs(applicationContext)
         restorePersistedChatNavigationIfNeeded()
     }
 
     override fun onPause() {
+        isActivityResumed = false
         super.onPause()
         viewModel.onAppPaused()
     }
 
     override fun onStop() {
+        isActivityResumed = false
+        if (isVoiceServiceBound) {
+            runCatching { unbindService(wakeWordServiceConnection) }
+            isVoiceServiceBound = false
+            boundWakeWordService = null
+        }
         if (isBluetoothAudioReceiverRegistered) {
             runCatching { unregisterReceiver(bluetoothAudioRouteReceiver) }
             isBluetoothAudioReceiverRegistered = false
@@ -390,12 +613,34 @@ class MainActivity : FragmentActivity() {
                     return true
                 }
             }
+            android.view.KeyEvent.KEYCODE_ENTER,
+            android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                val unmodified = event != null &&
+                    !event.isCtrlPressed &&
+                    !event.isAltPressed &&
+                    !event.isShiftPressed &&
+                    !event.isMetaPressed &&
+                    event.repeatCount == 0
+                val screen = viewModel.currentScreen.value
+                val onInputScreen = screen is Screen.Home || screen is Screen.Chat
+                if (unmodified && onInputScreen && !viewModel.wakeWordManager.isTextInputFocused.value) {
+                    viewModel.requestActivateTextInput()
+                    return true
+                }
+            }
         }
         return super.onKeyDown(keyCode, event)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && isActivityResumed) {
+            WakeWordVoiceService.dispatchDiagnosticTrace(
+                "WINDOW_FOCUS_LOSS_IGNORED_ACTIVITY_RESUMED",
+                "source=MainActivity isActivityResumed=true"
+            )
+            return
+        }
         viewModel.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             // Strict Foreground Preservation Guard:
@@ -428,10 +673,16 @@ class MainActivity : FragmentActivity() {
         if (intent == null) return false
         if (intent.getBooleanExtra("com.example.extra.INCOMING_INTENT_CONSUMED", false)) return false
         val action = intent.action
-        if (action == android.content.Intent.ACTION_SEND) return true
+        if (action == android.content.Intent.ACTION_SEND ||
+            action == android.content.Intent.ACTION_PROCESS_TEXT ||
+            action == com.example.coupler.GeminiCouplerBridge.TELLINOR_ACTION_PROJECT_COUPLER
+        ) return true
         if (action == android.content.Intent.ACTION_VIEW && intent.data != null) return true
         val extras = intent.extras ?: return false
         return extras.getBoolean(com.example.heartbeat.BackupReminderWorker.EXTRA_OPEN_BACKUP_EXPORT, false) ||
+            extras.getBoolean(com.example.studio.reddit.RedditReplyWatcherManager.EXTRA_OPEN_REDDIT_WATCHER, false) ||
+            extras.getBoolean(com.example.util.ReplyNotificationHelper.EXTRA_VOICE_HEALTH_RETRY_LISTENING, false) ||
+            extras.getBoolean(com.example.util.ReplyNotificationHelper.EXTRA_OPEN_VOICE_DIAGNOSTICS, false) ||
             extras.getLong(com.example.heartbeat.HeartbeatAlarmReceiver.EXTRA_TARGET_CHAT_ID, -1L) != -1L ||
             extras.getLong(com.example.reminder.ContextualReminderManager.EXTRA_REMINDER_CHAT_ID, -1L) != -1L ||
             extras.getLong(WakeWordVoiceService.EXTRA_WAKE_TARGET_CHAT_ID, -1L) != -1L ||
@@ -453,21 +704,53 @@ class MainActivity : FragmentActivity() {
         if (openBackupExport) {
             incomingOpenBackupExport.value = true
         }
+        val openRedditWatcher = intent.getBooleanExtra(
+            com.example.studio.reddit.RedditReplyWatcherManager.EXTRA_OPEN_REDDIT_WATCHER,
+            false
+        )
+        val retryVoiceHealthListening = intent.getBooleanExtra(
+            com.example.util.ReplyNotificationHelper.EXTRA_VOICE_HEALTH_RETRY_LISTENING,
+            false
+        )
+        val openVoiceHealthDiagnostics = intent.getBooleanExtra(
+            com.example.util.ReplyNotificationHelper.EXTRA_OPEN_VOICE_DIAGNOSTICS,
+            false
+        )
         val targetChatId = intent.getLongExtra(com.example.heartbeat.HeartbeatAlarmReceiver.EXTRA_TARGET_CHAT_ID, -1L)
         val reminderChatId = intent.getLongExtra(com.example.reminder.ContextualReminderManager.EXTRA_REMINDER_CHAT_ID, -1L)
         val wakeTargetChatId = intent.getLongExtra(WakeWordVoiceService.EXTRA_WAKE_TARGET_CHAT_ID, -1L)
         val wakeMatchedPhrase = intent.getStringExtra(WakeWordVoiceService.EXTRA_WAKE_MATCHED_PHRASE)
         val wakeInitialQuery = intent.getStringExtra(WakeWordVoiceService.EXTRA_WAKE_INITIAL_QUERY)
         val isOneShotPayload = openBackupExport ||
+            openRedditWatcher ||
+            retryVoiceHealthListening ||
+            openVoiceHealthDiagnostics ||
             targetChatId != -1L ||
             reminderChatId != -1L ||
             wakeTargetChatId != -1L ||
             !wakeMatchedPhrase.isNullOrBlank() ||
             !wakeInitialQuery.isNullOrBlank() ||
             intent.action == android.content.Intent.ACTION_SEND ||
+            intent.action == android.content.Intent.ACTION_PROCESS_TEXT ||
+            intent.action == com.example.coupler.GeminiCouplerBridge.TELLINOR_ACTION_PROJECT_COUPLER ||
             (intent.action == android.content.Intent.ACTION_VIEW && intent.data != null)
         if (isOneShotPayload) {
             intent.putExtra("com.example.extra.INCOMING_INTENT_CONSUMED", true)
+        }
+        if (retryVoiceHealthListening) {
+            com.example.util.ReplyNotificationHelper.dismissVoiceHealthAlertNotification(this)
+            viewModel.exitSleepModeAndResumeListening(reason = "Retried from Voice Health alert")
+            return
+        }
+        if (openVoiceHealthDiagnostics) {
+            com.example.util.ReplyNotificationHelper.dismissVoiceHealthAlertNotification(this)
+            viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
+            viewModel.navigateToScreen(Screen.Settings)
+            return
+        }
+        if (openRedditWatcher) {
+            viewModel.navigateToScreen(Screen.RedditWatchedPosts)
+            return
         }
 
         if (!wakeMatchedPhrase.isNullOrBlank()) {
@@ -515,8 +798,37 @@ class MainActivity : FragmentActivity() {
             restorePersistedChatNavigationIfNeeded()
         }
 
-        if (intent.action == android.content.Intent.ACTION_SEND) {
-            if (intent.type?.startsWith("text/") == true) {
+        if (intent.action == android.content.Intent.ACTION_SEND ||
+            intent.action == android.content.Intent.ACTION_PROCESS_TEXT ||
+            intent.action == com.example.coupler.GeminiCouplerBridge.TELLINOR_ACTION_PROJECT_COUPLER
+        ) {
+            val sharedTextPayload = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)
+                ?: intent.getStringExtra(android.content.Intent.EXTRA_PROCESS_TEXT)
+            if (!sharedTextPayload.isNullOrBlank() &&
+                com.example.coupler.GeminiCouplerBridge.isTellinorCouplerPayload(sharedTextPayload)
+            ) {
+                viewModel.ingestIncomingTellinorCouplerPayload(sharedTextPayload) { targetId ->
+                    if (targetId > 0L) {
+                        Toast.makeText(this, "Loaded Tellinor Coupler project session", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                return
+            }
+            if (intent.action == android.content.Intent.ACTION_PROCESS_TEXT ||
+                intent.action == com.example.coupler.GeminiCouplerBridge.TELLINOR_ACTION_PROJECT_COUPLER
+            ) {
+                if (!sharedTextPayload.isNullOrBlank()) {
+                    val activeId = viewModel.currentChatId.value
+                    if (activeId != null && activeId > 0L) {
+                        viewModel.setPendingComposerPrefillText(sharedTextPayload)
+                        viewModel.openChat(activeId)
+                    } else {
+                        incomingSharedText.value = sharedTextPayload
+                    }
+                }
+                return
+            }
+            if (intent.type?.startsWith("text/") == true || !sharedTextPayload.isNullOrBlank()) {
                 val sharedUri = intent.getParcelableExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM)
                 if (sharedUri != null) {
                     handlePickedFileUri(
@@ -524,17 +836,14 @@ class MainActivity : FragmentActivity() {
                         targetChatId = viewModel.currentChatId.value,
                         action = FileProcessingService.ACTION_PROCESS_FILE_IMPORT
                     )
-                } else {
-                    val sharedText = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)
-                    if (!sharedText.isNullOrBlank()) {
-                        val trimmed = sharedText.trim()
-                        if (WebLinkHistoryManager.isDirectUrlOrDomain(trimmed)) {
-                            val normalizedUrl = WebLinkHistoryManager.normalizeDirectUrl(trimmed)
-                            viewModel.recordIncomingExternalLink(normalizedUrl)
-                            incomingExternalWebUrl.value = normalizedUrl
-                        } else {
-                            incomingSharedText.value = sharedText
-                        }
+                } else if (!sharedTextPayload.isNullOrBlank()) {
+                    val trimmed = sharedTextPayload.trim()
+                    if (WebLinkHistoryManager.isDirectUrlOrDomain(trimmed)) {
+                        val normalizedUrl = WebLinkHistoryManager.normalizeDirectUrl(trimmed)
+                        viewModel.recordIncomingExternalLink(normalizedUrl)
+                        incomingExternalWebUrl.value = normalizedUrl
+                    } else {
+                        incomingSharedText.value = sharedTextPayload
                     }
                 }
             } else if (intent.type?.startsWith("image/") == true) {
@@ -553,19 +862,21 @@ class MainActivity : FragmentActivity() {
                     )
                 }
             }
-        } else if (intent.action == android.content.Intent.ACTION_VIEW && intent.data != null) {
-            val dataUri = intent.data!!
-            val scheme = dataUri.scheme?.lowercase()
-            if (scheme == "http" || scheme == "https") {
-                val urlString = dataUri.toString()
-                viewModel.recordIncomingExternalLink(urlString)
-                incomingExternalWebUrl.value = urlString
-            } else {
-                handlePickedFileUri(
-                    uri = dataUri,
-                    targetChatId = viewModel.currentChatId.value,
-                    action = FileProcessingService.ACTION_PROCESS_FILE_IMPORT
-                )
+        } else if (intent.action == android.content.Intent.ACTION_VIEW) {
+            val dataUri = intent.data
+            if (dataUri != null) {
+                val scheme = dataUri.scheme?.lowercase()
+                if (scheme == "http" || scheme == "https") {
+                    val urlString = dataUri.toString()
+                    viewModel.recordIncomingExternalLink(urlString)
+                    incomingExternalWebUrl.value = urlString
+                } else {
+                    handlePickedFileUri(
+                        uri = dataUri,
+                        targetChatId = viewModel.currentChatId.value,
+                        action = FileProcessingService.ACTION_PROCESS_FILE_IMPORT
+                    )
+                }
             }
         }
     }
@@ -680,6 +991,7 @@ fun MainApp(
     val heartbeatTrigger by viewModel.heartbeatTrigger.collectAsStateWithLifecycle()
     val isHandsFreeActive by viewModel.isHandsFreeActive.collectAsStateWithLifecycle()
     val handsFreeVoiceState by viewModel.handsFreeVoiceState.collectAsStateWithLifecycle()
+    val voiceActivityState by viewModel.voiceActivityState.collectAsStateWithLifecycle()
     val currentDraftText by viewModel.currentDraftText.collectAsStateWithLifecycle()
     val wakeRetriggerEventId by viewModel.wakeRetriggerEventId.collectAsStateWithLifecycle()
     val pendingWakeQuery by viewModel.pendingWakeQuery.collectAsStateWithLifecycle()
@@ -973,21 +1285,24 @@ fun MainApp(
             val mimeType = FileProcessingService.resolveMimeType(context, uri, fileName)
 
             if (FileProcessingService.isSupportedFile(fileName, mimeType)) {
-                if (com.example.cache.ChatMemoryBufferManager.isPdfAttachment(fileName, mimeType, uri.toString()) ||
-                    mimeType.startsWith("image/", ignoreCase = true)
-                ) {
-                    viewModel.stageFile(uri, context)
-                    Toast.makeText(context, "Attached $fileName", Toast.LENGTH_SHORT).show()
-                } else {
-                    pendingArchiveUri = uri
-                    showArchivePromptDialog = true
-                }
+                viewModel.stageFile(uri, context)
             } else {
+                val msg = "Unsupported file ($fileName). Allowed: images, videos (.mp4/.mov/.webm), .pdf, .doc/.docx/.rtf, .txt, .md, .csv, .json, code files."
+                viewModel.reportAttachmentStagingError(msg)
                 Toast.makeText(
                     context,
-                    "Unsupported file ($fileName). Allowed: .md, .txt, .pdf, .doc, .html, .json",
+                    msg,
                     Toast.LENGTH_SHORT
                 ).show()
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        FileProcessingService.stagedAttachmentFlow.collect { payload ->
+            if (payload != null) {
+                viewModel.stageAttachment(payload)
+                FileProcessingService.consumeStagedAttachment()
             }
         }
     }
@@ -1099,6 +1414,7 @@ fun MainApp(
 
     fun handleResetPermissions() {
         viewModel.resetPermissionsState()
+        com.example.util.AppSettingsManager.resetRecordAudioPermissionRequested(context)
         showPermissionRationaleDialog = false
         pendingAudioAction = null
         hasAudioPermission = ContextCompat.checkSelfPermission(
@@ -1122,7 +1438,12 @@ fun MainApp(
             executePendingAction(action)
         } else {
             pendingAudioAction = action
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            if (com.example.ui.components.isRecordAudioPermanentlyDenied(context)) {
+                com.example.ui.components.openAppPermissionSettings(context)
+            } else {
+                com.example.util.AppSettingsManager.markRecordAudioPermissionRequested(context)
+                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
         }
     }
 
@@ -1190,114 +1511,56 @@ fun MainApp(
         }
     }
 
-    val navController = rememberNavController()
-
-    fun isValidNavHostRoute(route: String?): Boolean {
-        val clean = route?.trim() ?: return false
-        if (clean.isEmpty()) return false
-        return when {
-            clean == "home" ||
-                clean == "chat" ||
-                clean == "history" ||
-                clean == "voice_interaction_history" ||
-                clean == "settings" ||
-                clean == "settings/diagnostics" ||
-                clean == "settings/voice_history" ||
-                clean == "studio" ||
-                clean == "diagnostics" ||
-                clean == "cloud_vault" ||
-                clean == "voxbridge_studio" -> true
-            clean.startsWith("chat/") -> {
-                val id = clean.removePrefix("chat/").toLongOrNull()
-                id != null && id > 0L
-            }
-            else -> false
-        }
-    }
-
-    fun navigateNavControllerSafely(targetRoute: String) {
-        if (!isValidNavHostRoute(targetRoute)) return
-        runCatching {
-            val currentRoute = navController.currentDestination?.route
-            if (currentRoute != null && currentRoute != targetRoute) {
-                navController.navigate(targetRoute) {
-                    launchSingleTop = true
-                    restoreState = true
-                }
-            }
-        }
-    }
-
     val navigateInApp: (Screen) -> Unit = { targetScreen ->
         onNavigate(targetScreen)
-        val targetRoute = when (targetScreen) {
-            is Screen.Home -> "home"
-            is Screen.History -> "history"
-            is Screen.VoiceInteractionHistory -> "voice_interaction_history"
-            is Screen.Settings -> "settings"
-            is Screen.WakeWordStudio -> "studio"
-            is Screen.DiagnosticLog -> "diagnostics"
-            is Screen.CloudBackupVault -> "cloud_vault"
-            is Screen.VoxBridgeStudio -> "voxbridge_studio"
-            is Screen.Chat -> "chat/${targetScreen.chatId}"
-        }
-        navigateNavControllerSafely(targetRoute)
-    }
-
-    LaunchedEffect(currentScreen) {
-        val targetRoute = when (val s = currentScreen) {
-            is Screen.Home -> "home"
-            is Screen.History -> "history"
-            is Screen.VoiceInteractionHistory -> "voice_interaction_history"
-            is Screen.Settings -> "settings"
-            is Screen.WakeWordStudio -> "studio"
-            is Screen.DiagnosticLog -> "diagnostics"
-            is Screen.CloudBackupVault -> "cloud_vault"
-            is Screen.VoxBridgeStudio -> "voxbridge_studio"
-            is Screen.Chat -> "chat/${s.chatId}"
-        }
-        navigateNavControllerSafely(targetRoute)
     }
 
     // Consume voice navigation commands (such as "open chat", "open history", "show history", "voice history")
-    // purely in-memory via root NavController without ever calling startActivity() or external intents.
+    // purely in-memory via single-source AppRoutes without ever calling startActivity() or external intents.
     LaunchedEffect(pendingVoiceNavigationRoute) {
         val route = pendingVoiceNavigationRoute
         if (route != null) {
             // Immediately clear/consume pending state so it cannot re-trigger on resume or recomposition
             viewModel.consumePendingVoiceNavigationRoute()
             val cleanRoute = route.trim()
-            if (isValidNavHostRoute(cleanRoute)) {
+            if (AppRoutes.isValidRoute(cleanRoute)) {
                 showControlSheet = false
                 when {
-                    cleanRoute == "history" -> {
-                        onNavigate(Screen.History)
-                        runCatching {
-                            if (navController.currentDestination != null) {
-                                navController.navigate("history") {
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            }
-                        }
-                    }
-                    cleanRoute == "voice_interaction_history" -> navigateInApp(Screen.VoiceInteractionHistory)
-                    cleanRoute == "home" -> navigateInApp(Screen.Home)
-                    cleanRoute == "settings" -> {
+                    cleanRoute == AppRoutes.HISTORY -> navigateInApp(Screen.History)
+                    cleanRoute == AppRoutes.VOICE_INTERACTION_HISTORY -> navigateInApp(Screen.VoiceInteractionHistory)
+                    cleanRoute == AppRoutes.HOME -> navigateInApp(Screen.Home)
+                    cleanRoute == AppRoutes.SETTINGS -> {
                         viewModel.setRequestedSettingsTab(com.example.ui.components.SettingsSectionTab.GENERAL_SETTINGS)
                         navigateInApp(Screen.Settings)
                     }
-                    cleanRoute == "settings/diagnostics" -> {
+                    cleanRoute == AppRoutes.WAKE_WORD_SETTINGS ||
+                        cleanRoute == AppRoutes.WAKE_WORD_SETTINGS_ALT -> navigateInApp(Screen.WakeWordSettings)
+                    cleanRoute == AppRoutes.WAKE_WORD_CALIBRATION ||
+                        cleanRoute == AppRoutes.WAKE_WORD_CALIBRATION_ALT -> navigateInApp(Screen.WakeWordCalibration)
+                    cleanRoute == AppRoutes.NEURAL_VOICES_SETTINGS ||
+                        cleanRoute == AppRoutes.NEURAL_VOICES_SETTINGS_ALT -> navigateInApp(Screen.NeuralVoicesSettings)
+                    cleanRoute == AppRoutes.CUSTOM_DICTATION_SETTINGS ||
+                        cleanRoute == AppRoutes.CUSTOM_DICTATION_SETTINGS_ALT -> navigateInApp(Screen.CustomDictationSettings)
+                    cleanRoute == AppRoutes.SETTINGS_DIAGNOSTICS -> {
                         viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
                         navigateInApp(Screen.Settings)
                     }
-                    cleanRoute == "settings/voice_history" -> {
+                    cleanRoute == AppRoutes.SETTINGS_VOICE_HISTORY -> {
                         viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.VOICE_HISTORY)
                         navigateInApp(Screen.Settings)
                     }
-                    cleanRoute == "studio" -> navigateInApp(Screen.WakeWordStudio)
-                    cleanRoute == "diagnostics" -> navigateInApp(Screen.DiagnosticLog)
-                    cleanRoute == "chat" -> {
+                    cleanRoute == AppRoutes.SETTINGS_KEYWORD_DICTIONARY ||
+                        cleanRoute == AppRoutes.SETTINGS_KEYWORD_DICTIONARY_ALT -> {
+                        viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.KEYWORD_DICTIONARY)
+                        navigateInApp(Screen.Settings)
+                    }
+                    cleanRoute == AppRoutes.STUDIO -> navigateInApp(Screen.WakeWordStudio)
+                    cleanRoute == AppRoutes.DIAGNOSTICS -> navigateInApp(Screen.DiagnosticLog)
+                    cleanRoute == AppRoutes.CLOUD_VAULT -> navigateInApp(Screen.CloudBackupVault)
+                    cleanRoute == AppRoutes.TASKS -> navigateInApp(Screen.TasksWindow)
+                    cleanRoute == AppRoutes.REDDIT_STUDIO -> navigateInApp(Screen.RedditPostStudio)
+                    cleanRoute == AppRoutes.REDDIT_WATCHER -> navigateInApp(Screen.RedditWatchedPosts)
+                    cleanRoute == AppRoutes.CHAT -> {
                         viewModel.guardChatNavigationOrTriggerEmptyState(
                             targetChatId = currentChatId,
                             matchedPhrase = "Open Chat"
@@ -1305,8 +1568,8 @@ fun MainApp(
                             navigateInApp(Screen.Chat(validId))
                         }
                     }
-                    cleanRoute.startsWith("chat/") -> {
-                        val chatId = cleanRoute.removePrefix("chat/").toLongOrNull()
+                    cleanRoute.startsWith(AppRoutes.CHAT_PREFIX) -> {
+                        val chatId = cleanRoute.removePrefix(AppRoutes.CHAT_PREFIX).toLongOrNull()
                         viewModel.guardChatNavigationOrTriggerEmptyState(
                             targetChatId = chatId,
                             matchedPhrase = "Open Chat"
@@ -1327,8 +1590,6 @@ fun MainApp(
     // Also guard against isWakeHandoffInProgress, isTtsSpeaking, and speechRecognitionCoordinator.isProcessing
     // so transitioning to ChatScreen never aggressively grabs the mic before the wake-word or TTS handoff finishes.
     val lowPowerModeEnabled by viewModel.lowPowerModeEnabled.collectAsStateWithLifecycle()
-    val offlineQuestQueueingEnabled by viewModel.offlineQuestQueueingEnabled.collectAsStateWithLifecycle()
-    val adventureStateForTopBar by viewModel.adventureState.collectAsStateWithLifecycle()
     val isLeftNavDrawerOpenInApp by com.example.ui.components.GlobalDrawerController.isLeftNavDrawerOpen.collectAsStateWithLifecycle()
     val isRightQuickActionDrawerOpenInApp by com.example.ui.components.GlobalDrawerController.isRightQuickActionDrawerOpen.collectAsStateWithLifecycle()
 
@@ -1385,8 +1646,7 @@ fun MainApp(
             !isWakeHandoffInProgress &&
             !isTtsSpeaking &&
             !viewModel.textToSpeechManager.hasPendingSettlingDelay &&
-            !viewModel.wakeWordManager.isTransitioningAudioState &&
-            !com.example.voxbridge.voice.VoxNeuralVoiceController.composerState.value.isPassiveWakePausedByComposer
+            !viewModel.wakeWordManager.isTransitioningAudioState
         ) {
             // Bare foreground Screen.Home passively observes telemetry while MainViewModel owns
             // the single passive wake loop — never spawn a competing background AudioRecord simultaneously.
@@ -1407,8 +1667,13 @@ fun MainApp(
         }
         val canNavigateFromCurrentScreen =
             currentScreen !is Screen.Settings &&
+                currentScreen !is Screen.WakeWordSettings &&
+                currentScreen !is Screen.WakeWordCalibration &&
+                currentScreen !is Screen.NeuralVoicesSettings &&
+                currentScreen !is Screen.CustomDictationSettings &&
                 currentScreen !is Screen.WakeWordStudio &&
-                currentScreen !is Screen.VoxBridgeStudio
+                currentScreen !is Screen.RedditPostStudio &&
+                currentScreen !is Screen.RedditWatchedPosts
         if (!isNavigatingViaVoiceCommand &&
             canNavigateFromCurrentScreen &&
             (triggerBanner != null || !pendingWakeQuery.isNullOrBlank() || isNewWakeRetrigger) &&
@@ -1490,6 +1755,9 @@ fun MainApp(
                 isSpeechRecognizerListening = isSpeechRecognizerListening,
                 onNavigate = navigateInApp,
                 onToggleHandsFree = { handleToggleListening() },
+                onRequestVoiceRecording = {
+                    requestAudioPermissionAndExecute(PendingAudioAction.StartVoiceRecording)
+                },
                 onEditChat = {
                     chatToEdit = activeChatForScreen
                     showCreateEditDialog = true
@@ -1584,6 +1852,57 @@ fun MainApp(
             lastHeardText = lastHeardText,
             onNavigate = navigateInApp
         )
+    } else if (currentScreen is Screen.WakeWordSettings) {
+        MainWakeWordSettingsSection(
+            viewModel = viewModel,
+            wakeWordViewModel = wakeWordViewModelProvider(),
+            chats = chats,
+            onNavigate = navigateInApp,
+            onToggleListening = { handleToggleListening() },
+            onCreateNewWakeTargetChat = handleCreateNewWakeTargetChat,
+            onRequestRecordSnippet = { chatId, slotIndex ->
+                requestAudioPermissionAndExecute(PendingAudioAction.RecordWakeSnippet(chatId, slotIndex))
+            }
+        )
+    } else if (currentScreen is Screen.WakeWordCalibration) {
+        val calibWakeWordVm = wakeWordViewModelProvider()
+        val configuredWakeWords by calibWakeWordVm.chatWakeWords.collectAsStateWithLifecycle()
+        val currentSensitivity by viewModel.wakeWordSensitivity.collectAsStateWithLifecycle()
+        val savedCustomPhrase by viewModel.customWakeWordPhrase.collectAsStateWithLifecycle()
+        com.example.ui.screens.WakeWordCalibrationScreen(
+            configuredWakeWords = configuredWakeWords,
+            currentSensitivity = currentSensitivity,
+            savedCustomWakeWordPhrase = savedCustomPhrase,
+            onBack = { navigateInApp(viewModel.navigateBackFromWakeWordCalibration()) },
+            onBeforeStartHardwareMic = { viewModel.pauseBackgroundAudioForCustomDictationCapture() },
+            onAfterStopHardwareMic = { viewModel.resumeBackgroundAudioAfterCustomDictationCapture() },
+            onApplyCalibration = { recommendation ->
+                viewModel.applyWakeWordCalibrationRecommendation(recommendation)
+                configuredWakeWords
+                    .filter { it.phrase.equals(recommendation.phrase, ignoreCase = true) }
+                    .forEach { matching ->
+                        calibWakeWordVm.setWakeWordSensitivity(
+                            matching.id,
+                            recommendation.recommendedSensitivity
+                        )
+                    }
+            }
+        )
+    } else if (currentScreen is Screen.NeuralVoicesSettings) {
+        com.example.ui.screens.NeuralVoicesSettingsScreen(
+            onBack = { navigateInApp(viewModel.navigateBackFromNeuralVoicesSettings()) },
+            isTtsSpeaking = isTtsSpeaking
+        )
+    } else if (currentScreen is Screen.CustomDictationSettings) {
+        com.example.ui.screens.CustomDictationSettingsScreen(
+            onBack = { navigateInApp(viewModel.navigateBackFromCustomDictationSettings()) },
+            onBeforeStartHardwareMic = { viewModel.pauseBackgroundAudioForCustomDictationCapture() },
+            onAfterStopHardwareMic = { viewModel.resumeBackgroundAudioAfterCustomDictationCapture() },
+            dictationSilenceThresholdSec = viewModel.dictationSilenceThresholdSec.collectAsStateWithLifecycle().value,
+            onSetDictationSilenceThresholdSec = { sec -> viewModel.setDictationSilenceThresholdSec(sec) },
+            autoSendAfterManualMicDictation = viewModel.autoSendAfterManualMicDictation.collectAsStateWithLifecycle().value,
+            onToggleAutoSendAfterManualMicDictation = { enabled -> viewModel.setAutoSendAfterManualMicDictation(enabled) }
+        )
     } else if (currentScreen is Screen.Settings) {
         MainSettingsSection(
             viewModel = viewModel,
@@ -1610,12 +1929,26 @@ fun MainApp(
             chats = chats,
             onNavigate = navigateInApp
         )
-    } else if (currentScreen is Screen.VoxBridgeStudio) {
-        com.example.voxbridge.ui.VoxBridgeStudioScreen(
-            onBack = { navigateInApp(Screen.Home) }
+    } else if (currentScreen is Screen.TasksWindow) {
+        com.example.ui.screens.TasksWindowScreen(
+            onNavigateBack = { navigateInApp(viewModel.navigateBackFromTasksWindow()) }
+        )
+    } else if (currentScreen is Screen.RedditPostStudio) {
+        com.example.studio.reddit.RedditPostStudioScreen(
+            onNavigateBack = { navigateInApp(viewModel.navigateBackFromRedditStudio()) },
+            onOpenReplyWatcher = { navigateInApp(Screen.RedditWatchedPosts) },
+            geminiService = viewModel.geminiService,
+            onRequestVoiceIdea = { onResult ->
+                requestAudioPermissionAndExecute(PendingAudioAction.VoiceToText(onResult))
+            }
+        )
+    } else if (currentScreen is Screen.RedditWatchedPosts) {
+        com.example.studio.reddit.RedditWatchedPostsScreen(
+            onNavigateBack = { navigateInApp(viewModel.navigateBackFromRedditWatcher()) }
         )
     } else {
         val isServiceSpeechRecognizerListening by com.example.voice.WakeWordVoiceService.isServiceSpeechRecognizerListening.collectAsStateWithLifecycle()
+        val isServiceMicInitialized by com.example.voice.WakeWordVoiceService.isMicrophoneInitialized.collectAsStateWithLifecycle()
         MainHomeSection(
             viewModel = viewModel,
             authViewModel = authViewModel,
@@ -1623,7 +1956,7 @@ fun MainApp(
             sessionStatisticsState = sessionStatisticsState,
             chats = chats,
             allMessages = allMessages,
-            isListening = isListening || isSpeechRecognizerListening || isServiceSpeechRecognizerListening,
+            isListening = isListening || isSpeechRecognizerListening || isServiceSpeechRecognizerListening || isServiceMicInitialized,
             audioRmsDb = audioRmsDb,
             statusMessage = statusMessage,
             lastHeardText = lastHeardText,
@@ -1689,6 +2022,8 @@ fun MainApp(
                 .statusBarsPadding()
         )
     }
+
+    com.example.ui.components.InAppWebViewModalSheet()
 
     MainSystemGateDialogsSection(
         viewModel = viewModel,
@@ -1760,6 +2095,12 @@ fun MainApp(
                         onClearIncomingExternalWebUrl()
                         if (!urlToOpen.isNullOrBlank()) {
                             viewModel.openExternalUrlWithTransientGuard(context, urlToOpen)
+                            com.example.util.InAppBrowserLauncher.openUrl(
+                                context = context,
+                                rawUrl = urlToOpen,
+                                chatTitle = currentChat?.title,
+                                recordHistoryAndBridge = false
+                            )
                         }
                     },
                     modifier = Modifier.testTag("open_incoming_link_browser_button")
@@ -1810,17 +2151,7 @@ fun MainApp(
                         showArchivePromptDialog = false
                         pendingArchiveUri = null
                         if (uri != null) {
-                            val activity = context as? MainActivity
-                            if (activity != null) {
-                                activity.handlePickedFileUri(
-                                    uri = uri,
-                                    targetChatId = currentChatId,
-                                    action = FileProcessingService.ACTION_PROCESS_FILE_CONTEXT
-                                )
-                            } else {
-                                viewModel.stageFile(uri, context)
-                            }
-                            Toast.makeText(context, "File attached to current chat via background service.", Toast.LENGTH_SHORT).show()
+                            viewModel.stageFile(uri, context)
                         }
                     },
                     modifier = Modifier.testTag("attach_to_current_chat_button")
@@ -1924,9 +2255,10 @@ fun MainApp(
         )
     }
 
-    if (showBufferBridgeDialog && currentChat != null) {
+    val activeBufferChat = currentChat
+    if (showBufferBridgeDialog && activeBufferChat != null) {
         MemoryBufferBridgeDialog(
-            chat = currentChat!!,
+            chat = activeBufferChat,
             metrics = bufferMetrics,
             relayState = relayServerState,
             nexusBridgeState = nexusBridgeState,
@@ -1958,10 +2290,12 @@ fun MainApp(
             },
             onCopyBridgePayload = {
                 val payload = viewModel.getChromeBridgePayload()
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val clip = ClipData.newPlainText("Gemini Chrome Bridge", payload)
-                clipboard.setPrimaryClip(clip)
-                Toast.makeText(context, "Sync package copied to clipboard", Toast.LENGTH_SHORT).show()
+                com.example.util.ClipboardHelper.copyPlainText(
+                    context = context,
+                    label = "Gemini Chrome Bridge",
+                    text = payload,
+                    toastMessage = "Sync package copied to clipboard"
+                )
             },
             onImportFromChrome = { payload ->
                 viewModel.importFromChrome(payload) { success ->
@@ -2179,6 +2513,15 @@ fun MainApp(
                         Toast.LENGTH_SHORT
                     ).show()
                 },
+                geminiProcessingMode = viewModel.geminiProcessingMode.collectAsStateWithLifecycle().value,
+                onSetGeminiProcessingMode = { mode ->
+                    viewModel.setGeminiProcessingMode(mode)
+                    Toast.makeText(
+                        context,
+                        "Gemini mode: ${mode.displayLabel}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
                 onOpenUniversalClockDrawer = {
                     showControlSheet = false
                     com.example.ui.components.GlobalDrawerController.openRightQuickActionDrawer()
@@ -2205,6 +2548,7 @@ fun MainApp(
 private fun MainGlobalDrawersAndAlertsLayer(
     viewModel: MainViewModel,
     authViewModel: com.example.ui.auth.AuthViewModel,
+    nexusWorkspaceViewModel: com.example.nexus.ui.NexusWorkspaceViewModel? = null,
     currentScreen: Screen,
     onNavigate: (Screen) -> Unit,
     onQuitExit: () -> Unit
@@ -2226,23 +2570,73 @@ private fun MainGlobalDrawersAndAlertsLayer(
     val activeCriticalDazzleAlert by com.example.util.AppSettingsManager.activeCriticalDazzleAlert.collectAsStateWithLifecycle()
     val wakeHandoffVisualState by viewModel.wakeHandoffVisualState.collectAsStateWithLifecycle()
     val liveAudioRmsDb by viewModel.speechRecognitionCoordinator.audioRmsDb.collectAsStateWithLifecycle()
+    val offlineQuestQueueingEnabled by viewModel.offlineQuestQueueingEnabled.collectAsStateWithLifecycle()
+    val adventureStateForOverlay by viewModel.adventureState.collectAsStateWithLifecycle()
+    val relayServerState by viewModel.relayServerState.collectAsStateWithLifecycle()
+    val overlayVoiceActivityState by viewModel.voiceActivityState.collectAsStateWithLifecycle()
+    val inAppVisualAlert by com.example.voice.AudioStateMediator.inAppVisualAlert.collectAsStateWithLifecycle()
+    val audioDiscipline by com.example.voice.AudioStateMediator.disciplineState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(inAppVisualAlert?.id) {
+        val alert = inAppVisualAlert ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(3500L)
+        com.example.voice.AudioStateMediator.consumeInAppVisualAlert(alert.id)
+    }
 
     androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
-        com.example.ui.components.VoiceTrackerConfirmationBanner(
-            confirmationState = pendingVoiceConfirmation,
-            onConfirm = {
-                layerScope.launch {
-                    com.example.tracker.ProgrammableTrackerManager.confirmPendingVoiceAction(context)
-                }
+        com.example.ui.components.DraggableSyncStatusBarPill(
+            isOfflineLocalOnlyMode = offlineQuestQueueingEnabled,
+            pendingQueuedCount = adventureStateForOverlay.pendingOfflineSyncCount,
+            onToggleSyncMode = { viewModel.toggleOfflineQuestQueueingMode() },
+            visible = true,
+            activityState = overlayVoiceActivityState,
+            onToggleActivityListening = { viewModel.toggleActivityListeningPauseResume() },
+            onCancelPendingConfirmation = { viewModel.cancelPendingDictionaryConfirmation() },
+            onOpenVoiceDiagnostics = {
+                viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
+                onNavigate(Screen.Settings)
+            }
+        )
+
+        com.example.ui.components.DraggableChromeBridgeHealthPill(
+            relayServerState = relayServerState,
+            onOpenDiagnostics = {
+                viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
+                onNavigate(Screen.Settings)
             },
-            onCancel = {
-                com.example.tracker.ProgrammableTrackerManager.cancelPendingVoiceAction()
-            },
+            visible = true
+        )
+
+        androidx.compose.foundation.layout.Column(
             modifier = Modifier
                 .align(androidx.compose.ui.Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 56.dp)
-        )
+                .padding(top = 56.dp),
+            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+        ) {
+            com.example.ui.components.AudioGatedInAppVisualBanner(
+                alert = inAppVisualAlert,
+                isHandsFreePausedForPlayback = audioDiscipline.isHandsFreePausedForUserPlayback,
+                onDismiss = {
+                    inAppVisualAlert?.let {
+                        com.example.voice.AudioStateMediator.consumeInAppVisualAlert(it.id)
+                    }
+                }
+            )
+
+            com.example.ui.components.VoiceTrackerConfirmationBanner(
+                confirmationState = pendingVoiceConfirmation,
+                onConfirm = {
+                    layerScope.launch {
+                        com.example.tracker.ProgrammableTrackerManager.confirmPendingVoiceAction(context)
+                    }
+                },
+                onCancel = {
+                    com.example.tracker.ProgrammableTrackerManager.cancelPendingVoiceAction()
+                }
+            )
+        }
 
         com.example.ui.components.MainLeftNavigationSidePanel(
             isOpen = isLeftNavDrawerOpen,
@@ -2251,7 +2645,23 @@ private fun MainGlobalDrawersAndAlertsLayer(
             onNavigate = onNavigate,
             onQuitExit = onQuitExit,
             onDismiss = { com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer() },
-            authViewModel = authViewModel
+            authViewModel = authViewModel,
+            onOpenCloudBackupVault = {
+                viewModel.openCloudBackupVault(authViewModel.currentUser.value)
+            },
+            onOpenNexusWorkspace = {
+                com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer()
+                com.example.ui.components.GlobalDrawerController.closeRightQuickActionDrawer()
+                if (currentScreen !is Screen.Home && currentScreen !is Screen.Chat) {
+                    onNavigate(Screen.Home)
+                }
+                nexusWorkspaceViewModel?.openWorkspaceProminently(
+                    isExpandedScreen = context.resources.configuration.screenWidthDp >= 600
+                )
+            },
+            onOpenTasksWindow = {
+                viewModel.openTasksWindow()
+            }
         )
 
         com.example.ui.components.GlobalWakeActionDrawer(
@@ -2327,11 +2737,13 @@ private fun MainGlobalDrawersAndAlertsLayer(
                 val msg = context.getString(R.string.restored_chat_snackbar_message, event.chatTitle)
                 val openLabel = context.getString(R.string.restored_chat_snackbar_action_open)
                 viewModel.consumeRestoredChatSnackbarEvent()
-                val res = globalRestoreSnackbarHostState.showSnackbar(
+                val res = globalRestoreSnackbarHostState.showAudioGatedSnackbar(
+                    context = context,
                     message = msg,
                     actionLabel = openLabel,
                     withDismissAction = true,
-                    duration = androidx.compose.material3.SnackbarDuration.Long
+                    duration = androidx.compose.material3.SnackbarDuration.Long,
+                    category = "CLOUD_RESTORE"
                 )
                 if (res == androidx.compose.material3.SnackbarResult.ActionPerformed) {
                     viewModel.openRestoredChatInIdleComposerMode(event.chatId)
@@ -2361,6 +2773,7 @@ private fun MainChatDetailSection(
     isSpeechRecognizerListening: Boolean,
     onNavigate: (Screen) -> Unit,
     onToggleHandsFree: () -> Unit,
+    onRequestVoiceRecording: () -> Unit,
     onEditChat: () -> Unit,
     onOpenBufferBridgeDialog: () -> Unit,
     onOpenCouplerDialog: () -> Unit,
@@ -2387,6 +2800,7 @@ private fun MainChatDetailSection(
     val showUsageLimitsComparison by viewModel.showUsageLimitsComparison.collectAsStateWithLifecycle()
     val isHandsFreeActive by viewModel.isHandsFreeActive.collectAsStateWithLifecycle()
     val handsFreeVoiceState by viewModel.handsFreeVoiceState.collectAsStateWithLifecycle()
+    val voiceActivityState by viewModel.voiceActivityState.collectAsStateWithLifecycle()
     val dictateTrigger by viewModel.dictateTrigger.collectAsStateWithLifecycle()
     val sendTrigger by viewModel.sendTrigger.collectAsStateWithLifecycle()
     val heartbeatTrigger by viewModel.heartbeatTrigger.collectAsStateWithLifecycle()
@@ -2397,6 +2811,8 @@ private fun MainChatDetailSection(
     val importProgressState by viewModel.importProgressState.collectAsStateWithLifecycle()
     val activeKeyType by viewModel.activeKeyType.collectAsStateWithLifecycle()
     val stagedAttachment by viewModel.stagedAttachment.collectAsStateWithLifecycle()
+    val isStagingAttachment by viewModel.isStagingAttachment.collectAsStateWithLifecycle()
+    val attachmentStagingError by viewModel.attachmentStagingError.collectAsStateWithLifecycle()
     val isChatTurnRecording by viewModel.isChatTurnRecording.collectAsStateWithLifecycle()
     val isInChatDictationActive by viewModel.isInChatDictationActive.collectAsStateWithLifecycle()
     val isSpeechRecognizerListeningInChat by viewModel.isSpeechRecognizerListening.collectAsStateWithLifecycle()
@@ -2424,17 +2840,25 @@ private fun MainChatDetailSection(
     val durationMs by viewModel.durationMs.collectAsStateWithLifecycle()
     val isAudioMuted by viewModel.isAudioMuted.collectAsStateWithLifecycle()
     val audioSleepTimerMinutes by viewModel.audioSleepTimerMinutes.collectAsStateWithLifecycle()
+    val convertingAudioMessageIds by viewModel.convertingAudioMessageIds.collectAsStateWithLifecycle()
     val recentAudioTracks by viewModel.recentAudioTracks.collectAsStateWithLifecycle()
     val equalizerPalette by viewModel.equalizerPalette.collectAsStateWithLifecycle()
     val equalizerSensitivity by viewModel.equalizerSensitivity.collectAsStateWithLifecycle()
     var showClearChannelHistoryConfirmDialog by remember(activeChatForScreen.id) { mutableStateOf(false) }
     val highlightedSearchMessageId by viewModel.highlightedSearchMessageId.collectAsStateWithLifecycle()
+    val smartReplyState by viewModel.smartReplyState.collectAsStateWithLifecycle()
+    val isCloudSyncFlushing by viewModel.isCloudSyncFlushing.collectAsStateWithLifecycle()
 
     ChatDetailScreen(
         chat = activeChatForScreen,
         messages = hotMessages,
         streamingText = streamingText,
         isGenerating = isGenerating,
+        smartReplyState = smartReplyState,
+        onRetrySmartChips = { viewModel.retrySmartRepliesForActiveChat(activeChatForScreen.id, hotMessages) },
+        onDismissSmartChips = { viewModel.dismissSmartReplies() },
+        isCloudSyncFlushing = isCloudSyncFlushing,
+        onFlushToCloud = { viewModel.flushActiveChatToCloud(activeChatForScreen.id) },
         errorMessage = errorMessage,
         triggerBanner = triggerBanner,
         isAutoSpeakEnabled = isAutoSpeakEnabled,
@@ -2492,6 +2916,9 @@ private fun MainChatDetailSection(
         onTakePhoto = onTakePhoto,
         onBrowseFiles = onBrowseFiles,
         stagedAttachment = stagedAttachment,
+        isStagingAttachment = isStagingAttachment,
+        attachmentStagingError = attachmentStagingError,
+        onDismissAttachmentStagingError = { viewModel.clearAttachmentStagingError() },
         onClearStagedAttachment = { viewModel.clearStagedAttachment() },
         onUpdateChatTheme = { theme ->
             currentChat?.id?.let { id ->
@@ -2506,8 +2933,8 @@ private fun MainChatDetailSection(
             (isSpeechRecognizerListeningInChat && viewModel.speechRecognitionCoordinator.isInChatDictationMode),
         audioRmsDb = audioRmsDb,
         viewModel = viewModel,
-        onStartVoiceRecording = { viewModel.onUserTappedInChatMicButton() },
-        onToggleInChatDictation = { viewModel.onUserTappedInChatMicButton() },
+        onStartVoiceRecording = onRequestVoiceRecording,
+        onToggleInChatDictation = onRequestVoiceRecording,
         onSendVoiceRecording = { promptText -> viewModel.finishVoiceRecordingAndSend(promptText) },
         onCancelVoiceRecording = { viewModel.cancelVoiceRecording() },
         networkState = networkState,
@@ -2517,16 +2944,37 @@ private fun MainChatDetailSection(
             val entry = viewModel.recordChatLinkOpened(url, label, currentChat?.title)
             val targetUrl = entry?.url ?: url
             viewModel.openExternalUrlWithTransientGuard(context, targetUrl)
+            com.example.util.InAppBrowserLauncher.openUrl(
+                context = context,
+                rawUrl = targetUrl,
+                title = label,
+                chatTitle = currentChat?.title,
+                recordHistoryAndBridge = false
+            )
         },
         onSubmitWebSearchOrUrl = { queryOrUrl ->
             val entry = viewModel.submitWebSearchOrUrl(queryOrUrl)
             if (entry != null) {
                 viewModel.openExternalUrlWithTransientGuard(context, entry.url)
+                com.example.util.InAppBrowserLauncher.openUrl(
+                    context = context,
+                    rawUrl = entry.url,
+                    title = entry.titleOrQuery,
+                    chatTitle = currentChat?.title,
+                    recordHistoryAndBridge = false
+                )
             }
         },
         onOpenWebHistoryEntry = { entry ->
             viewModel.submitWebSearchOrUrl(entry.url)
             viewModel.openExternalUrlWithTransientGuard(context, entry.url)
+            com.example.util.InAppBrowserLauncher.openUrl(
+                context = context,
+                rawUrl = entry.url,
+                title = entry.titleOrQuery,
+                chatTitle = entry.chatTitle ?: currentChat?.title,
+                recordHistoryAndBridge = false
+            )
         },
         onDeleteWebHistoryEntry = { id -> viewModel.deleteWebHistoryEntry(id) },
         onClearAllWebHistory = { viewModel.clearAllWebHistory() },
@@ -2573,7 +3021,10 @@ private fun MainChatDetailSection(
                 }
             )
         },
-        isWakeWordListening = isListening || isSpeechRecognizerListening,
+        isWakeWordListening = isListening ||
+            isSpeechRecognizerListening ||
+            com.example.voice.WakeWordVoiceService.isServiceSpeechRecognizerListening.collectAsStateWithLifecycle().value ||
+            com.example.voice.WakeWordVoiceService.isMicrophoneInitialized.collectAsStateWithLifecycle().value,
         lastHeardText = lastHeardText,
         wakeConversationSummary = wakeConversationSummary?.takeIf { it.chatId == activeChatForScreen.id },
         onGenerateWakeAiSummary = { viewModel.generateWakeAiSummary() },
@@ -2624,7 +3075,7 @@ private fun MainChatDetailSection(
             viewModel.stageAttachedImageUri(uri, context)
         },
         onClearAttachedImage = { viewModel.clearAttachedImage() },
-        onCheckAndStageClipboardImage = { viewModel.checkAndStageClipboardImage(context) },
+        onCheckAndStageClipboardImage = { viewModel.checkAndStageClipboardImage(context, forceFromUserAction = true) },
         onUpdateChatAppearance = { paletteId, backgroundStyle, primaryHex ->
             viewModel.updateChatAppearance(
                 chatId = activeChatForScreen.id,
@@ -2667,6 +3118,7 @@ private fun MainChatDetailSection(
         durationMs = durationMs,
         isAudioMuted = isAudioMuted,
         sleepTimerMinutes = audioSleepTimerMinutes,
+        convertingAudioMessageIds = convertingAudioMessageIds,
         onReadAloud = { viewModel.generateAudioForMessage(it) },
         onToggleAudio = { id, uri -> viewModel.playMessageAudio(id, uri) },
         onSeekAudio = { viewModel.seekMessageAudio(it) },
@@ -2683,6 +3135,13 @@ private fun MainChatDetailSection(
         onFlushRamBuffer = {
             viewModel.flushRamAndTransientDiskBuffer()
             Toast.makeText(context, context.getString(R.string.turn_buffer_flushed_toast), Toast.LENGTH_SHORT).show()
+        },
+        voiceActivityState = voiceActivityState,
+        onToggleActivityListening = { viewModel.toggleActivityListeningPauseResume() },
+        onCancelPendingActivityConfirmation = { viewModel.cancelPendingDictionaryConfirmation() },
+        onOpenVoiceDiagnostics = {
+            viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
+            onNavigate(Screen.Settings)
         }
     )
 
@@ -2752,10 +3211,12 @@ private fun MainHomeSection(
     onRequestAudioAction: (PendingAudioAction) -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    var chatPendingDelete by remember { mutableStateOf<com.example.data.model.ChatSession?>(null) }
     val defaultPersistenceEnabled by viewModel.defaultPersistenceEnabled.collectAsStateWithLifecycle()
     val preserveCacheAcrossSessions by viewModel.preserveCacheAcrossSessions.collectAsStateWithLifecycle()
     val heartbeatPingOnlyMode by viewModel.heartbeatPingOnlyMode.collectAsStateWithLifecycle()
     val isHandsFreeActive by viewModel.isHandsFreeActive.collectAsStateWithLifecycle()
+    val voiceActivityState by viewModel.voiceActivityState.collectAsStateWithLifecycle()
     val dictateTrigger by viewModel.dictateTrigger.collectAsStateWithLifecycle()
     val sendTrigger by viewModel.sendTrigger.collectAsStateWithLifecycle()
     val heartbeatTrigger by viewModel.heartbeatTrigger.collectAsStateWithLifecycle()
@@ -2797,6 +3258,9 @@ private fun MainHomeSection(
     val isVoiceToTextInputActive by viewModel.isVoiceToTextInputActive.collectAsStateWithLifecycle()
     val voiceToTextLiveTranscript by viewModel.voiceToTextLiveTranscript.collectAsStateWithLifecycle()
     val bufferMetrics by viewModel.bufferMetrics.collectAsStateWithLifecycle()
+    val isCloudSyncFlushing by viewModel.isCloudSyncFlushing.collectAsStateWithLifecycle()
+    val cleanMainScreenModeEnabled by viewModel.cleanMainScreenModeEnabled.collectAsStateWithLifecycle()
+    val activateTextInputEvent by viewModel.activateTextInputEvent.collectAsStateWithLifecycle()
 
     val contactPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickContact()
@@ -2842,9 +3306,18 @@ private fun MainHomeSection(
         },
         onCreateChat = onCreateChat,
         onEditChat = onEditChat,
-        onDeleteChat = { id -> viewModel.deleteChat(id) },
+        onDeleteChat = { id ->
+            val target = chats.firstOrNull { it.id == id }
+            if (target != null) {
+                chatPendingDelete = target
+            } else {
+                viewModel.deleteChat(id)
+            }
+        },
         onSetDefaultWakeChat = { id -> viewModel.setDefaultWakeChat(id) },
-        onOpenWakeSettings = { onNavigate(Screen.Settings) },
+        onOpenWakeSettings = { onNavigate(Screen.WakeWordSettings) },
+        onOpenNeuralVoicesSettings = { onNavigate(Screen.NeuralVoicesSettings) },
+        onOpenCustomDictationSettings = { onNavigate(Screen.CustomDictationSettings) },
         onNavigateToSettings = { onNavigate(Screen.Settings) },
         onNavigateToWakeWordStudio = { onNavigate(Screen.WakeWordStudio) },
         onNavigateToDiagnostics = { onNavigate(Screen.DiagnosticLog) },
@@ -2872,11 +3345,24 @@ private fun MainHomeSection(
             val entry = viewModel.submitWebSearchOrUrl(queryOrUrl)
             if (entry != null) {
                 viewModel.openExternalUrlWithTransientGuard(context, entry.url)
+                com.example.util.InAppBrowserLauncher.openUrl(
+                    context = context,
+                    rawUrl = entry.url,
+                    title = entry.titleOrQuery,
+                    recordHistoryAndBridge = false
+                )
             }
         },
         onOpenWebHistoryEntry = { entry ->
             viewModel.submitWebSearchOrUrl(entry.url)
             viewModel.openExternalUrlWithTransientGuard(context, entry.url)
+            com.example.util.InAppBrowserLauncher.openUrl(
+                context = context,
+                rawUrl = entry.url,
+                title = entry.titleOrQuery,
+                chatTitle = entry.chatTitle,
+                recordHistoryAndBridge = false
+            )
         },
         onDeleteWebHistoryEntry = { id -> viewModel.deleteWebHistoryEntry(id) },
         onClearAllWebHistory = { viewModel.clearAllWebHistory() },
@@ -2898,9 +3384,11 @@ private fun MainHomeSection(
         userEmail = currentUserEmail,
         userDisplayName = currentUserDisplayName,
         cloudSyncStatus = cloudSyncStatus,
+        isCloudSyncFlushing = isCloudSyncFlushing,
+        onFlushToCloud = { viewModel.flushActiveChatToCloud(null) },
+        activateTextInputEvent = activateTextInputEvent,
         onSyncNow = {
-            viewModel.triggerManualCloudSync()
-            Toast.makeText(context, "Syncing with Cloud Firestore...", Toast.LENGTH_SHORT).show()
+            viewModel.flushActiveChatToCloud(null)
         },
         onSignOut = {
             authViewModel.signOut(context) {
@@ -2939,8 +3427,12 @@ private fun MainHomeSection(
         availableCategories = availableCategories,
         onOpenBufferBridgeDialog = onOpenBufferBridgeDialog,
         onOpenSyncCompanionRelay = onOpenBufferBridgeDialog,
-        onOpenCloudBackupVault = { onNavigate(Screen.CloudBackupVault) },
-        onOpenVoxBridgeStudio = { onNavigate(Screen.VoxBridgeStudio) },
+        onOpenCloudBackupVault = { viewModel.openCloudBackupVault(authViewModel.currentUser.value) },
+        onOpenTasksWindow = { viewModel.openTasksWindow() },
+        onOpenRedditStudio = { viewModel.openRedditPostStudio() },
+        onOpenRedditWatcher = { viewModel.openRedditWatchedPosts() },
+        cleanMainScreenModeEnabled = cleanMainScreenModeEnabled,
+        onToggleCleanMode = { viewModel.setCleanMainScreenModeEnabled(it) },
         onClearChatThread = { chatId -> viewModel.clearChatHistory(chatId) },
         externalSelectedCategoryFilter = selectedCategoryFilter,
         onSelectCategoryFilter = { category -> viewModel.setSelectedCategoryFilter(category) },
@@ -3016,6 +3508,15 @@ private fun MainHomeSection(
                 Toast.LENGTH_SHORT
             ).show()
         },
+        geminiProcessingMode = viewModel.geminiProcessingMode.collectAsStateWithLifecycle().value,
+        onSetGeminiProcessingMode = { mode ->
+            viewModel.setGeminiProcessingMode(mode)
+            Toast.makeText(
+                context,
+                "Gemini mode: ${mode.displayLabel}",
+                Toast.LENGTH_SHORT
+            ).show()
+        },
         onVoiceToTextSearch = {
             onRequestAudioAction(
                 PendingAudioAction.VoiceToText { query ->
@@ -3035,8 +3536,53 @@ private fun MainHomeSection(
         onCloseWakeRadar = { viewModel.setWakeRadarOpen(false) },
         isAnalyticsDrawerOpen = viewModel.isAnalyticsDrawerOpen.collectAsStateWithLifecycle().value,
         onToggleAnalyticsDrawer = { viewModel.toggleAnalyticsDrawer() },
-        onCloseAnalyticsDrawer = { viewModel.setAnalyticsDrawerOpen(false) }
+        onCloseAnalyticsDrawer = { viewModel.setAnalyticsDrawerOpen(false) },
+        voiceActivityState = voiceActivityState,
+        onToggleActivityListening = { viewModel.toggleActivityListeningPauseResume() },
+        onCancelPendingActivityConfirmation = { viewModel.cancelPendingDictionaryConfirmation() },
+        onOpenVoiceDiagnostics = {
+            viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
+            onNavigate(Screen.Settings)
+        }
     )
+
+    if (chatPendingDelete != null) {
+        val chatToDelete = chatPendingDelete!!
+        AlertDialog(
+            onDismissRequest = { chatPendingDelete = null },
+            modifier = Modifier.testTag("confirm_delete_chat_dialog"),
+            title = { Text("Delete Chat Log?") },
+            text = {
+                Text(
+                    "Permanently delete chat log \"${chatToDelete.title}\"? All messages, custom wake words, and chat data stored locally will be removed."
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        chatPendingDelete = null
+                        viewModel.deleteChat(chatToDelete.id)
+                        Toast.makeText(
+                            context,
+                            "Deleted chat log \"${chatToDelete.title}\"",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    modifier = Modifier.testTag("confirm_delete_chat_button")
+                ) {
+                    Text("Delete", color = androidx.compose.material3.MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { chatPendingDelete = null },
+                    modifier = Modifier.testTag("cancel_delete_chat_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -3159,6 +3705,17 @@ private fun MainCloudBackupVaultSection(
     val cloudVaultStatusMessage by viewModel.cloudVaultStatusMessage.collectAsStateWithLifecycle()
     val restoredChatEvent by viewModel.restoredChatSnackbarEvent.collectAsStateWithLifecycle()
 
+    val vmUser by authViewModel.currentUser.collectAsStateWithLifecycle()
+    val mainVmUid by viewModel.currentUserUid.collectAsStateWithLifecycle()
+    val effectiveSignedIn = vmUser != null ||
+        !mainVmUid.isNullOrBlank() ||
+        !currentUserEmail.isNullOrBlank() ||
+        !currentUserDisplayName.isNullOrBlank()
+
+    LaunchedEffect(vmUser?.uid) {
+        viewModel.rehydrateAuthSessionNonDestructively(vmUser)
+    }
+
     CloudBackupVaultScreen(
         cloudChats = cloudBackupChats,
         cloudMessages = cloudBackupMessages,
@@ -3168,7 +3725,7 @@ private fun MainCloudBackupVaultSection(
         cloudSyncStatus = cloudSyncStatus,
         isCloudOperationInProgress = isCloudOperationInProgress,
         cloudVaultStatusMessage = cloudVaultStatusMessage,
-        onBack = { onNavigate(Screen.Home) },
+        onBack = { onNavigate(viewModel.navigateBackFromCloudBackupVault()) },
         onSyncNow = {
             viewModel.triggerManualCloudSync()
             Toast.makeText(context, "Refreshing Cloud Backup Vault...", Toast.LENGTH_SHORT).show()
@@ -3197,6 +3754,20 @@ private fun MainCloudBackupVaultSection(
         onConsumeRestoredChatEvent = { viewModel.consumeRestoredChatSnackbarEvent() },
         onOpenRestoredChatInIdleMode = { restoredId ->
             viewModel.openRestoredChatInIdleComposerMode(restoredId)
+        },
+        isSignedIn = effectiveSignedIn,
+        onReauthenticate = {
+            authViewModel.signInWithCredentialManager(
+                context = context,
+                syncDriveToken = true,
+                onSuccess = {
+                    viewModel.rehydrateAuthSessionNonDestructively(authViewModel.currentUser.value)
+                    viewModel.triggerManualCloudSync()
+                },
+                onError = { err ->
+                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                }
+            )
         }
     )
 }
@@ -3337,7 +3908,7 @@ private fun MainWakeWordStudioSection(
         currentlyPlayingPath = currentlyPlayingPath,
         isSnippetPaused = isSnippetPaused,
         getSamplesFlow = { chatId -> viewModel.getSamplesForChatFlow(chatId) },
-        onBack = { onNavigate(Screen.Home) },
+        onBack = { onNavigate(viewModel.navigateBackFromWakeWordStudio()) },
         onToggleListening = onToggleListening,
         onEnterSleepMode = { viewModel.enterSleepMode("Manual sleep mode enabled") },
         onExitSleepMode = { viewModel.exitSleepModeAndResumeListening() },
@@ -3421,6 +3992,7 @@ private fun MainSettingsSection(
     onRequestLocationPermissions: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    var cacheActionPendingClear by remember { mutableStateOf<String?>(null) }
     val settingsDriveSignInLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -3567,6 +4139,9 @@ private fun MainSettingsSection(
         onUpdateHeartbeatTrigger = { viewModel.setHeartbeatTrigger(it) },
         onResetTriggersToDefaults = { viewModel.resetTriggersToDefaults() },
         onOpenWakeWordStudio = { onNavigate(Screen.WakeWordStudio) },
+        onOpenWakeWordSettings = { onNavigate(Screen.WakeWordSettings) },
+        onOpenNeuralVoicesSettings = { onNavigate(Screen.NeuralVoicesSettings) },
+        onOpenCustomDictationSettings = { onNavigate(Screen.CustomDictationSettings) },
         onOpenDiagnosticLog = { onNavigate(Screen.DiagnosticLog) },
         onOpenChat = { chatId ->
             viewModel.selectChat(chatId)
@@ -3584,14 +4159,15 @@ private fun MainSettingsSection(
             Toast.makeText(context, "Session token rotated: ${newToken.take(8)}…", Toast.LENGTH_SHORT).show()
         },
         onCopyRelaySessionToken = { token ->
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = ClipData.newPlainText("Gemini Wake Relay Session Token", token)
-            clipboard.setPrimaryClip(clip)
-            Toast.makeText(context, "Relay session token copied to clipboard!", Toast.LENGTH_SHORT).show()
+            com.example.util.ClipboardHelper.copyPlainText(
+                context = context,
+                label = "Gemini Wake Relay Session Token",
+                text = token,
+                toastMessage = "Relay session token copied to clipboard!"
+            )
         },
         onForceResetAndClearHygiene = {
-            val report = viewModel.forceResetAndClearSystemHygiene()
-            Toast.makeText(context, report.summaryMessage, Toast.LENGTH_LONG).show()
+            cacheActionPendingClear = "system_hygiene"
         },
         lastHygieneResetMessage = lastHygieneResetMessage,
         favoriteChatIds = favoriteChatIds,
@@ -3633,12 +4209,7 @@ private fun MainSettingsSection(
         maxBufferTurns = bufferMetrics.maxBufferTurns,
         onSetMaxBufferTurns = { limit -> viewModel.setMaxBufferTurns(limit) },
         onClearActiveInMemoryBuffer = {
-            viewModel.clearActiveInMemoryBuffer()
-            Toast.makeText(
-                context,
-                "Cleared active in-memory RAM window (hot messages reset to 0).",
-                Toast.LENGTH_SHORT
-            ).show()
+            cacheActionPendingClear = "ram_window"
         },
         onFlushRamAndDiskBuffer = {
             viewModel.flushRamAndTransientDiskBuffer()
@@ -3649,12 +4220,7 @@ private fun MainSettingsSection(
             ).show()
         },
         onPurgeStagedDiskCache = {
-            val report = viewModel.forceResetAndClear()
-            Toast.makeText(
-                context,
-                report.summaryMessage,
-                Toast.LENGTH_SHORT
-            ).show()
+            cacheActionPendingClear = "ephemeral_disk"
         },
         onCreateGeneralLogFile = {
             viewModel.createAndCopyGeneralLogFileToClipboard(context)
@@ -3747,6 +4313,15 @@ private fun MainSettingsSection(
                 Toast.LENGTH_SHORT
             ).show()
         },
+        geminiProcessingMode = viewModel.geminiProcessingMode.collectAsStateWithLifecycle().value,
+        onSetGeminiProcessingMode = { mode ->
+            viewModel.setGeminiProcessingMode(mode)
+            Toast.makeText(
+                context,
+                "Gemini mode: ${mode.displayLabel}",
+                Toast.LENGTH_SHORT
+            ).show()
+        },
         voiceInteractionEntries = viewModel.voiceInteractionHistory.collectAsStateWithLifecycle().value,
         wakeWordLogs = viewModel.wakeWordLogs.collectAsStateWithLifecycle().value,
         onClearVoiceHistory = {
@@ -3755,6 +4330,284 @@ private fun MainSettingsSection(
         initialTab = requestedSettingsTab,
         onSelectedTabChanged = { updatedTab ->
             viewModel.setRequestedSettingsTab(updatedTab)
+        },
+        appTheme = viewModel.appTheme.collectAsStateWithLifecycle().value,
+        onSetAppTheme = { theme -> viewModel.setAppTheme(theme) },
+        colorPalette = viewModel.appColorPalette.collectAsStateWithLifecycle().value,
+        onSetColorPalette = { palette -> viewModel.setAppColorPalette(palette) },
+        voiceActivityState = viewModel.voiceActivityState.collectAsStateWithLifecycle().value,
+        onToggleActivityListening = { viewModel.toggleActivityListeningPauseResume() },
+        onCancelPendingActivityConfirmation = { viewModel.cancelPendingDictionaryConfirmation() },
+        keywordDictionaryRules = viewModel.keywordDictionaryRules.collectAsStateWithLifecycle().value,
+        keywordDictionaryLogs = viewModel.keywordDictionaryLogs.collectAsStateWithLifecycle().value,
+        keywordDictionaryStats = viewModel.keywordDictionaryStats.collectAsStateWithLifecycle().value,
+        onUpsertKeywordRule = { rule -> viewModel.upsertKeywordDictionaryRule(rule) },
+        onDeleteKeywordRule = { ruleId -> viewModel.deleteKeywordDictionaryRule(ruleId) },
+        onToggleKeywordRuleEnabled = { ruleId, enabled -> viewModel.toggleKeywordDictionaryRuleEnabled(ruleId, enabled) },
+        onInstallKeywordPresets = { viewModel.installDefaultKeywordDictionaryPresets() },
+        onEvaluateKeywordDryRun = { spoken -> viewModel.evaluateKeywordDictionaryDryRun(spoken) },
+        onClearKeywordLogs = { viewModel.clearKeywordDictionaryLogs() }
+    )
+
+    if (cacheActionPendingClear != null) {
+        val actionType = cacheActionPendingClear!!
+        val dialogTitle = when (actionType) {
+            "ram_window" -> "Clear Active RAM Window?"
+            "ephemeral_disk" -> "Purge Ephemeral Disk Cache?"
+            else -> "Run System Hygiene Reset?"
+        }
+        val dialogMessage = when (actionType) {
+            "ram_window" -> "Clear active in-memory RAM window (reset hot messages count to 0)? Your persistent Room database chat logs will be kept."
+            "ephemeral_disk" -> "Purge ephemeral disk cache and flush active audio turn buffers? Your permanent chat logs and Room database records will be kept safe."
+            else -> "Run System Hygiene forceResetAndClear? This stops relay sockets, clears audio buffers, and flushes ephemeral cache files without wiping Room database tables."
+        }
+        AlertDialog(
+            onDismissRequest = { cacheActionPendingClear = null },
+            modifier = Modifier.testTag("confirm_clear_cache_dialog"),
+            title = { Text(dialogTitle) },
+            text = { Text(dialogMessage) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        cacheActionPendingClear = null
+                        when (actionType) {
+                            "ram_window" -> {
+                                viewModel.clearActiveInMemoryBuffer()
+                                Toast.makeText(
+                                    context,
+                                    "Cleared active in-memory RAM window (hot messages reset to 0).",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            "ephemeral_disk" -> {
+                                val report = viewModel.forceResetAndClear()
+                                Toast.makeText(
+                                    context,
+                                    report.summaryMessage,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            else -> {
+                                val report = viewModel.forceResetAndClearSystemHygiene()
+                                Toast.makeText(
+                                    context,
+                                    report.summaryMessage,
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_clear_cache_button")
+                ) {
+                    Text("Confirm", color = androidx.compose.material3.MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { cacheActionPendingClear = null },
+                    modifier = Modifier.testTag("cancel_clear_cache_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MainWakeWordSettingsSection(
+    viewModel: MainViewModel,
+    wakeWordViewModel: WakeWordViewModel,
+    chats: List<ChatSession>,
+    onNavigate: (Screen) -> Unit,
+    onToggleListening: () -> Unit,
+    onCreateNewWakeTargetChat: (String, String) -> Unit,
+    onRequestRecordSnippet: (Long, Int) -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val configuredWakeWords by wakeWordViewModel.chatWakeWords.collectAsStateWithLifecycle()
+    val wakeWordSensitivity by viewModel.wakeWordSensitivity.collectAsStateWithLifecycle()
+    val isListening by viewModel.wakeWordManager.isListening.collectAsStateWithLifecycle()
+    val isHandsFreeActive by viewModel.isHandsFreeActive.collectAsStateWithLifecycle()
+    val isSleepMode by viewModel.isSleepMode.collectAsStateWithLifecycle()
+    val sleepModeReason by viewModel.sleepModeReason.collectAsStateWithLifecycle()
+    val rawAudioRmsDb by viewModel.wakeWordManager.audioRmsDb.collectAsStateWithLifecycle()
+    val speechRecognizerRmsDb by viewModel.speechRecognizerRmsDb.collectAsStateWithLifecycle()
+    val audioRmsDb = maxOf(rawAudioRmsDb, speechRecognizerRmsDb)
+    val statusMessage by viewModel.wakeWordManager.statusMessage.collectAsStateWithLifecycle()
+    val lastHeardText by viewModel.wakeWordManager.lastHeardText.collectAsStateWithLifecycle()
+    val dictateTrigger by viewModel.dictateTrigger.collectAsStateWithLifecycle()
+    val sendTrigger by viewModel.sendTrigger.collectAsStateWithLifecycle()
+    val heartbeatTrigger by viewModel.heartbeatTrigger.collectAsStateWithLifecycle()
+    val favoriteChatIds by viewModel.favoriteChatIds.collectAsStateWithLifecycle()
+    val contextualRoutingEnabled by viewModel.contextualRoutingEnabled.collectAsStateWithLifecycle()
+    val promptFavoritesOnWake by viewModel.promptFavoritesOnWake.collectAsStateWithLifecycle()
+    val allWakeWordSamples by viewModel.allWakeWordSamples.collectAsStateWithLifecycle()
+    val activeRecordingSlot by viewModel.activeRecordingSlot.collectAsStateWithLifecycle()
+    val recordingDurationMs by viewModel.snippetRecordingDurationMs.collectAsStateWithLifecycle()
+    val currentlyPlayingPath by viewModel.currentlyPlayingSnippetPath.collectAsStateWithLifecycle()
+    val lowPowerModeEnabled by viewModel.lowPowerModeEnabled.collectAsStateWithLifecycle()
+    val offlineQuestQueueingEnabled by viewModel.offlineQuestQueueingEnabled.collectAsStateWithLifecycle()
+    val adventureState by viewModel.adventureState.collectAsStateWithLifecycle()
+    val savedCustomWakeWordPhrase by viewModel.customWakeWordPhrase.collectAsStateWithLifecycle()
+    val screenOffBatterySaverEnabled by viewModel.screenOffBatterySaverEnabled.collectAsStateWithLifecycle()
+    val activeWakeWordPollingIntervalMs by viewModel.activeWakeWordPollingIntervalMs.collectAsStateWithLifecycle()
+    val cloudBackupChats by viewModel.cloudBackupChats.collectAsStateWithLifecycle()
+    val defaultWakeRoutingMode by viewModel.defaultWakeRoutingMode.collectAsStateWithLifecycle()
+    val designatedWakeFavoriteChatId by viewModel.designatedWakeFavoriteChatId.collectAsStateWithLifecycle()
+    val isTrainingCustomWakeTemplate by viewModel.isTrainingCustomWakeTemplate.collectAsStateWithLifecycle()
+    val customWakeTemplateStatusMessage by viewModel.customWakeTemplateStatusMessage.collectAsStateWithLifecycle()
+
+    WakeWordSettingsScreen(
+        chats = chats,
+        configuredWakeWords = configuredWakeWords,
+        wakeWordSensitivity = wakeWordSensitivity,
+        isListening = isListening,
+        isHandsFreeActive = isHandsFreeActive,
+        isSleepMode = isSleepMode,
+        sleepModeReason = sleepModeReason,
+        audioRmsDb = audioRmsDb,
+        statusMessage = statusMessage,
+        lastHeardText = lastHeardText,
+        dictateTrigger = dictateTrigger,
+        sendTrigger = sendTrigger,
+        heartbeatTrigger = heartbeatTrigger,
+        onBack = { onNavigate(viewModel.navigateBackFromWakeWordSettings()) },
+        onSetWakeWordSensitivity = { viewModel.setWakeWordSensitivity(it) },
+        onSetWakeWordSensitivityLevel = { viewModel.setWakeWordSensitivityLevel(it) },
+        onToggleListening = onToggleListening,
+        onToggleHandsFree = { viewModel.toggleHandsFreeVoice(it) },
+        onExitSleepMode = { viewModel.exitSleepModeAndResumeListening() },
+        onAddCustomWakeWord = { chatId, phrase, sensitivity ->
+            viewModel.addCustomWakeWord(chatId = chatId, phrase = phrase, sensitivity = sensitivity)
+        },
+        onAddCustomWakeWordWithAction = { chatId, phrase, sensitivity, actionType, newChatTitle, starterPrompt ->
+            viewModel.addCustomWakeWord(
+                chatId = chatId,
+                phrase = phrase,
+                sensitivity = sensitivity,
+                actionType = actionType,
+                newChatTitle = newChatTitle,
+                starterPrompt = starterPrompt
+            )
+        },
+        onAddCustomWakeWordWithNewChat = { phrase, newChatTitle, sensitivity ->
+            viewModel.addCustomWakeWordWithNewChat(
+                phrase = phrase,
+                newChatTitle = newChatTitle,
+                sensitivity = sensitivity
+            )
+        },
+        onUpdateWakeWordPhrase = { id, newPhrase ->
+            viewModel.updateConfiguredWakeWordPhrase(id, newPhrase)
+        },
+        onUpdateWakeWordActionAndPrompt = { wakeWordId, phrase, actionType, newChatTitle, starterPrompt ->
+            viewModel.updateWakeWordActionAndPrompt(
+                wakeWordId = wakeWordId,
+                phrase = phrase,
+                actionType = actionType,
+                newChatTitle = newChatTitle,
+                starterPrompt = starterPrompt
+            )
+        },
+        onToggleWakeWordEnabled = { id, enabled ->
+            viewModel.toggleConfiguredWakeWord(id, enabled)
+        },
+        onDeleteWakeWord = { id ->
+            viewModel.deleteConfiguredWakeWord(id)
+        },
+        onSetIndividualWakeWordSensitivity = { id, sensitivity ->
+            viewModel.setIndividualWakeWordSensitivity(id, sensitivity)
+        },
+        onReassignWakeWordToChat = { wakeWordId, targetChatId ->
+            viewModel.reassignWakeWordToChat(wakeWordId, targetChatId)
+        },
+        onUpdateChatSessionWakeWord = { chatSession, newWakeWord ->
+            viewModel.saveChat(chatSession.copy(wakeWord = newWakeWord.trim()))
+        },
+        onUpdateDictateTrigger = { viewModel.setDictateTrigger(it) },
+        onUpdateSendTrigger = { viewModel.setSendTrigger(it) },
+        onUpdateHeartbeatTrigger = { viewModel.setHeartbeatTrigger(it) },
+        onResetTriggersToDefaults = { viewModel.resetTriggersToDefaults() },
+        onOpenWakeWordStudio = { onNavigate(Screen.WakeWordStudio) },
+        onOpenDiagnostics = {
+            viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
+            onNavigate(Screen.Settings)
+        },
+        onOpenChat = { chatId ->
+            viewModel.selectChat(chatId)
+            onNavigate(Screen.Chat(chatId))
+        },
+        onSetDefaultWakeChat = { chatId -> viewModel.setDefaultWakeChat(chatId) },
+        onCreateNewWakeTargetChat = onCreateNewWakeTargetChat,
+        favoriteChatIds = favoriteChatIds,
+        onToggleFavoriteChat = { chatId -> viewModel.toggleFavoriteChat(chatId) },
+        contextualRoutingEnabled = contextualRoutingEnabled,
+        onToggleContextualRouting = { enabled -> viewModel.setContextualRoutingEnabled(enabled) },
+        promptFavoritesOnWake = promptFavoritesOnWake,
+        onTogglePromptFavoritesOnWake = { enabled -> viewModel.setPromptFavoritesOnWake(enabled) },
+        allSamples = allWakeWordSamples,
+        activeRecordingSlot = activeRecordingSlot,
+        recordingDurationMs = recordingDurationMs,
+        currentlyPlayingPath = currentlyPlayingPath,
+        onStartSnippetRecording = onRequestRecordSnippet,
+        onStopSnippetRecording = { chatId, slotIndex ->
+            viewModel.stopRecordingWakeSnippet(chatId, slotIndex)
+        },
+        onPlaySnippetPreview = { filePath -> viewModel.playSnippetPreview(filePath) },
+        onStopSnippetPreview = { viewModel.stopSnippetPreview() },
+        lowPowerModeEnabled = lowPowerModeEnabled,
+        offlineQuestQueueingEnabled = offlineQuestQueueingEnabled,
+        onToggleOfflineQuestQueueing = { enabled ->
+            viewModel.setOfflineQuestQueueingEnabled(enabled, triggerHaptic = true)
+        },
+        pendingOfflineSyncCount = adventureState.pendingOfflineSyncCount,
+        savedCustomWakeWordPhrase = savedCustomWakeWordPhrase,
+        onSaveCustomWakeWordToPrefs = { phrase ->
+            viewModel.saveCustomWakeWordToPrefs(phrase)
+        },
+        onResetCustomWakeWordInPrefs = {
+            viewModel.resetCustomWakeWordInPrefs()
+        },
+        onSimulateWakeWordDiagnostic = { phrase ->
+            viewModel.simulateWakeWordDetectionDiagnostic(wakePhraseOverride = phrase)
+        },
+        screenOffBatterySaverEnabled = screenOffBatterySaverEnabled,
+        activeWakeWordPollingIntervalMs = activeWakeWordPollingIntervalMs,
+        cloudBackupChats = cloudBackupChats,
+        onSelectFirestoreWakeChat = { cloudDoc ->
+            viewModel.selectFirestoreChatAsWakeTarget(cloudDoc, multiSyncToCloud = true)
+            Toast.makeText(
+                context,
+                "Multi-synced \"${cloudDoc.title}\" as wake-word target!",
+                Toast.LENGTH_SHORT
+            ).show()
+        },
+        predefinedWakeWords = viewModel.predefinedWakeWords,
+        onSelectPredefinedWakeWord = { phrase ->
+            viewModel.selectPredefinedWakeWord(phrase)
+            Toast.makeText(context, "Wake word set to \"$phrase\"", Toast.LENGTH_SHORT).show()
+        },
+        isTrainingCustomWakeTemplate = isTrainingCustomWakeTemplate,
+        customWakeTemplateStatusMessage = customWakeTemplateStatusMessage,
+        onTrainCustomWakeWordTemplate = { phrase ->
+            viewModel.trainCustomWakeWordTemplate(phrase)
+        },
+        defaultWakeRoutingMode = defaultWakeRoutingMode,
+        onSetDefaultWakeRoutingMode = { mode ->
+            viewModel.setDefaultWakeRoutingMode(mode)
+        },
+        designatedWakeFavoriteChatId = designatedWakeFavoriteChatId,
+        onSetDesignatedWakeFavoriteChatId = { chatId ->
+            viewModel.setDesignatedWakeFavoriteChatId(chatId)
+        },
+        onOpenWakeWordCalibration = { onNavigate(Screen.WakeWordCalibration) },
+        voiceActivityState = viewModel.voiceActivityState.collectAsStateWithLifecycle().value,
+        onToggleActivityListening = { viewModel.toggleActivityListeningPauseResume() },
+        onCancelPendingActivityConfirmation = { viewModel.cancelPendingDictionaryConfirmation() },
+        onOpenKeywordDictionary = {
+            viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.KEYWORD_DICTIONARY)
+            onNavigate(Screen.Settings)
         }
     )
 }
@@ -3780,6 +4633,7 @@ private fun MainAppWakeWordTopOverlay(
     onNavigate: (Screen) -> Unit
 ) {
     val isServiceSpeechRecognizerListening by WakeWordVoiceService.isServiceSpeechRecognizerListening.collectAsStateWithLifecycle()
+    val isServiceMicInitialized by WakeWordVoiceService.isMicrophoneInitialized.collectAsStateWithLifecycle()
     val savedDataStoreWakePhrase by viewModel.dataStoreCustomWakeWordPhrase.collectAsStateWithLifecycle()
     val savedPrefsWakePhrase by viewModel.customWakeWordPhrase.collectAsStateWithLifecycle()
     val effectiveOverlayWakePhrase = savedDataStoreWakePhrase.ifBlank {
@@ -3787,11 +4641,25 @@ private fun MainAppWakeWordTopOverlay(
             chats.firstOrNull { it.isDefaultWakeChat }?.wakeWord ?: "Hey Gemini"
         }
     }
-    val isOverlayWakeWordListening = (isListening || isSpeechRecognizerListening || isServiceSpeechRecognizerListening) &&
+    val isHandsFreeModeEnabled by viewModel.isHandsFreeModeEnabled.collectAsStateWithLifecycle()
+    val isOverlayWakeWordListening = (
+        isListening ||
+            isSpeechRecognizerListening ||
+            isServiceSpeechRecognizerListening ||
+            isServiceMicInitialized
+        ) &&
         !isSleepMode &&
         !lowPowerModeEnabled &&
         !isInChatDictationActive &&
-        currentScreen !is Screen.Settings
+        currentScreen !is Screen.Settings &&
+        currentScreen !is Screen.WakeWordSettings &&
+        currentScreen !is Screen.WakeWordCalibration &&
+        currentScreen !is Screen.NeuralVoicesSettings &&
+        currentScreen !is Screen.CustomDictationSettings &&
+        currentScreen !is Screen.RedditPostStudio &&
+        currentScreen !is Screen.RedditWatchedPosts
+    val showMovableHandsFreePill = (currentScreen is Screen.Home || currentScreen is Screen.Chat) &&
+        (isOverlayWakeWordListening || (isHandsFreeModeEnabled && !isSleepMode && !lowPowerModeEnabled && !isInChatDictationActive))
 
     val activeOverlayPollingIntervalMs by viewModel.activeWakeWordPollingIntervalMs.collectAsStateWithLifecycle()
     val pendingWakeOverlay by viewModel.pendingWakeActivationOverlay.collectAsStateWithLifecycle()
@@ -3868,21 +4736,34 @@ private fun MainAppWakeWordTopOverlay(
                     viewModel.dismissPendingWakeActivationOverlay()
                 }
             )
-            com.example.ui.components.ActiveWakeWordListeningOverlay(
-                isActivelyListening = isOverlayWakeWordListening,
-                activeWakePhrase = effectiveOverlayWakePhrase,
-                audioRmsDb = audioRmsDb,
-                lastHeardText = lastHeardText,
-                onClick = { onNavigate(Screen.Settings) }
-            )
-            com.example.ui.components.WakeWordScreenPulseAnimation(
-                isActivelyListening = isOverlayWakeWordListening && currentScreen !is Screen.Home,
-                activeWakePhrase = effectiveOverlayWakePhrase,
-                audioRmsDb = audioRmsDb,
-                pollingIntervalMs = activeOverlayPollingIntervalMs,
-                testTag = "wake_word_screen_pulse_animation"
-            )
+            if (currentScreen !is Screen.Home && currentScreen !is Screen.Chat) {
+                com.example.ui.components.ActiveWakeWordListeningOverlay(
+                    isActivelyListening = isOverlayWakeWordListening,
+                    activeWakePhrase = effectiveOverlayWakePhrase,
+                    audioRmsDb = audioRmsDb,
+                    lastHeardText = lastHeardText,
+                    onClick = { onNavigate(Screen.WakeWordSettings) }
+                )
+                com.example.ui.components.WakeWordScreenPulseAnimation(
+                    isActivelyListening = isOverlayWakeWordListening,
+                    activeWakePhrase = effectiveOverlayWakePhrase,
+                    audioRmsDb = audioRmsDb,
+                    pollingIntervalMs = activeOverlayPollingIntervalMs,
+                    testTag = "wake_word_screen_pulse_animation"
+                )
+            }
         }
+
+        com.example.ui.components.MovableHandsFreePillOverlay(
+            visible = showMovableHandsFreePill,
+            isActivelyListening = isOverlayWakeWordListening,
+            isHandsFreeEnabled = isHandsFreeModeEnabled,
+            activeWakePhrase = effectiveOverlayWakePhrase,
+            audioRmsDb = audioRmsDb,
+            lastHeardText = lastHeardText,
+            onToggleHandsFree = { enabled -> viewModel.setHandsFreeModeEnabled(enabled) },
+            onOpenWakeSettings = { onNavigate(Screen.WakeWordSettings) }
+        )
     }
 
     if (showWakeFavoritesPickerDialog) {

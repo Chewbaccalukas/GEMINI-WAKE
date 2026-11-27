@@ -16,8 +16,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Hearing
@@ -54,6 +57,8 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -66,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +83,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -321,6 +328,7 @@ const val MIN_RADAR_PILL_CLICK_DEBOUNCE_MS = 400L
  * Directly binds its live green status dot and 4-bar pulsating wave HUD to [audioRmsDb] so it
  * visibly reacts to speech energy in real time instead of remaining static.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TopBarHandsFreeRadarPill(
     isActive: Boolean,
@@ -328,11 +336,16 @@ fun TopBarHandsFreeRadarPill(
     isSleepMode: Boolean = false,
     onToggle: () -> Unit,
     testTagPrefix: String = "home",
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isToggleEnabled: Boolean = isActive
 ) {
     val hapticFeedback = androidx.compose.ui.platform.LocalHapticFeedback.current
     val currentOnToggle by androidx.compose.runtime.rememberUpdatedState(onToggle)
     var lastClickTimestampMs by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val micPermController = rememberPrimaryMicPermissionController(
+        onGrantedTap = { currentOnToggle() }
+    )
+    val isReconnectingOrPaused = !isSleepMode && isToggleEnabled && !isActive
 
     // Normalize audioRmsDb (typically -2dB..12dB during speech) into 0f..1f energy
     val rawNormalizedEnergy = remember(isActive, isSleepMode, audioRmsDb) {
@@ -361,6 +374,7 @@ fun TopBarHandsFreeRadarPill(
     )
 
     val liveGreen = Color(0xFF10B981)
+    val reconnectingAmber = Color(0xFFF59E0B)
     val dotScale = if (isActive && !isSleepMode) {
         1f + (smoothedEnergy * 0.48f)
     } else {
@@ -368,15 +382,17 @@ fun TopBarHandsFreeRadarPill(
     }
 
     val containerColor = when {
-        isSleepMode -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f)
+        isSleepMode -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
         isActive -> liveGreen.copy(alpha = 0.14f + smoothedEnergy * 0.12f)
-        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+        isReconnectingOrPaused -> reconnectingAmber.copy(alpha = 0.14f)
+        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     }
 
     val borderColor = when {
-        isSleepMode -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)
+        isSleepMode -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
         isActive -> liveGreen.copy(alpha = 0.55f + smoothedEnergy * 0.45f)
-        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+        isReconnectingOrPaused -> reconnectingAmber.copy(alpha = 0.65f)
+        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
     }
 
     Surface(
@@ -385,19 +401,31 @@ fun TopBarHandsFreeRadarPill(
         border = BorderStroke(1.dp, borderColor),
         modifier = modifier
             .padding(start = 6.dp)
-            .widthIn(max = 102.dp)
+            .widthIn(min = 48.dp, max = 84.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable {
-                val now = System.currentTimeMillis()
-                if (lastClickTimestampMs > 0L && (now - lastClickTimestampMs) < MIN_RADAR_PILL_CLICK_DEBOUNCE_MS) {
-                    return@clickable
+            .combinedClickable(
+                onClick = {
+                    val now = System.currentTimeMillis()
+                    if (lastClickTimestampMs > 0L && (now - lastClickTimestampMs) < MIN_RADAR_PILL_CLICK_DEBOUNCE_MS) {
+                        return@combinedClickable
+                    }
+                    lastClickTimestampMs = now
+                    runCatching {
+                        hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    }
+                    if (isActive || isToggleEnabled) {
+                        currentOnToggle()
+                    } else {
+                        micPermController.onMicTap()
+                    }
+                },
+                onLongClick = {
+                    runCatching {
+                        hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    }
+                    micPermController.onMicLongPress()
                 }
-                lastClickTimestampMs = now
-                runCatching {
-                    hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                }
-                currentOnToggle()
-            }
+            )
             .testTag("${testTagPrefix}_topbar_hands_free_pill")
     ) {
         Row(
@@ -460,6 +488,7 @@ fun TopBarHandsFreeRadarPill(
                             when {
                                 isSleepMode -> MaterialTheme.colorScheme.tertiary
                                 isActive -> liveGreen
+                                isReconnectingOrPaused -> reconnectingAmber
                                 else -> MaterialTheme.colorScheme.outline
                             }
                         )
@@ -490,6 +519,7 @@ fun TopBarHandsFreeRadarPill(
                                 when {
                                     isSleepMode -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f)
                                     isActive -> liveGreen.copy(alpha = (0.65f + smoothedEnergy * 0.35f).coerceIn(0.65f, 1f))
+                                    isReconnectingOrPaused -> reconnectingAmber.copy(alpha = 0.75f)
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                                 }
                             )
@@ -505,6 +535,7 @@ fun TopBarHandsFreeRadarPill(
                     } else {
                         "Radar"
                     }
+                    isReconnectingOrPaused -> "Paused"
                     else -> "Hands-Free"
                 },
                 style = MaterialTheme.typography.labelSmall.copy(
@@ -514,19 +545,26 @@ fun TopBarHandsFreeRadarPill(
                 color = when {
                     isSleepMode -> MaterialTheme.colorScheme.tertiary
                     isActive -> liveGreen
+                    isReconnectingOrPaused -> reconnectingAmber
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
 
             Icon(
                 imageVector = if (isActive && !isSleepMode) Icons.Default.Hearing else Icons.Default.MicOff,
-                contentDescription = if (isActive) "Disable Hands-Free Radar" else "Enable Hands-Free Radar",
+                contentDescription = when {
+                    isActive -> "Disable Hands-Free Radar"
+                    isReconnectingOrPaused -> "Hands-Free Radar reconnecting or paused — tap to disable"
+                    else -> "Enable Hands-Free Radar"
+                },
                 tint = when {
                     isSleepMode -> MaterialTheme.colorScheme.tertiary
                     isActive -> liveGreen
+                    isReconnectingOrPaused -> reconnectingAmber
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 modifier = Modifier.size(11.dp)
@@ -1114,3 +1152,71 @@ fun SelectCategoryDialog(
         }
     )
 }
+
+/**
+ * Compact and collapsible "Sync Now / Flush to..." control for ChatDetailScreen and HomeScreen.
+ * - Defaults to a compact collapsed state (CloudUpload icon + "Sync" badge, >= 48.dp touch target).
+ * - Expands on tap to show full sync/flush label and progress details.
+ * - Automatically collapses whenever the soft keyboard (IME) is visible.
+ */
+@Composable
+fun CollapsibleSyncNowPill(
+    isFlushing: Boolean,
+    onFlush: () -> Unit,
+    isKeyboardOpen: Boolean = false,
+    testTag: String = "top_bar_sync_now_button",
+    modifier: Modifier = Modifier
+) {
+    var isExpanded by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(isKeyboardOpen) {
+        if (isKeyboardOpen) {
+            isExpanded = false
+        }
+    }
+
+    FilledTonalButton(
+        onClick = {
+            if (!isExpanded) {
+                isExpanded = true
+            }
+            onFlush()
+        },
+        enabled = !isFlushing,
+        contentPadding = PaddingValues(horizontal = if (isExpanded) 12.dp else 8.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag(testTag)
+    ) {
+        if (isFlushing) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.CloudUpload,
+                contentDescription = stringResource(com.example.R.string.sync_now_flush_to_cloud_label),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = if (isFlushing) {
+                if (isExpanded) "Flushing..." else "Syncing"
+            } else if (isExpanded) {
+                stringResource(com.example.R.string.sync_now_flush_to_cloud_label)
+            } else {
+                "Sync"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+

@@ -436,6 +436,67 @@
         "compressedCipherB64", "rawByteCount", "compressedByteCount",
         "languageTag", "createdAt", "updatedAt"
       ]
+    },
+    "VoicePackSyncStateDoc": {
+      "title": "VoicePackSyncStateDoc",
+      "description": "Lightweight multi-device metadata for OfflineVoicePacks synchronization.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "downloadedPackIds": { "type": "array" },
+        "activeVoicePersona": { "type": "string" },
+        "regionalLanguageTag": { "type": "string" },
+        "originatingDeviceLabel": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "downloadedPackIds", "activeVoicePersona",
+        "regionalLanguageTag", "originatingDeviceLabel", "updatedAtMs", "updatedAt"
+      ]
+    },
+    "DeviceProfileDoc": {
+      "title": "DeviceProfileDoc",
+      "description": "Cloud-synced Last Known Good (LKG) hardware-specific acoustic and UI device profile envelope.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "hardwareKey": { "type": "string", "enum": ["LENOVO_TB336FU", "SAMSUNG_SM_N981U", "GENERAL_ANDROID"] },
+        "profileSchemaVersion": { "type": "integer" },
+        "profileRevision": { "type": "integer" },
+        "lkgEpochMs": { "type": "integer" },
+        "autonomousTuningEnabled": { "type": "boolean" },
+        "usagePosture": { "type": "string" },
+        "primaryInputMode": { "type": "string" },
+        "roomAcousticsIntent": { "type": "string" },
+        "rmsNoiseGateDb": { "type": "number" },
+        "silenceThresholdMs": { "type": "integer" },
+        "wakeSensitivityThreshold": { "type": "number" },
+        "passiveListeningEnabled": { "type": "boolean" },
+        "preferBuiltInMic": { "type": "boolean" },
+        "enableLandscapeTwoPane": { "type": "boolean" },
+        "enableSPenQuickActions": { "type": "boolean" },
+        "floatingPillNormX": { "type": "number" },
+        "floatingPillNormY": { "type": "number" },
+        "overlayScaleFactor": { "type": "number" },
+        "activeAcousticSlot": { "type": "string", "enum": ["GENERAL", "AUTO_QUIET", "AUTO_NOISY", "DEVELOPER"] },
+        "silentAutoSwapEnabled": { "type": "boolean" },
+        "quietSlotConfidence": { "type": "number" },
+        "noisySlotConfidence": { "type": "number" },
+        "blacklistedDeltaHashes": { "type": "array", "items": { "type": "string" } },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "hardwareKey", "profileSchemaVersion", "profileRevision", "lkgEpochMs",
+        "autonomousTuningEnabled", "usagePosture", "primaryInputMode", "roomAcousticsIntent",
+        "rmsNoiseGateDb", "silenceThresholdMs", "wakeSensitivityThreshold",
+        "passiveListeningEnabled", "preferBuiltInMic", "enableLandscapeTwoPane",
+        "enableSPenQuickActions", "floatingPillNormX", "floatingPillNormY",
+        "overlayScaleFactor", "activeAcousticSlot", "silentAutoSwapEnabled",
+        "quietSlotConfidence", "noisySlotConfidence", "blacklistedDeltaHashes",
+        "updatedAtMs", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -510,6 +571,18 @@
         "$ref": "#/entities/VoxBridgeChunkDoc"
       },
       "description": "GZIP + AES-256-GCM encrypted VoxBridge channel chunks."
+    },
+    "/users/{userId}/voice_packs/{syncDocId}": {
+      "schema": {
+        "$ref": "#/entities/VoicePackSyncStateDoc"
+      },
+      "description": "Lightweight multi-device OfflineVoicePacks sync state metadata."
+    },
+    "/users/{userId}/device_profiles/{hardwareKey}": {
+      "schema": {
+        "$ref": "#/entities/DeviceProfileDoc"
+      },
+      "description": "Per-user hardware-specific Last Known Good (LKG) device profiles."
     }
   }
 }

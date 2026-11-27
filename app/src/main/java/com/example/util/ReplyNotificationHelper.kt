@@ -22,7 +22,9 @@ import com.example.heartbeat.HeartbeatAlarmReceiver
 object ReplyNotificationHelper {
 
     const val CHANNEL_ID = "gemini_active_reply_channel"
+    const val SILENT_GATED_CHANNEL_ID = "gemini_audio_gated_visual_channel"
     private const val CHANNEL_NAME = "Active Conversation Replies"
+    private const val SILENT_GATED_CHANNEL_NAME = "Voice-Safe Visual Alerts"
     private const val BASE_NOTIFICATION_ID = 41000
 
     /**
@@ -85,8 +87,12 @@ object ReplyNotificationHelper {
             if (it.length > 180) it.take(180) + "…" else it
         }
 
-        val deliveryMode = AppSettingsManager.getNotificationDeliveryMode(context)
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+        val configuredMode = AppSettingsManager.getNotificationDeliveryMode(context)
+        val audioGated = com.example.voice.AudioStateMediator.shouldSuppressAudibleFeedback()
+        val effectiveMode = com.example.voice.AudioStateMediator.resolveEffectiveNotificationDeliveryMode(configuredMode)
+        val targetChannelId = if (audioGated) SILENT_GATED_CHANNEL_ID else CHANNEL_ID
+
+        val builder = NotificationCompat.Builder(context, targetChannelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Gemini replied in $chatTitle")
             .setContentText(preview)
@@ -94,23 +100,42 @@ object ReplyNotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
-        when (deliveryMode) {
-            NotificationDeliveryMode.AUDIBLE -> {
-                builder.setPriority(NotificationCompat.PRIORITY_HIGH)
-                    .setDefaults(NotificationCompat.DEFAULT_ALL)
-                    .setSilent(false)
-            }
-            NotificationDeliveryMode.VIBRATION -> {
-                builder.setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                    .setSound(null)
-                    .setVibrate(longArrayOf(0L, 180L, 90L, 180L))
-                    .setSilent(false)
-            }
-            NotificationDeliveryMode.SILENT -> {
-                builder.setPriority(NotificationCompat.PRIORITY_LOW)
-                    .setSound(null)
-                    .setVibrate(longArrayOf(0L))
-                    .setSilent(true)
+        if (audioGated) {
+            builder.setPriority(NotificationCompat.PRIORITY_LOW)
+                .setSound(null)
+                .setVibrate(longArrayOf(0L))
+                .setSilent(true)
+            com.example.voice.AudioStateMediator.dispatchSystemCue(
+                context = context,
+                category = "REPLY_NOTIFICATION",
+                summary = "Gemini replied in $chatTitle",
+                hapticPattern = if (configuredMode != NotificationDeliveryMode.SILENT) {
+                    com.example.voice.HapticPatternType.VOICE_COMMAND_TRIGGERED
+                } else {
+                    null
+                },
+                emitVisualBanner = false,
+                audibleAction = {}
+            )
+        } else {
+            when (effectiveMode) {
+                NotificationDeliveryMode.AUDIBLE -> {
+                    builder.setPriority(NotificationCompat.PRIORITY_HIGH)
+                        .setDefaults(NotificationCompat.DEFAULT_ALL)
+                        .setSilent(false)
+                }
+                NotificationDeliveryMode.VIBRATION -> {
+                    builder.setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                        .setSound(null)
+                        .setVibrate(longArrayOf(0L, 180L, 90L, 180L))
+                        .setSilent(false)
+                }
+                NotificationDeliveryMode.SILENT -> {
+                    builder.setPriority(NotificationCompat.PRIORITY_LOW)
+                        .setSound(null)
+                        .setVibrate(longArrayOf(0L))
+                        .setSilent(true)
+                }
             }
         }
 
@@ -138,6 +163,18 @@ object ReplyNotificationHelper {
                     description = "Notifications when Gemini replies in the active conversation while backgrounded or screen is off"
                 }
                 manager.createNotificationChannel(channel)
+            }
+            if (manager.getNotificationChannel(SILENT_GATED_CHANNEL_ID) == null) {
+                val silentChannel = NotificationChannel(
+                    SILENT_GATED_CHANNEL_ID,
+                    SILENT_GATED_CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Visual-only notifications used while Gemi microphone or voice processing is active"
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+                manager.createNotificationChannel(silentChannel)
             }
         }
     }
@@ -221,6 +258,7 @@ object ReplyNotificationHelper {
     const val DICTATION_SILENCE_NOTIFICATION_ID = 44000
 
     private fun ensureDictationSilenceChannel(context: Context) {
+        ensureNotificationChannel(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 ?: return
@@ -286,8 +324,12 @@ object ReplyNotificationHelper {
             context.getString(com.example.R.string.dictation_silence_notif_body_empty, thresholdSec)
         }
 
-        val deliveryMode = AppSettingsManager.getNotificationDeliveryMode(context)
-        val builder = NotificationCompat.Builder(context, DICTATION_SILENCE_CHANNEL_ID)
+        val configuredMode = AppSettingsManager.getNotificationDeliveryMode(context)
+        val audioGated = com.example.voice.AudioStateMediator.shouldSuppressAudibleFeedback()
+        val effectiveMode = com.example.voice.AudioStateMediator.resolveEffectiveNotificationDeliveryMode(configuredMode)
+        val targetChannelId = if (audioGated) SILENT_GATED_CHANNEL_ID else DICTATION_SILENCE_CHANNEL_ID
+
+        val builder = NotificationCompat.Builder(context, targetChannelId)
             .setSmallIcon(com.example.R.drawable.ic_notification_wake_standby)
             .setContentTitle(resolvedTitle)
             .setContentText(bodyText)
@@ -296,22 +338,41 @@ object ReplyNotificationHelper {
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
 
-        when (deliveryMode) {
-            NotificationDeliveryMode.AUDIBLE -> {
-                builder.setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                    .setSilent(false)
-            }
-            NotificationDeliveryMode.VIBRATION -> {
-                builder.setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                    .setSound(null)
-                    .setVibrate(longArrayOf(0L, 120L))
-                    .setSilent(false)
-            }
-            NotificationDeliveryMode.SILENT -> {
-                builder.setPriority(NotificationCompat.PRIORITY_LOW)
-                    .setSound(null)
-                    .setVibrate(longArrayOf(0L))
-                    .setSilent(true)
+        if (audioGated) {
+            builder.setPriority(NotificationCompat.PRIORITY_LOW)
+                .setSound(null)
+                .setVibrate(longArrayOf(0L))
+                .setSilent(true)
+            com.example.voice.AudioStateMediator.dispatchSystemCue(
+                context = context,
+                category = "DICTATION_SILENCE_PROMPT",
+                summary = resolvedTitle,
+                hapticPattern = if (configuredMode != NotificationDeliveryMode.SILENT) {
+                    com.example.voice.HapticPatternType.VOICE_COMMAND_TRIGGERED
+                } else {
+                    null
+                },
+                emitVisualBanner = false,
+                audibleAction = {}
+            )
+        } else {
+            when (effectiveMode) {
+                NotificationDeliveryMode.AUDIBLE -> {
+                    builder.setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                        .setSilent(false)
+                }
+                NotificationDeliveryMode.VIBRATION -> {
+                    builder.setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                        .setSound(null)
+                        .setVibrate(longArrayOf(0L, 120L))
+                        .setSilent(false)
+                }
+                NotificationDeliveryMode.SILENT -> {
+                    builder.setPriority(NotificationCompat.PRIORITY_LOW)
+                        .setSound(null)
+                        .setVibrate(longArrayOf(0L))
+                        .setSilent(true)
+                }
             }
         }
 
@@ -327,6 +388,184 @@ object ReplyNotificationHelper {
     fun dismissDictationSilencePromptNotification(context: Context) {
         try {
             NotificationManagerCompat.from(context).cancel(DICTATION_SILENCE_NOTIFICATION_ID)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    const val VOICE_HEALTH_CHANNEL_ID = "gemini_voice_health_alert_channel"
+    private const val VOICE_HEALTH_CHANNEL_NAME = "Voice Service Health & Connectivity"
+    const val VOICE_HEALTH_NOTIFICATION_ID = 45000
+    const val EXTRA_VOICE_HEALTH_RETRY_LISTENING = "com.example.extra.VOICE_HEALTH_RETRY_LISTENING"
+    const val EXTRA_OPEN_VOICE_DIAGNOSTICS = "com.example.extra.OPEN_VOICE_DIAGNOSTICS"
+    private const val VOICE_HEALTH_ALERT_COOLDOWN_MS = 12_000L
+
+    @Volatile
+    private var lastVoiceHealthAlertKey: String = ""
+
+    @Volatile
+    private var lastVoiceHealthAlertAtMs: Long = 0L
+
+    internal fun resetVoiceHealthAlertCooldownForTest() {
+        lastVoiceHealthAlertKey = ""
+        lastVoiceHealthAlertAtMs = 0L
+    }
+
+    /**
+     * Suppresses ambient silence callbacks (`ERROR_NO_MATCH` = 7, `ERROR_SPEECH_TIMEOUT` = 6)
+     * so normal room quietness never fires error notifications.
+     */
+    fun isAmbientSilenceError(errorCode: Int?): Boolean {
+        return errorCode == android.speech.SpeechRecognizer.ERROR_NO_MATCH ||
+            errorCode == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+    }
+
+    /**
+     * Guard 3: Suppresses all audible notification sound playback whenever the voice service
+     * or SpeechRecognitionCoordinator is actively listening, dictating, or reconnecting,
+     * preventing Android AUDIOFOCUS_GAIN_TRANSIENT from severing the SpeechRecognizer binder.
+     */
+    fun shouldSuppressAudibleVoiceHealthSound(
+        servicePhase: com.example.voice.ServiceRecognitionPhase,
+        coordinatorLoopState: com.example.voice.SpeechRecognitionCoordinator.SpeechLoopUiState
+    ): Boolean {
+        return servicePhase == com.example.voice.ServiceRecognitionPhase.PASSIVE_WAKE ||
+            servicePhase == com.example.voice.ServiceRecognitionPhase.DICTATING ||
+            servicePhase == com.example.voice.ServiceRecognitionPhase.RECONNECTING ||
+            coordinatorLoopState == com.example.voice.SpeechRecognitionCoordinator.SpeechLoopUiState.PASSIVE_LISTENING ||
+            coordinatorLoopState == com.example.voice.SpeechRecognitionCoordinator.SpeechLoopUiState.DICTATING
+    }
+
+    private fun ensureVoiceHealthChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            if (manager.getNotificationChannel(VOICE_HEALTH_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    VOICE_HEALTH_CHANNEL_ID,
+                    VOICE_HEALTH_CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Audio-focus-safe visual alerts when Gemi listening encounters a real error or loses network connectivity"
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(true)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    /**
+     * Posts a silent (`IMPORTANCE_LOW`) system notification if Gemi is in listening mode and either
+     * loses network connectivity or encounters a genuine SpeechRecognizer error (never silence).
+     */
+    fun notifyVoiceHealthAlertIfListening(
+        context: Context,
+        isListeningModeActive: Boolean,
+        title: String,
+        message: String,
+        alertKey: String,
+        errorCode: Int? = null,
+        servicePhase: com.example.voice.ServiceRecognitionPhase = com.example.voice.WakeWordVoiceService.serviceRecognitionState.value.phase,
+        coordinatorLoopState: com.example.voice.SpeechRecognitionCoordinator.SpeechLoopUiState = com.example.voice.SpeechRecognitionCoordinator.SpeechLoopUiState.PAUSED_OR_IDLE,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!isListeningModeActive) return false
+        if (isAmbientSilenceError(errorCode)) return false
+
+        val normalizedKey = alertKey.trim().ifBlank { title }
+        if (normalizedKey == lastVoiceHealthAlertKey && (nowMs - lastVoiceHealthAlertAtMs) < VOICE_HEALTH_ALERT_COOLDOWN_MS) {
+            return false
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
+
+        ensureVoiceHealthChannel(context)
+
+        val diagnosticsIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_VOICE_DIAGNOSTICS, true)
+        }
+        val diagnosticsPendingIntent = PendingIntent.getActivity(
+            context,
+            VOICE_HEALTH_NOTIFICATION_ID + 1,
+            diagnosticsIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val retryIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_VOICE_HEALTH_RETRY_LISTENING, true)
+        }
+        val retryPendingIntent = PendingIntent.getActivity(
+            context,
+            VOICE_HEALTH_NOTIFICATION_ID + 2,
+            retryIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val suppressSound = shouldSuppressAudibleVoiceHealthSound(servicePhase, coordinatorLoopState) ||
+            com.example.voice.AudioStateMediator.shouldSuppressAudibleFeedback()
+
+        if (suppressSound) {
+            com.example.voice.AudioStateMediator.dispatchSystemCue(
+                context = context,
+                category = "VOICE_HEALTH_ALERT",
+                summary = title,
+                hapticPattern = com.example.voice.HapticPatternType.VOICE_COMMAND_TRIGGERED,
+                emitVisualBanner = false,
+                audibleAction = {}
+            )
+        }
+
+        val builder = NotificationCompat.Builder(context, VOICE_HEALTH_CHANNEL_ID)
+            .setSmallIcon(com.example.R.drawable.ic_notification_wake_standby)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setContentIntent(diagnosticsPendingIntent)
+            .addAction(
+                android.R.drawable.ic_menu_rotate,
+                context.getString(com.example.R.string.voice_health_action_retry),
+                retryPendingIntent
+            )
+            .addAction(
+                android.R.drawable.ic_menu_info_details,
+                context.getString(com.example.R.string.voice_health_action_diagnostics),
+                diagnosticsPendingIntent
+            )
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setSound(null)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+
+        if (suppressSound) {
+            builder.setVibrate(longArrayOf(0L))
+        }
+
+        return try {
+            NotificationManagerCompat.from(context)
+                .notify(VOICE_HEALTH_NOTIFICATION_ID, builder.build())
+            lastVoiceHealthAlertKey = normalizedKey
+            lastVoiceHealthAlertAtMs = nowMs
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    fun dismissVoiceHealthAlertNotification(context: Context) {
+        lastVoiceHealthAlertKey = ""
+        try {
+            NotificationManagerCompat.from(context).cancel(VOICE_HEALTH_NOTIFICATION_ID)
         } catch (_: SecurityException) {
         }
     }

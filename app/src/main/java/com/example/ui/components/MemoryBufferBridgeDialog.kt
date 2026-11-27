@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -48,6 +49,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.cache.BufferMetrics
+import com.example.coupler.ChromeBridgeSocketManager
 import com.example.data.model.ChatSession
 
 @Composable
@@ -501,9 +504,14 @@ fun MemoryBufferBridgeDialog(
                     }
 
                     Button(
-                        onClick = onOpenInChrome,
+                        onClick = {
+                            ChromeBridgeSocketManager.openChromeBridgeSynchronously(context, chat)
+                            onOpenInChrome()
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minHeight = 48.dp)
                             .testTag("open_in_chrome_button"),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
@@ -526,8 +534,7 @@ fun MemoryBufferBridgeDialog(
                     if (!isImportExpanded) {
                         OutlinedButton(
                             onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                val clipText = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                val clipText = com.example.util.ClipboardHelper.readPlainText(context).orEmpty()
                                 if (clipText.contains("bridgeVersion")) {
                                     importText = clipText
                                 }

@@ -1,5 +1,6 @@
 package com.example.voice
 
+import com.example.ui.*
 import android.Manifest
 import android.app.Application
 import android.content.Context
@@ -61,14 +62,20 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
         Shadows.shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         AppSettingsManager.ensureInitialized(context)
         VoiceCrashlyticsMonitor.clearSessionMirror(resetTogglesForTesting = true)
+        WakeWordVoiceService.setBatterySaverPaused(false)
+        WakeWordVoiceService.isAppRecordingActive = false
         WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
+        WakeWordVoiceService.clearDictationHandoffStateInMemory()
         WakeWordVoiceService.resetIdempotentReleaseFlagsForTraceReset()
     }
 
     @After
     fun tearDown() {
         WakeWordVoiceService.onDiagnosticTraceCallback = null
+        WakeWordVoiceService.setBatterySaverPaused(false)
+        WakeWordVoiceService.isAppRecordingActive = false
         WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
+        WakeWordVoiceService.clearDictationHandoffStateInMemory()
         WakeWordVoiceService.resetIdempotentReleaseFlagsForTraceReset()
         VoiceCrashlyticsMonitor.clearSessionMirror(resetTogglesForTesting = false)
     }
@@ -607,8 +614,8 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
                 WakeWordVoiceService.isExternalSpeechRecognizerActive.value
             )
             assertEquals(
-                "ERROR_CLIENT(5) during Hands-Free Chat DICTATING must recreate SpeechRecognizer cleanly",
-                recreationsBeforeErrorClient + 1,
+                "v49.0: ERROR_CLIENT(5) during Hands-Free Chat DICTATING (extSrActive=true) must self-heal without spiking recognizerRecreationCount",
+                recreationsBeforeErrorClient,
                 coordinator.recognizerRecreationCount
             )
             assertTrue(

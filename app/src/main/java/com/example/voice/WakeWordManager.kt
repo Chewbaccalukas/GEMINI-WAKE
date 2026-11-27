@@ -261,7 +261,14 @@ class WakeWordManager(
     }
 
     fun updateExternalRmsDb(rmsDb: Float) {
-        _audioRmsDb.value = rmsDb.coerceIn(0f, 10f)
+        val clamped = rmsDb.coerceIn(0f, 10f)
+        _audioRmsDb.value = clamped
+        com.example.profile.AcousticProfileVaultManager.onSingletonRmsSample(
+            rawRmsOrDbfs = clamped,
+            isDbfsInput = false,
+            isTtsOrDictationBusy = _isUserVoiceTurn.value,
+            context = context
+        )
     }
 
     fun updateExternalListeningState(listening: Boolean, status: String? = null) {
@@ -511,6 +518,7 @@ class WakeWordManager(
         const val SPEECH_POSSIBLY_COMPLETE_SILENCE_MS = 3000L
         const val SPEECH_COMPLETE_SILENCE_MS = 5000L
         const val SPEECH_MINIMUM_LENGTH_MS = 3000L
+        const val POST_TTS_SETTLE_BUFFER_MS = 300L
         const val MIN_NON_SILENT_SAMPLE_ABS = 1
 
         const val MAX_AUDIO_RECORD_INIT_RETRIES = 3
@@ -1095,22 +1103,26 @@ class WakeWordManager(
             )
             return
         }
+        val nowEpochMs = System.currentTimeMillis()
+        val recentSameProcessBounce =
+            (WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs > 0L &&
+                (nowEpochMs - WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs) in 0L..750L) ||
+                (WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs > 0L &&
+                    (nowEpochMs - WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs) in 0L..750L)
         val coordinatorOrSameProcessActive = isExternalSpeechRecognizerActive ||
             WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
             WakeWordVoiceService.isForegroundCoordinatorOwningMic ||
-            WakeWordVoiceService.isSameProcessAudioFocusBounce()
-        val isAudioFocusGain = focusChange == AudioManager.AUDIOFOCUS_GAIN ||
-            focusChange == AudioManager.AUDIOFOCUS_GAIN_TRANSIENT ||
-            focusChange == AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
-        if (coordinatorOrSameProcessActive && focusChange != AudioManager.AUDIOFOCUS_LOSS && !isAudioFocusGain) {
+            recentSameProcessBounce
+        if (recentSameProcessBounce && focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
             mainHandler.removeCallbacks(audioFocusGainRunnable)
-            if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT && (audioRecord != null || isRecording)) {
+            if (audioRecord != null || isRecording) {
                 releaseAudioRecordHardware(stopForegroundService = false)
             }
             appendDiagnosticTraceLog(
                 stage = "AUDIOFOCUS_CALLBACK",
                 details = "response=$responseLabel ignoredForCoordinator=true (extSrActive=$isExternalSpeechRecognizerActive coordinatorOwnsMic=${WakeWordVoiceService.isForegroundCoordinatorOwningMic})"
             )
+            onAudioFocusChangeCallback?.invoke(focusChange)
             return
         }
         when (focusChange) {
@@ -1119,6 +1131,10 @@ class WakeWordManager(
                 appendDiagnosticTraceLog(
                     stage = "AUDIOFOCUS_CALLBACK",
                     details = "response=$responseLabel action=YIELD_AUDIORECORD"
+                )
+                com.example.profile.AcousticProfileVaultManager.recordAudioFocusInterruption(
+                    detail = "WakeWordManager:$responseLabel",
+                    context = context
                 )
                 mainHandler.removeCallbacks(audioFocusGainRunnable)
                 _hasAudioFocus.value = false
@@ -1129,9 +1145,7 @@ class WakeWordManager(
                 if (_isListening.value) {
                     stopAndReleaseForYield("Paused for external audio focus")
                 }
-                if (!coordinatorOrSameProcessActive) {
-                    onAudioFocusChangeCallback?.invoke(focusChange)
-                }
+                onAudioFocusChangeCallback?.invoke(focusChange)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 // Do NOT yield audio focus on CAN_DUCK — keep handsFreeMode and listening active
@@ -1150,8 +1164,8 @@ class WakeWordManager(
                 )
                 _hasAudioFocus.value = true
                 WakeWordVoiceService.setExclusiveAudioFocusState(true)
+                onAudioFocusChangeCallback?.invoke(focusChange)
                 if (!coordinatorOrSameProcessActive) {
-                    onAudioFocusChangeCallback?.invoke(focusChange)
                     mainHandler.removeCallbacks(audioFocusGainRunnable)
                     mainHandler.postDelayed(audioFocusGainRunnable, AUDIOFOCUS_GAIN_DEBOUNCE_MS)
                 }
@@ -1177,27 +1191,32 @@ class WakeWordManager(
      */
     fun onTextInputFocusChanged(focused: Boolean) {
         val previous = _isTextInputFocused.value
-        if (focused == previous) return
         _isTextInputFocused.value = focused
-        if (_isUserVoiceTurn.value ||
-            isExternalSpeechRecognizerActive ||
-            WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
-            WakeWordVoiceService.isForegroundCoordinatorOwningMic
-        ) {
-            return
-        }
         if (focused) {
             if (_isListening.value || _isHandsFreeMode.value) {
                 shouldResumeAfterYield = true
             }
-            if (_isListening.value && !_isUserVoiceTurn.value) {
+            _isUserVoiceTurn.value = false
+            isExternalSpeechRecognizerActive = false
+            if (_isListening.value || audioRecord != null) {
                 stopAndReleaseForYield("Paused for keyboard / Gboard input")
             }
-            WakeWordVoiceService.pauseForInternalDictationInMemory()
-        } else {
-            WakeWordVoiceService.resumeAfterInternalDictationInMemory()
-            maybeResumeAfterYield()
+            abandonExclusiveAudioFocus()
+            WakeWordVoiceService.setIntentionallyPaused(true)
+            WakeWordVoiceService.hardTeardownServiceCaptureAndAbandonFocus("ime_gboard_input_focused")
+            return
         }
+        if (!previous) return
+        if (_isUserVoiceTurn.value ||
+            isExternalSpeechRecognizerActive ||
+            WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
+            WakeWordVoiceService.isForegroundCoordinatorOwningMic ||
+            WakeWordVoiceService.isHandsFreeSuspendedForStopSendOrTts
+        ) {
+            return
+        }
+        WakeWordVoiceService.resumeAfterInternalDictationInMemory()
+        maybeResumeAfterYield()
     }
 
     /**
@@ -2183,7 +2202,9 @@ class WakeWordManager(
         // and interactive voice confirmation ("Confirm" / "Cancel") before routing to chat
         if (com.example.tracker.ProgrammableTrackerManager.evaluateSpokenUtteranceForConfirmationOrTracking(
                 context = context,
-                rawTranscript = normalized
+                rawTranscript = normalized,
+                voiceActivityState = AudioStateMediator.voiceActivityState.value,
+                customWakeWords = customWakeList
             )
         ) {
             return null
@@ -2252,12 +2273,14 @@ class WakeWordManager(
         //    persisted custom wake aliases from DataStore, and default wake phrases
         val dataStoreThreshold = com.example.util.AppSettingsManager.getWakeWordSensitivityThreshold(context)
         val environmentPreset = com.example.util.AppSettingsManager.getWakeWordEnvironmentPreset(context)
+        val ambientNoiseOffsetDb = com.example.util.AppSettingsManager.getAmbientNoiseFloorOffsetDb(context)
+        val effectiveMinVadRmsDb = environmentPreset.minVadRmsDb + ambientNoiseOffsetDb
         val customAliases = com.example.util.AppSettingsManager.getCustomWakeAliases(context)
         val effectivePosture = uiPostureOverride ?: WakeWordVoiceService.resolveCurrentUiPostureLabel()
-        val effectivePeakRmsDb = peakRmsDbOverride ?: _audioRmsDb.value.takeIf { it > 0f } ?: (environmentPreset.minVadRmsDb + 12f)
+        val effectivePeakRmsDb = peakRmsDbOverride ?: _audioRmsDb.value.takeIf { it > 0f } ?: (effectiveMinVadRmsDb + 12f)
 
-        // Enforce far-field / environment VAD gate when an explicit acoustic RMS reading is supplied
-        if (peakRmsDbOverride != null && peakRmsDbOverride < environmentPreset.minVadRmsDb) {
+        // Enforce far-field / environment VAD gate + ambient noise floor offset (fan/AC rejection)
+        if (peakRmsDbOverride != null && peakRmsDbOverride < effectiveMinVadRmsDb) {
             WakeNearMissDiagnosticsRegistry.recordEvaluation(
                 heardText = normalized,
                 matchedOrClosestPhrase = BUILTIN_PHONETIC_WAKE_VARIANTS.first(),
@@ -2265,6 +2288,7 @@ class WakeWordManager(
                 threshold = dataStoreThreshold,
                 peakRmsDb = peakRmsDbOverride,
                 environmentPreset = environmentPreset,
+                ambientNoiseOffsetDb = ambientNoiseOffsetDb,
                 outcome = WakeEvaluationOutcome.BELOW_VAD_RMS,
                 uiPosture = effectivePosture
             )
@@ -2519,6 +2543,13 @@ class WakeWordManager(
         if (db <= 0f || isShortBufferSilent(buffer, readCount)) {
             val zeroStreak = _consecutiveZeroFrames.incrementAndGet()
             _zeroAmplitudeWarningCount.incrementAndGet()
+            if (zeroStreak == 1 || zeroStreak % 10 == 0) {
+                com.example.profile.AcousticProfileVaultManager.recordZeroAmplitudeStall(
+                    streakCount = zeroStreak,
+                    audioSource = audioSource,
+                    context = context
+                )
+            }
             Log.w(
                 TAG,
                 "WARNING: Read PCM buffer is pure zeroes (RMS=0.0, readCount=$readCount, streak=$zeroStreak, source=$audioSource). Cycling AudioSource to MediaRecorder.AudioSource.MIC."
@@ -2558,6 +2589,15 @@ class WakeWordManager(
      */
     internal fun processRmsFrame(db: Float, nowMs: Long = System.currentTimeMillis()): Boolean {
         _audioRmsDb.value = db
+        com.example.profile.AcousticProfileVaultManager.onSingletonRmsSample(
+            rawRmsOrDbfs = db,
+            isDbfsInput = false,
+            nowMs = nowMs,
+            isTtsOrDictationBusy = _isUserVoiceTurn.value ||
+                _engineState.value == WakeWordManagerState.ACTIVE_STREAMING ||
+                _handsFreeState.value == HandsFreeVoiceState.TRANSCRIBING,
+            context = context
+        )
 
         // Decouple silence cutoff: ONLY active during ACTIVE_STREAMING mode
         if (_engineState.value != WakeWordManagerState.ACTIVE_STREAMING &&
@@ -3351,15 +3391,18 @@ data class WakeNearMissDiagnosticEntry(
     val peakRmsDb: Float,
     val environmentPreset: com.example.util.WakeWordEnvironmentPreset,
     val outcome: WakeEvaluationOutcome,
-    val timestampEpochMs: Long = System.currentTimeMillis()
+    val timestampEpochMs: Long = System.currentTimeMillis(),
+    val ambientNoiseOffsetDb: Float = com.example.util.AppSettingsManager.ambientNoiseFloorOffsetDbState.value
 )
 
 /**
  * Thread-safe bounded 25-entry ring buffer logging wake-word & near-miss evaluations across
- * `"Bare Home/Chat"` vs `"Overlay/Shade/Background"` UI postures for `SettingsDiagnosticsTab`.
+ * `"Bare Home/Chat"` vs `"Overlay/Shade/Background"` UI postures for `SettingsDiagnosticsTab`,
+ * including formatted one-tap clipboard copy and FileProvider export helpers.
  */
 object WakeNearMissDiagnosticsRegistry {
     const val MAX_DIAGNOSTIC_ENTRIES = 25
+    const val EXPORT_FILE_NAME = "gemi_wake_near_miss_log.txt"
 
     private val lock = Any()
     private var nextId = 1L
@@ -3378,7 +3421,8 @@ object WakeNearMissDiagnosticsRegistry {
             com.example.util.AppSettingsManager.wakeWordEnvironmentPresetState.value,
         outcome: WakeEvaluationOutcome,
         uiPosture: String = WakeWordVoiceService.resolveCurrentUiPostureLabel(),
-        timestampEpochMs: Long = System.currentTimeMillis()
+        timestampEpochMs: Long = System.currentTimeMillis(),
+        ambientNoiseOffsetDb: Float = com.example.util.AppSettingsManager.ambientNoiseFloorOffsetDbState.value
     ): WakeNearMissDiagnosticEntry {
         val entry = synchronized(lock) {
             val created = WakeNearMissDiagnosticEntry(
@@ -3391,7 +3435,11 @@ object WakeNearMissDiagnosticsRegistry {
                 peakRmsDb = peakRmsDb.coerceAtLeast(0f),
                 environmentPreset = environmentPreset,
                 outcome = outcome,
-                timestampEpochMs = timestampEpochMs
+                timestampEpochMs = timestampEpochMs,
+                ambientNoiseOffsetDb = ambientNoiseOffsetDb.coerceIn(
+                    com.example.util.AppSettingsManager.MIN_AMBIENT_NOISE_FLOOR_OFFSET_DB,
+                    com.example.util.AppSettingsManager.MAX_AMBIENT_NOISE_FLOOR_OFFSET_DB
+                )
             )
             ringBuffer.addFirst(created)
             while (ringBuffer.size > MAX_DIAGNOSTIC_ENTRIES) {
@@ -3400,7 +3448,168 @@ object WakeNearMissDiagnosticsRegistry {
             _entriesFlow.value = ringBuffer.toList()
             created
         }
+        if (outcome == WakeEvaluationOutcome.MATCHED) {
+            com.example.profile.AcousticProfileVaultManager.recordPhraseTriggered(
+                phrase = entry.matchedOrClosestPhrase,
+                confidenceScore = entry.confidenceScore,
+                peakRmsDb = entry.peakRmsDb,
+                nowMs = timestampEpochMs
+            )
+        } else {
+            com.example.profile.AcousticProfileVaultManager.recordNearMissIf80To95Percent(
+                phrase = entry.matchedOrClosestPhrase,
+                confidenceScore = entry.confidenceScore,
+                threshold = entry.threshold,
+                peakRmsDb = entry.peakRmsDb,
+                nowMs = timestampEpochMs
+            )
+        }
         return entry
+    }
+
+    fun formatEntriesAsDiagnosticJson(
+        entriesSnapshot: List<WakeNearMissDiagnosticEntry> = entriesFlow.value,
+        prettyIndentSpaces: Int = 2
+    ): String {
+        val isoFormatter = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        val activePreset = com.example.util.AppSettingsManager.wakeWordEnvironmentPresetState.value
+        val manualVadEnabled = com.example.util.AppSettingsManager.manualVadOffsetEnabledState.value
+        val activeNoiseOffset = com.example.util.AppSettingsManager.ambientNoiseFloorOffsetDbState.value
+        val effectiveFloorDb = activePreset.minVadRmsDb + activeNoiseOffset
+        val nowMs = System.currentTimeMillis()
+
+        val root = org.json.JSONObject().apply {
+            put("schemaVersion", "1.0")
+            put("generatedAtEpochMs", nowMs)
+            put("generatedAtIso", isoFormatter.format(java.util.Date(nowMs)))
+            put("environmentPreset", activePreset.name)
+            put("manualVadOffsetEnabled", manualVadEnabled)
+            put("baseVadFloorDb", activePreset.minVadRmsDb.toDouble())
+            put("activeNoiseFloorOffsetDb", activeNoiseOffset.toDouble())
+            put("activeVadGateDb", effectiveFloorDb.toDouble())
+            put("entryCount", entriesSnapshot.size)
+            put("maxEntries", MAX_DIAGNOSTIC_ENTRIES)
+            put(
+                "entries",
+                org.json.JSONArray().apply {
+                    entriesSnapshot.forEach { entry ->
+                        val entryFloorDb = entry.environmentPreset.minVadRmsDb + entry.ambientNoiseOffsetDb
+                        put(
+                            org.json.JSONObject().apply {
+                                put("id", entry.id)
+                                put("timestampEpochMs", entry.timestampEpochMs)
+                                put("timestampIso", isoFormatter.format(java.util.Date(entry.timestampEpochMs)))
+                                put("uiPosture", entry.uiPosture)
+                                put("outcome", entry.outcome.name)
+                                put("heardText", entry.heardText)
+                                put("matchedOrClosestPhrase", entry.matchedOrClosestPhrase)
+                                put("confidenceScore", entry.confidenceScore.toDouble())
+                                put("threshold", entry.threshold.toDouble())
+                                put("peakRmsDb", entry.peakRmsDb.toDouble())
+                                put("environmentPreset", entry.environmentPreset.name)
+                                put("ambientNoiseOffsetDb", entry.ambientNoiseOffsetDb.toDouble())
+                                put("effectiveVadGateDb", entryFloorDb.toDouble())
+                            }
+                        )
+                    }
+                }
+            )
+        }
+        return root.toString(prettyIndentSpaces)
+    }
+
+    fun formatEntriesAsDiagnosticText(
+        entriesSnapshot: List<WakeNearMissDiagnosticEntry> = entriesFlow.value
+    ): String {
+        val isoFormatter = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        val activePreset = com.example.util.AppSettingsManager.wakeWordEnvironmentPresetState.value
+        val manualVadEnabled = com.example.util.AppSettingsManager.manualVadOffsetEnabledState.value
+        val activeNoiseOffset = com.example.util.AppSettingsManager.ambientNoiseFloorOffsetDbState.value
+        val effectiveFloorDb = activePreset.minVadRmsDb + activeNoiseOffset
+
+        return buildString {
+            appendLine("=== GEMI WAKE NEAR-MISS & VAD DIAGNOSTIC LOG ===")
+            appendLine("Generated At (ISO-8601): ${isoFormatter.format(java.util.Date(System.currentTimeMillis()))}")
+            appendLine(
+                "Active Environment: ${activePreset.displayLabel} (Base ${String.format(java.util.Locale.US, "%.1f", activePreset.minVadRmsDb)} dB + " +
+                    "Noise Offset +${String.format(java.util.Locale.US, "%.1f", activeNoiseOffset)} dB = ${String.format(java.util.Locale.US, "%.1f", effectiveFloorDb)} dB Gate | " +
+                    "ManualVAD=${if (manualVadEnabled) "ON" else "AUTO"})"
+            )
+            appendLine("Recorded Entries: ${entriesSnapshot.size} / $MAX_DIAGNOSTIC_ENTRIES")
+            appendLine()
+            if (entriesSnapshot.isEmpty()) {
+                appendLine("(No wake-word or near-miss evaluations recorded yet in this session)")
+            } else {
+                entriesSnapshot.forEachIndexed { idx, entry ->
+                    val isoTs = isoFormatter.format(java.util.Date(entry.timestampEpochMs))
+                    val floorDb = entry.environmentPreset.minVadRmsDb + entry.ambientNoiseOffsetDb
+                    appendLine(
+                        "#${idx + 1} [$isoTs] ${entry.outcome.displayBadge} | Posture=${entry.uiPosture} | " +
+                            "Heard=\"${entry.heardText}\" -> Closest=\"${entry.matchedOrClosestPhrase}\" | " +
+                            "Score=${String.format(java.util.Locale.US, "%.2f", entry.confidenceScore)} " +
+                            "vs Threshold=${String.format(java.util.Locale.US, "%.2f", entry.threshold)} | " +
+                            "PeakRMS=${String.format(java.util.Locale.US, "%.1f", entry.peakRmsDb)} dB " +
+                            "(NoiseFloor+${String.format(java.util.Locale.US, "%.1f", entry.ambientNoiseOffsetDb)} dB, " +
+                            "Gate=${String.format(java.util.Locale.US, "%.1f", floorDb)} dB, Preset=${entry.environmentPreset.name})"
+                    )
+                }
+            }
+            appendLine()
+            appendLine("--- STRUCTURED JSON SUMMARY ---")
+            appendLine(formatEntriesAsDiagnosticJson(entriesSnapshot))
+        }.trimEnd()
+    }
+
+    fun copyDiagnosticLogToClipboard(context: Context): Boolean {
+        val text = formatEntriesAsDiagnosticText()
+        return com.example.util.ClipboardHelper.copyPlainText(
+            context = context,
+            label = "Gemi Wake Near-Miss Diagnostic Log",
+            text = text
+        )
+    }
+
+    fun saveDiagnosticLogToCache(context: Context): java.io.File {
+        val appContext = context.applicationContext ?: context
+        val exportDir = java.io.File(
+            appContext.cacheDir,
+            com.example.util.StudioStorageLogHelper.EXPORT_CACHE_SUBDIR
+        ).apply {
+            if (!exists()) mkdirs()
+        }
+        val outFile = java.io.File(exportDir, EXPORT_FILE_NAME)
+        outFile.writeText(formatEntriesAsDiagnosticText(), java.nio.charset.StandardCharsets.UTF_8)
+        return outFile
+    }
+
+    fun createShareDiagnosticLogIntent(context: Context): Intent {
+        val savedFile = saveDiagnosticLogToCache(context)
+        val bodyText = formatEntriesAsDiagnosticText()
+        val subject = "Gemi Wake Near-Miss Diagnostic Log"
+        val contentUri = runCatching {
+            com.example.util.StudioStorageLogHelper.getFileProviderUri(context, savedFile)
+        }.getOrNull()
+
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, bodyText)
+            if (contentUri != null) {
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                clipData = android.content.ClipData.newRawUri(subject, contentUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        return Intent.createChooser(sendIntent, subject).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (contentUri != null) {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
     }
 
     fun clear() {
