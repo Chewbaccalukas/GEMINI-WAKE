@@ -1075,6 +1075,34 @@ class MainViewModel(
                 action: com.example.voice.VoiceCommandAction,
                 reason: String
             ) {
+                val commandSummary = when (action) {
+                    is com.example.voice.VoiceCommandAction.SelectCategoryFilter -> "Filter: ${action.displayLabel}"
+                    is com.example.voice.VoiceCommandAction.ClearChatHistory -> "Cleared active chat history"
+                    is com.example.voice.VoiceCommandAction.ReadLastReply -> "Read last AI reply"
+                    is com.example.voice.VoiceCommandAction.SetChatPinned -> if (action.pinned) "Pinned chat" else "Unpinned chat"
+                    is com.example.voice.VoiceCommandAction.SetThemeMode -> "Theme mode -> ${action.label}"
+                    is com.example.voice.VoiceCommandAction.SetThemePalette -> "Theme palette -> ${action.label}"
+                    is com.example.voice.VoiceCommandAction.OpenExternalUrl -> "Opened external link"
+                    is com.example.voice.VoiceCommandAction.OpenAdventureDrawer -> "Opened ${action.tab.name} drawer"
+                    is com.example.voice.VoiceCommandAction.SaveAdventureGame -> "Saved adventure progress"
+                    is com.example.voice.VoiceCommandAction.CloseAdventureDrawer -> "Closed adventure drawer"
+                    is com.example.voice.VoiceCommandAction.SwitchAcousticMode -> "Switched to ${action.spokenLabel}"
+                    is com.example.voice.VoiceCommandAction.NavigateToScreen -> "Navigate -> ${action.destination.displayTitle}"
+                    is com.example.voice.VoiceCommandAction.None -> reason
+                }
+                val commandPhrase = when (action) {
+                    is com.example.voice.VoiceCommandAction.NavigateToScreen -> action.rawTranscript
+                    is com.example.voice.VoiceCommandAction.SelectCategoryFilter -> action.rawTranscript
+                    is com.example.voice.VoiceCommandAction.OpenExternalUrl -> action.rawTranscript
+                    else -> commandSummary
+                }
+                com.example.analytics.WakeAndCommandAnalyticsManager.recordCommandExecution(
+                    context = getApplication(),
+                    commandText = commandPhrase,
+                    actionSummary = commandSummary,
+                    routeOrTarget = _currentChatId.value?.let { "chat/$it" } ?: "",
+                    success = true
+                )
                 if (action is com.example.voice.VoiceCommandAction.SwitchAcousticMode &&
                     ((isTextToSpeechManagerInitialized && textToSpeechManager.isSpeaking.value) ||
                         (isStreamingVoicePlayerInitialized && streamingVoicePlayer.isPlaying.value))
@@ -1353,17 +1381,12 @@ class MainViewModel(
 
     internal var pendingBackgroundWakeDictationPhrase: String? = null
     internal var pendingBackgroundWakeChatId: Long? = null
-    internal var previousScreenBeforeSettings: com.example.Screen? = null
-    internal var previousScreenBeforeWakeWordSettings: com.example.Screen? = null
-    internal var previousScreenBeforeWakeWordStudio: com.example.Screen? = null
-    internal var previousScreenBeforeWakeWordCalibration: com.example.Screen? = null
-    internal var previousScreenBeforeNeuralVoicesSettings: com.example.Screen? = null
-    internal var previousScreenBeforeCustomDictationSettings: com.example.Screen? = null
-    internal var previousScreenBeforeVoiceBookmarksSettings: com.example.Screen? = null
-    internal var previousScreenBeforeCloudVault: com.example.Screen? = null
-    internal var previousScreenBeforeTasksWindow: com.example.Screen? = null
-    internal var previousScreenBeforeRedditStudio: com.example.Screen? = null
-    internal var previousScreenBeforeRedditWatcher: com.example.Screen? = null
+    internal var navigationBackStack = com.example.navigation.NavigationBackStackState()
+
+    val recentCommandHistory: StateFlow<List<com.example.analytics.CommandHistoryRecord>> =
+        com.example.analytics.WakeAndCommandAnalyticsManager.recent20Commands
+    val wakeAndKeywordSyncStatus: StateFlow<com.example.voice.WakeAndKeywordSyncStatus> =
+        com.example.voice.WakeAndKeywordCloudSyncEngine.syncStatus
 
     internal var lastSentWakeMessagePrompt: String = ""
     internal var lastSentWakeMessageChatId: Long = -1L
@@ -1681,6 +1704,7 @@ class MainViewModel(
     init {
         appPrefs.edit().remove(KEY_PERSISTED_ACTIVE_CHAT_ID).apply()
         AppSettingsManager.ensureInitialized(getApplication())
+        com.example.haptics.HapticFeedbackManager.initContext(getApplication())
         com.example.util.KeywordDictionaryLogManager.ensureInitialized(getApplication())
 
         com.example.voice.AudioStateMediator.registerHandsFreePlaybackHooks(
@@ -1889,6 +1913,27 @@ class MainViewModel(
             }
         }
 
+        com.example.voice.WakeWordVoiceService.onHardwareShortcutVoiceCaptureRequested = { sourceLabel ->
+            com.example.voice.HardwareShortcutManager.recordTriggeredSource(sourceLabel)
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (_isSleepMode.value) {
+                    exitSleepModeAndResumeListening(reason = "Triggered by $sourceLabel")
+                }
+                val screen = _currentScreen.value
+                if (screen is com.example.Screen.Chat) {
+                    if (!_isInChatDictationActive.value) {
+                        onUserTappedInChatMicButton()
+                    }
+                } else {
+                    if (!_isHandsFreeActive.value) {
+                        toggleHandsFreeVoice(true)
+                    } else {
+                        speechRecognitionCoordinator.startListening(userInitiated = true)
+                    }
+                }
+            }
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 com.example.coupler.ChromeBridgeSocketManager.start(getApplication())
@@ -1898,6 +1943,10 @@ class MainViewModel(
     }
 
     init {
+        runCatching {
+            com.example.analytics.WakeAndCommandAnalyticsManager.ensureInitialized(getApplication())
+            com.example.voice.HardwareShortcutManager.ensureInitialized(getApplication())
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 com.example.reminder.ContextualReminderManager.initialize(getApplication())

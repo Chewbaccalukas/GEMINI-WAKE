@@ -549,28 +549,51 @@ object AudioCommandSanitizer {
     }
 
     /**
-     * Triggers a distinct double-pulse haptic confirmation when a wake-word phrase is recognized,
-     * honoring the user's [com.example.util.AppSettingsManager.wakeWordDetectedHapticEnabled] setting.
+     * Triggers dual-layer tactile & light confirmation when a wake-word phrase is recognized,
+     * honoring both [com.example.util.AppSettingsManager.wakeWordDetectedHapticEnabled] and
+     * per-word presets/overrides in [com.example.haptics.HapticFeedbackManager].
      */
     fun playWakeWordHaptic(context: Context, matchedWakeWord: String = "Wake Word"): Boolean {
         if (!com.example.util.AppSettingsManager.isWakeWordDetectedHapticEnabled(context)) {
             return false
         }
-        return triggerHapticFeedback(
+        val now = System.currentTimeMillis()
+        synchronized(this) {
+            if (lastHapticPattern == HapticPatternType.WAKE_WORD_DETECTED &&
+                now - lastHapticTimestampMs in 0 until VOICE_HAPTIC_DEBOUNCE_MS
+            ) {
+                return false
+            }
+            lastHapticPattern = HapticPatternType.WAKE_WORD_DETECTED
+            lastHapticTimestampMs = now
+            hapticTriggerCount += 1
+            val timeFormatted = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+                .format(java.util.Date(now))
+            recentHapticEvents.addFirst("[$timeFormatted] WAKE_WORD_DETECTED: Wake word \"$matchedWakeWord\" matched")
+            while (recentHapticEvents.size > 30) {
+                recentHapticEvents.pollLast()
+            }
+        }
+        val record = com.example.haptics.HapticFeedbackManager.triggerWakeWordFeedback(
             context = context,
-            pattern = HapticPatternType.WAKE_WORD_DETECTED,
-            reason = "Wake word \"$matchedWakeWord\" matched"
+            wakePhrase = matchedWakeWord
         )
+        return record != null
     }
 
     /**
-     * Triggers a tactile confirmation double-tick when switching between TTS neural engines or voices,
+     * Triggers a dual-layer tactile confirmation double-tick when switching between TTS neural engines or voices,
      * honoring the user's [com.example.util.AppSettingsManager.ttsEngineSwitchHapticEnabled] setting.
      */
     fun playTtsEngineSwitchHaptic(context: Context, engineLabel: String = "Neural TTS"): Boolean {
         if (!com.example.util.AppSettingsManager.isTtsEngineSwitchHapticEnabled(context)) {
             return false
         }
+        com.example.haptics.HapticFeedbackManager.triggerGeneralElement(
+            context = context,
+            element = com.example.haptics.GeneralHapticElement.BUTTONS_AND_PILLS,
+            labelOverride = "TTS Engine Switched: $engineLabel"
+        )
         return triggerHapticFeedback(
             context = context,
             pattern = HapticPatternType.TTS_ENGINE_SWITCHED,

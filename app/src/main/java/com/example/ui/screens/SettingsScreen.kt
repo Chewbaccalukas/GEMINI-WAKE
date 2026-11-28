@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,11 +40,14 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Vibration
+import com.example.ui.components.gemiLightBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -84,6 +89,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,7 +115,7 @@ import kotlinx.coroutines.withContext
  * [WakeWordSettingsScreen] (`Screen.WakeWordSettings`) where all wake word, sensitivity,
  * routing, command trigger, and mic calibration controls are consolidated.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     chats: List<ChatSession>,
@@ -152,6 +159,10 @@ fun SettingsScreen(
     voiceBookmarkCount: Int? = null,
     onOpenNeuralVoicesSettings: () -> Unit = {},
     onOpenCustomDictationSettings: () -> Unit = {},
+    onOpenHapticManager: () -> Unit = {},
+    onOpenAnalyticsDashboard: () -> Unit = {},
+    onTriggerCloudSyncNow: () -> Unit = {},
+    onRetriggerVoiceCommand: (com.example.analytics.CommandHistoryRecord) -> Unit = {},
     onOpenDiagnosticLog: () -> Unit = {},
     onOpenChat: (Long) -> Unit = {},
     onSetDefaultWakeChat: (Long) -> Unit = {},
@@ -259,7 +270,8 @@ fun SettingsScreen(
     onToggleKeywordRuleEnabled: ((String, Boolean) -> Unit)? = null,
     onInstallKeywordPresets: (() -> Unit)? = null,
     onEvaluateKeywordDryRun: ((String) -> com.example.voice.KeywordDictionaryEvaluationResult)? = null,
-    onClearKeywordLogs: (() -> Unit)? = null
+    onClearKeywordLogs: (() -> Unit)? = null,
+    onSaveCustomWakeWordAssociation: ((phrase: String, targetChatId: Long?) -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -311,11 +323,16 @@ fun SettingsScreen(
         ).takeIf { it > 0L }
         ?: globalActivePollingIntervalMs
     val globalCustomWakeWord by com.example.util.AppSettingsManager.customWakeWordPhrase.collectAsState()
-    val dataStoreWakeWordFlow = remember(context) {
-        com.example.util.WakeWordDataStoreManager.observeCustomWakeWord(context)
+    val dataStoreWakeConfigFlow = remember(context) {
+        com.example.util.WakeWordDataStoreManager.observeCustomWakeWordConfig(context)
     }
-    val dataStoreCustomWakeWord by dataStoreWakeWordFlow.collectAsState(initial = globalCustomWakeWord)
+    val dataStoreWakeConfig by dataStoreWakeConfigFlow.collectAsState(
+        initial = com.example.util.WakeWordDataStoreManager.customWakeWordConfigState.value
+    )
+    val dataStoreCustomWakeWord = dataStoreWakeConfig.phrase
     val effectiveSavedCustomWakeWord = savedCustomWakeWordPhrase ?: dataStoreCustomWakeWord
+    val globalTargetChatId by com.example.util.AppSettingsManager.customWakeWordTargetChatId.collectAsState()
+    val effectiveSavedWakeTargetChatId = dataStoreWakeConfig.targetChatId ?: globalTargetChatId
     val dataStoreSensitivityFlow = remember(context) {
         com.example.util.WakeWordDataStoreManager.observeWakeWordSensitivity(context)
     }
@@ -794,6 +811,7 @@ fun SettingsScreen(
                             onOpenVoiceHistoryTab = {
                                 selectSettingsTab(com.example.ui.components.SettingsSectionTab.VOICE_HISTORY)
                             },
+                            onRetriggerVoiceCommand = onRetriggerVoiceCommand,
                             onSimulateWakeWordFlow = {
                                 val report = onSimulateWakeWordDiagnostic?.invoke(effectiveSavedCustomWakeWord)
                                     ?: com.example.voice.WakeWordVoiceService.simulateWakeWordDetectionFlow(
@@ -917,12 +935,133 @@ fun SettingsScreen(
                                     selectedTheme = effectiveAppTheme,
                                     onSelectPalette = { chosenPalette ->
                                         com.example.util.AppSettingsManager.setAppColorPalette(context, chosenPalette)
+                                        com.example.haptics.HapticFeedbackManager.triggerThemeSwitch(
+                                            context = context,
+                                            themeLabel = chosenPalette.displayTitle
+                                        )
                                         onSetColorPalette?.invoke(chosenPalette)
                                     },
                                     onSelectTheme = { chosenTheme ->
                                         com.example.util.AppSettingsManager.setGlobalAppTheme(context, chosenTheme)
+                                        com.example.haptics.HapticFeedbackManager.triggerThemeSwitch(
+                                            context = context,
+                                            themeLabel = chosenTheme.displayName
+                                        )
                                         onSetAppTheme?.invoke(chosenTheme)
                                     }
+                                )
+                            }
+                        }
+
+                        // Dedicated Haptic & Light Feedback Manager Gateway Card
+                        if (matchesGeneral("haptic_manager_gateway", "")) {
+                            item(key = "settings_haptic_manager_gateway_item") {
+                                val hapticConfig by com.example.haptics.HapticLightPreferenceRepository.configState.collectAsState()
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .gemiLightBorder(
+                                            surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.HOME_CARDS,
+                                            cornerRadius = 18.dp
+                                        )
+                                        .testTag("settings_haptic_manager_gateway_card"),
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f)
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.42f))
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(CircleShape)
+                                                        .background(hapticConfig.activeLightColor.color.copy(alpha = 0.18f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Vibration,
+                                                        contentDescription = null,
+                                                        tint = hapticConfig.activeLightColor.color,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column {
+                                                    Text(
+                                                        text = stringResource(R.string.settings_haptic_manager_gateway_title),
+                                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                                    )
+                                                    Text(
+                                                        text = stringResource(R.string.settings_haptic_manager_gateway_subtitle),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = hapticConfig.activeLightColor.color.copy(alpha = 0.20f),
+                                                border = BorderStroke(1.dp, hapticConfig.activeLightColor.color.copy(alpha = 0.7f))
+                                            ) {
+                                                Text(
+                                                    text = if (hapticConfig.vividModeEnabled) "Vivid" else hapticConfig.activePattern.displayName,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Button(
+                                            onClick = onOpenHapticManager,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("settings_open_haptic_manager_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Vibration,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = stringResource(R.string.settings_haptic_manager_gateway_button),
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (matchesGeneral("analytics_gateway", "")) {
+                            item(key = "settings_analytics_gateway_item") {
+                                com.example.ui.components.AnalyticsDashboardGatewayCard(
+                                    onOpenAnalyticsDashboard = onOpenAnalyticsDashboard
                                 )
                             }
                         }
@@ -1019,9 +1158,19 @@ fun SettingsScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
+                                                val linkedTargetTitle = remember(chats, effectiveSavedWakeTargetChatId, dataStoreWakeConfig.targetChatTitle) {
+                                                    chats.firstOrNull { it.id == effectiveSavedWakeTargetChatId }?.title
+                                                        ?: dataStoreWakeConfig.targetChatTitle
+                                                        ?: chats.firstOrNull { it.isDefaultWakeChat }?.title
+                                                }
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = "Primary Wake Phrase: \"$effectiveSavedCustomWakeWord\"",
+                                                        text = buildString {
+                                                            append("Primary Wake Phrase: \"$effectiveSavedCustomWakeWord\"")
+                                                            if (!linkedTargetTitle.isNullOrBlank()) {
+                                                                append(" → $linkedTargetTitle")
+                                                            }
+                                                        },
                                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                                                         color = if (extendedColors.isDark) extendedColors.wakeWordHighlight else extendedColors.headerAndCompactPill,
                                                         maxLines = 1,
@@ -1065,6 +1214,30 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        if (matchesGeneral("wake_word_association", configuredWakeWordsExtra)) {
+                            item(key = "settings_custom_wake_association_item") {
+                                com.example.ui.components.CustomWakeWordConversationCard(
+                                    chats = chats,
+                                    savedWakeWordPhrase = effectiveSavedCustomWakeWord,
+                                    savedTargetChatId = effectiveSavedWakeTargetChatId,
+                                    wakeWordSensitivity = localGlobalSensitivity,
+                                    onSaveAssociation = { phraseToSave, targetChatId ->
+                                        if (onSaveCustomWakeWordAssociation != null) {
+                                            onSaveCustomWakeWordAssociation(phraseToSave, targetChatId)
+                                        } else {
+                                            if (targetChatId != null && targetChatId > 0L) {
+                                                onSetDefaultWakeChat(targetChatId)
+                                            }
+                                            onSaveCustomWakeWordToPrefs?.invoke(phraseToSave)
+                                        }
+                                    },
+                                    onResetAssociation = {
+                                        onResetCustomWakeWordInPrefs?.invoke()
+                                    }
+                                )
                             }
                         }
 
@@ -1142,6 +1315,14 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        if (matchesGeneral("wake_keyword_cloud_sync", "")) {
+                            item(key = "settings_wake_keyword_cloud_sync_item") {
+                                com.example.ui.components.WakeAndKeywordCloudSyncCard(
+                                    onTriggerSyncNow = onTriggerCloudSyncNow
+                                )
                             }
                         }
 
@@ -1754,6 +1935,12 @@ fun SettingsScreen(
                             }
                         }
 
+                        if (matchesGeneral("adaptive_sampling", "")) {
+                            item(key = "settings_adaptive_sampling_item") {
+                                com.example.ui.components.AdaptiveSamplingSettingsCard()
+                            }
+                        }
+
                         // Live Packet Verification Flow (Chrome WebSocket Bridge <-> Cloud Firestore)
                         if (matchesGeneral("bridge_firestore_packet_flow", "")) item {
                             com.example.ui.components.AnimatedBridgeFirestorePacketFlowCard(
@@ -2217,7 +2404,7 @@ fun SettingsScreen(
                         }
 
                         // Unified Voice & TTS Card: Neural Engine Picker, Cloud Voice Packs, Voice Preview, Built-In Mic Lock & Haptics
-                        if (matchesGeneral("voice_output_persistence", voiceEngineMode.displayName)) item(key = "settings_voice_output_item") {
+                        if (matchesGeneral("voice_output_persistence", "${voiceEngineMode.displayName} Voice Feedback Pitch")) item(key = "settings_voice_output_item") {
                             val preferBuiltInMic by com.example.util.AppSettingsManager.preferBuiltInMic.collectAsState()
                             val selectedOrionPersona by com.example.util.AppSettingsManager.selectedOrionVoicePersona.collectAsState()
                             val localVoiceEngineState = androidx.compose.runtime.remember(voiceEngineMode) {
@@ -2467,7 +2654,9 @@ fun SettingsScreen(
                                         onOpenNeuralVoicesSettings = onOpenNeuralVoicesSettings
                                     )
 
-                                    com.example.ui.components.VoiceAndTtsHapticFeedbackSection()
+                                    com.example.ui.components.VoiceAndTtsHapticFeedbackSection(
+                                        onOpenHapticManager = onOpenHapticManager
+                                    )
 
                                     Row(
                                         modifier = Modifier
@@ -2494,6 +2683,128 @@ fun SettingsScreen(
                                                 .minimumInteractiveComponentSize()
                                                 .testTag("settings_assistant_voice_enabled_switch")
                                         )
+                                    }
+
+                                    val settingsVoicePitch by com.example.util.AppSettingsManager.ttsSpeechPitch.collectAsStateWithLifecycle()
+                                    val settingsPitchDescriptor = when {
+                                        settingsVoicePitch <= 0.88f -> "Deep"
+                                        settingsVoicePitch >= 1.15f -> "Bright"
+                                        else -> "Natural"
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Voice Feedback Pitch",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (assistantVoiceEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = String.format(Locale.US, "%.2fx (%s)", settingsVoicePitch, settingsPitchDescriptor),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (assistantVoiceEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+                                                )
+                                                TextButton(
+                                                    onClick = {
+                                                        com.example.voice.TextToSpeechManager.setSpeechPitchOnActiveInstance(
+                                                            context = context,
+                                                            pitch = com.example.util.AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH
+                                                        )
+                                                    },
+                                                    enabled = assistantVoiceEnabled && kotlin.math.abs(settingsVoicePitch - com.example.util.AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH) > 0.01f,
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("settings_voice_pitch_reset_button")
+                                                ) {
+                                                    Text("Reset", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("settings_voice_pitch_slider_touch_target"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Slider(
+                                                value = settingsVoicePitch,
+                                                onValueChange = { nextPitch ->
+                                                    val snapped = (nextPitch * 20f).roundToInt() / 20f
+                                                    val clamped = snapped.coerceIn(
+                                                        com.example.util.AppSettingsManager.MIN_TTS_SPEECH_PITCH,
+                                                        com.example.util.AppSettingsManager.MAX_TTS_SPEECH_PITCH
+                                                    )
+                                                    com.example.voice.TextToSpeechManager.setSpeechPitchOnActiveInstance(context, clamped)
+                                                },
+                                                enabled = assistantVoiceEnabled,
+                                                valueRange = com.example.util.AppSettingsManager.MIN_TTS_SPEECH_PITCH..com.example.util.AppSettingsManager.MAX_TTS_SPEECH_PITCH,
+                                                steps = 29,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .minimumInteractiveComponentSize()
+                                                    .semantics {
+                                                        contentDescription = "Voice Feedback Pitch slider for Gemini responses"
+                                                    }
+                                                    .testTag("settings_voice_pitch_slider")
+                                            )
+                                        }
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            listOf(
+                                                "Deep 0.85x" to 0.85f,
+                                                "Natural 1.00x" to 1.00f,
+                                                "Bright 1.20x" to 1.20f
+                                            ).forEach { (presetLabel, presetPitch) ->
+                                                val selectedPreset = kotlin.math.abs(settingsVoicePitch - presetPitch) < 0.03f
+                                                FilterChip(
+                                                    selected = selectedPreset,
+                                                    onClick = {
+                                                        com.example.voice.TextToSpeechManager.setSpeechPitchOnActiveInstance(context, presetPitch)
+                                                    },
+                                                    enabled = assistantVoiceEnabled,
+                                                    label = { Text(presetLabel, style = MaterialTheme.typography.labelSmall) },
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("settings_voice_pitch_preset_${presetLabel.substringBefore(' ').lowercase(Locale.US)}")
+                                                )
+                                            }
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    val spokePreview = com.example.voice.TextToSpeechManager.speakTestPreviewOnActiveInstance(
+                                                        "Gemi voice pitch preview at ${String.format(Locale.US, "%.2f", settingsVoicePitch)} times."
+                                                    )
+                                                    if (!spokePreview) {
+                                                        android.widget.Toast.makeText(
+                                                            context,
+                                                            "Voice Feedback Pitch set to ${String.format(Locale.US, "%.2fx", settingsVoicePitch)} for Gemini responses",
+                                                            android.widget.Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                },
+                                                enabled = assistantVoiceEnabled,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("settings_voice_pitch_preview_button")
+                                            ) {
+                                                Text("Preview", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
                                     }
 
                                     Column {
@@ -2623,6 +2934,18 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        if (matchesGeneral("hardware_shortcuts", "")) {
+                            item(key = "settings_hardware_shortcuts_item") {
+                                com.example.ui.components.HardwareShortcutsSettingsCard()
+                            }
+                        }
+
+                        if (matchesGeneral("waveform_theme", "")) {
+                            item(key = "settings_waveform_theme_item") {
+                                com.example.ui.components.WaveformThemeSettingsCard()
                             }
                         }
 
@@ -3122,6 +3445,46 @@ private fun ColorPaletteAndAppearanceSettingsCard(
                         .defaultMinSize(minHeight = 48.dp)
                         .minimumInteractiveComponentSize()
                         .testTag("settings_theme_chip_light")
+                )
+            }
+
+            val studioContext = LocalContext.current
+            val studioThemeState by com.example.ui.theme.ThemePreferenceRepository.themeState.collectAsState()
+            var showThemeStudioSheet by remember { mutableStateOf(false) }
+
+            FilledTonalButton(
+                onClick = { showThemeStudioSheet = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("settings_open_theme_studio_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Palette,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Theme & Wallpaper Studio (${studioThemeState.palette.displayName})",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (showThemeStudioSheet) {
+                com.example.ui.components.ThemePickerBottomSheet(
+                    visible = true,
+                    initialState = studioThemeState,
+                    onApply = { nextState ->
+                        com.example.ui.theme.ThemePreferenceRepository.saveThemeCustomizationAsync(
+                            studioContext,
+                            nextState
+                        )
+                    },
+                    onDismiss = { showThemeStudioSheet = false }
                 )
             }
         }

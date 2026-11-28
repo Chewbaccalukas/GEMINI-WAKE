@@ -576,4 +576,112 @@ object ReplyNotificationHelper {
         } catch (_: SecurityException) {
         }
     }
+
+    const val WAKE_BATTERY_ALERT_CHANNEL_ID = "gemini_wake_battery_alert_channel"
+    const val WAKE_BATTERY_ALERT_NOTIFICATION_ID = 44010
+    private const val BATTERY_ALERT_COOLDOWN_MS = 15L * 60L * 1000L
+
+    @Volatile
+    private var lastBatteryAlertKey: String = ""
+
+    @Volatile
+    private var lastBatteryAlertAtMs: Long = 0L
+
+    @Volatile
+    var lastDispatchedWakeBatteryAlertSummary: String? = null
+        private set
+
+    fun resetWakeBatteryAlertThrottleForTests() {
+        lastBatteryAlertKey = ""
+        lastBatteryAlertAtMs = 0L
+        lastDispatchedWakeBatteryAlertSummary = null
+    }
+
+    /**
+     * Dispatches a soft (or standard) notification when background wake-word sampling exceeds
+     * a user-configured 6-hour, daily, or soft power consumption threshold.
+     */
+    fun notifyWakeBatteryThresholdExceeded(
+        context: Context,
+        alertKey: String,
+        title: String,
+        message: String,
+        isSoftNotification: Boolean = true,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val cleanKey = alertKey.trim().ifEmpty { "WAKE_BATTERY_THRESHOLD" }
+        if (cleanKey == lastBatteryAlertKey && (nowMs - lastBatteryAlertAtMs) < BATTERY_ALERT_COOLDOWN_MS) {
+            return false
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                // Still record the soft in-app diagnostic state even if OS notification permission isn't granted
+                lastBatteryAlertKey = cleanKey
+                lastBatteryAlertAtMs = nowMs
+                lastDispatchedWakeBatteryAlertSummary = "$title: $message"
+                return false
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (manager != null && manager.getNotificationChannel(WAKE_BATTERY_ALERT_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    WAKE_BATTERY_ALERT_CHANNEL_ID,
+                    "Wake Sampling Battery Alerts",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Soft alerts when background wake sampling exceeds configured power thresholds"
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            WAKE_BATTERY_ALERT_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val audioGated = com.example.voice.AudioStateMediator.shouldSuppressAudibleFeedback()
+        val silentDelivery = isSoftNotification || audioGated
+        val builder = NotificationCompat.Builder(context, WAKE_BATTERY_ALERT_CHANNEL_ID)
+            .setSmallIcon(com.example.R.drawable.ic_notification_wake_standby)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(if (silentDelivery) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_DEFAULT)
+            .setSilent(silentDelivery)
+
+        if (silentDelivery) {
+            builder.setSound(null)
+            builder.setVibrate(longArrayOf(0L))
+        }
+
+        return try {
+            NotificationManagerCompat.from(context)
+                .notify(WAKE_BATTERY_ALERT_NOTIFICATION_ID, builder.build())
+            lastBatteryAlertKey = cleanKey
+            lastBatteryAlertAtMs = nowMs
+            lastDispatchedWakeBatteryAlertSummary = "$title: $message"
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
 }

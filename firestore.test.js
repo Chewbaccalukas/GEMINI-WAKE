@@ -597,4 +597,87 @@ test("DeviceProfileDoc v58.1: enforces owner isolation, 1:1 Kotlin key parity, >
   await assertSucceeds(note20Ref.delete());
 });
 
+function buildValidKeywordRulePayload(
+  userId = ALICE_UID,
+  ruleId = "preset_open_settings",
+  createdTime = new Date(Date.now() - 2000),
+  updatedTime = new Date(Date.now() - 1000)
+) {
+  return {
+    ruleId,
+    userId,
+    keyword: "open settings",
+    aliases: ["app settings", "preferences"],
+    matchMode: "WHOLE_WORD",
+    targetType: "APP_FUNCTION",
+    targetChatId: 0,
+    targetChatTitle: "",
+    targetTurnId: 0,
+    functionType: "OPEN_SETTINGS",
+    starterPrompt: "",
+    requiresConfirmation: false,
+    isEnabled: true,
+    hitCount: 3,
+    lastTriggeredAtMs: 1700000100000,
+    createdAtMs: 1700000000000,
+    updatedAtMs: 1700000100000,
+    isDeleted: false,
+    createdAt: createdTime,
+    updatedAt: updatedTime,
+  };
+}
+
+test("KeywordDictionaryRuleDoc: enforces owner isolation, enum checks, immutable ownership/createdAt, shadow-field rejection, and tombstone updates", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const createdTime = new Date(Date.now() - 3000);
+  const updatedTime = new Date(Date.now() - 500);
+
+  const ruleRef = aliceDb.collection("users").doc(ALICE_UID).collection("keyword_dictionary").doc("preset_open_settings");
+
+  // 1. Owner create, get, list, update (incl. tombstone isDeleted)
+  await assertSucceeds(ruleRef.set(buildValidKeywordRulePayload(ALICE_UID, "preset_open_settings", createdTime, updatedTime)));
+  await assertSucceeds(ruleRef.get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("keyword_dictionary").get());
+
+  await assertSucceeds(
+    ruleRef.update({
+      keyword: "launch settings",
+      hitCount: 4,
+      isDeleted: true,
+      updatedAtMs: 1700000200000,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // 2. Cross-user & unauthenticated access denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("keyword_dictionary").doc("preset_open_settings").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("keyword_dictionary").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("keyword_dictionary").doc("preset_open_settings").get());
+
+  // 3. Invalid enum & immutable createdAt/userId & shadow field denied
+  await assertFails(
+    ruleRef.update({
+      matchMode: "REGEX_WILDCARD",
+      updatedAt: new Date(Date.now() - 50),
+    })
+  );
+  await assertFails(
+    ruleRef.update({
+      createdAtMs: 1700000000999,
+      updatedAt: new Date(Date.now() - 50),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("keyword_dictionary").doc("shadow_rule").set({
+      ...buildValidKeywordRulePayload(ALICE_UID, "shadow_rule", createdTime, updatedTime),
+      isAdmin: true,
+    })
+  );
+
+  await assertSucceeds(ruleRef.delete());
+});
+
+
 

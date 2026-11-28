@@ -16,8 +16,11 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
@@ -32,7 +35,9 @@ data class WakeBatterySaverUiState(
     val isCharging: Boolean = false,
     val isSystemPowerSaveMode: Boolean = false,
     val isBelowThresholdUnplugged: Boolean = false,
-    val isWakeBatterySaverActive: Boolean = false
+    val isWakeBatterySaverActive: Boolean = false,
+    val isSmartBatterySaverEnabled: Boolean = false,
+    val isSmartBatterySaverThrottled: Boolean = false
 ) {
     val statusBadgeLabel: String
         get() = if (isWakeBatterySaverActive) {
@@ -116,6 +121,12 @@ class BatterySaverMonitorWorker(
         private val _batterySaverUiState = MutableStateFlow(WakeBatterySaverUiState())
         val batterySaverUiState: StateFlow<WakeBatterySaverUiState> = _batterySaverUiState.asStateFlow()
 
+        private val _smartBatterySaverToastEvent = MutableSharedFlow<String>(extraBufferCapacity = 4)
+        val smartBatterySaverToastEvent: SharedFlow<String> = _smartBatterySaverToastEvent.asSharedFlow()
+
+        @Volatile
+        private var lastSmartSaverThrottledState: Boolean = false
+
         @Volatile
         private var lastEvaluationAutoResumed: Boolean = false
 
@@ -172,6 +183,7 @@ class BatterySaverMonitorWorker(
             powerSaveModeOverrideForTesting = null
             batteryPercentOverrideForTesting = null
             isChargingOverrideForTesting = null
+            lastSmartSaverThrottledState = false
         }
 
         /**
@@ -311,13 +323,18 @@ class BatterySaverMonitorWorker(
                 WakeWordVoiceService.isBatterySaverPausedGlobal.value ||
                 belowThresholdUnplugged ||
                 powerSave
+            val smartEnabled = com.example.util.AppSettingsManager.isSmartBatterySaverEnabled(context)
+            val smartThrottled = smartEnabled && !charging &&
+                pct in 0 until com.example.util.AppSettingsManager.SMART_BATTERY_SAVER_THRESHOLD_PCT
             val updated = WakeBatterySaverUiState(
                 batteryPercent = pct,
                 thresholdPercent = LOW_BATTERY_PAUSE_THRESHOLD_PCT,
                 isCharging = charging,
                 isSystemPowerSaveMode = powerSave,
                 isBelowThresholdUnplugged = belowThresholdUnplugged,
-                isWakeBatterySaverActive = activePause
+                isWakeBatterySaverActive = activePause,
+                isSmartBatterySaverEnabled = smartEnabled,
+                isSmartBatterySaverThrottled = smartThrottled
             )
             _batterySaverUiState.value = updated
             return updated
@@ -325,6 +342,7 @@ class BatterySaverMonitorWorker(
 
         /**
          * Evaluates both the `< 15%` low-battery threshold and Android Battery Saver state,
+         * as well as the `< 20%` Smart Battery Saver adaptive throttling mode,
          * pausing or auto-resuming the wake-word detection service and coordinator accordingly.
          */
         fun evaluateAndApplyBatteryState(
@@ -335,15 +353,26 @@ class BatterySaverMonitorWorker(
             val (pct, charging) = readBatteryTelemetry(appCtx, explicitBatteryIntent)
             val isPowerSaveActive = isBatterySaverActive(appCtx)
             val isBelowThresholdUnplugged = pct in 0 until LOW_BATTERY_PAUSE_THRESHOLD_PCT && !charging
+            val smartSaverEnabled = com.example.util.AppSettingsManager.isSmartBatterySaverEnabled(appCtx)
+            val smartSaverThrottledNow = smartSaverEnabled && !charging &&
+                pct in 0 until com.example.util.AppSettingsManager.SMART_BATTERY_SAVER_THRESHOLD_PCT
             val shouldConservePower = isPowerSaveActive || isBelowThresholdUnplugged
             val inActiveUse = isInActiveVoiceUse()
 
             lastEvaluationAutoResumed = false
 
+            WakeWordVoiceService.setSmartBatterySaverThrottled(smartSaverThrottledNow, appCtx)
+            if (smartSaverThrottledNow && !lastSmartSaverThrottledState) {
+                _smartBatterySaverToastEvent.tryEmit(
+                    "Smart Battery Saver active ($pct% < 20%): background wake sampling throttled"
+                )
+            }
+            lastSmartSaverThrottledState = smartSaverThrottledNow
+
             Log.d(
                 TAG,
                 "Battery check: pct=$pct%, charging=$charging, below15=$isBelowThresholdUnplugged, " +
-                    "powerSave=$isPowerSaveActive, inActiveUse=$inActiveUse, wasPaused=${_isPausedByBatterySaver.value}"
+                    "smartSaver20=$smartSaverThrottledNow, powerSave=$isPowerSaveActive, inActiveUse=$inActiveUse, wasPaused=${_isPausedByBatterySaver.value}"
             )
 
             if (shouldConservePower && !inActiveUse) {
@@ -353,13 +382,22 @@ class BatterySaverMonitorWorker(
                 lastEvaluationAutoResumed = true
             }
 
+            runCatching {
+                com.example.analytics.WakeSamplingBatteryAnalyticsManager.recordIntervalSample(
+                    context = appCtx,
+                    forceRecord = false
+                )
+            }
+
             val updated = WakeBatterySaverUiState(
                 batteryPercent = pct,
                 thresholdPercent = LOW_BATTERY_PAUSE_THRESHOLD_PCT,
                 isCharging = charging,
                 isSystemPowerSaveMode = isPowerSaveActive,
                 isBelowThresholdUnplugged = isBelowThresholdUnplugged,
-                isWakeBatterySaverActive = _isPausedByBatterySaver.value || WakeWordVoiceService.isBatterySaverPausedGlobal.value
+                isWakeBatterySaverActive = _isPausedByBatterySaver.value || WakeWordVoiceService.isBatterySaverPausedGlobal.value,
+                isSmartBatterySaverEnabled = smartSaverEnabled,
+                isSmartBatterySaverThrottled = smartSaverThrottledNow
             )
             _batterySaverUiState.value = updated
             return updated

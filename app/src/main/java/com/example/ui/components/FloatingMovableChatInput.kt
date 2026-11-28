@@ -144,6 +144,10 @@ fun FloatingMovableChatInput(
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .gemiLightBorder(
+                        surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.CHAT_COMPOSER,
+                        isCircle = true
+                    )
                     .clip(CircleShape)
                     .background(
                         Brush.radialGradient(
@@ -177,6 +181,10 @@ fun FloatingMovableChatInput(
                 modifier = Modifier
                     .widthIn(min = 260.dp, max = 380.dp)
                     .fillMaxWidth(0.92f)
+                    .gemiLightBorder(
+                        surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.CHAT_COMPOSER,
+                        cornerRadius = 22.dp
+                    )
                     .testTag("floating_chat_input_card"),
                 shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),

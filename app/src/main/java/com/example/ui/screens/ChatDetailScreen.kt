@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import com.example.ui.*
+import com.example.ui.components.gemiLightBorder
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -224,10 +225,15 @@ import com.example.R
 import com.example.ui.components.ChatCustomizableBackgroundLayer
 import com.example.ui.components.ChatOptionsDrawerOverlay
 import com.example.ui.components.ChatSecondaryControlsStrip
-import com.example.ui.components.ChatThemeCustomizationDialog
 import com.example.ui.components.MarkdownMessageContent
 import com.example.ui.components.PREDEFINED_CHAT_COLOR_PALETTES
+import com.example.ui.components.ProceduralChatWallpaper
+import com.example.ui.components.ThemePickerBottomSheet
 import com.example.ui.components.wakeWordListeningAmbientGlow
+import com.example.ui.theme.ChatWallpaperPreset
+import com.example.ui.theme.GemiThemePalette
+import com.example.ui.theme.LocalChatThemeColors
+import com.example.ui.theme.ThemePreferenceRepository
 import com.example.util.AppSettingsManager
 import com.example.util.ChatTextSizeMode
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -635,15 +641,22 @@ fun ChatDetailScreen(
         }
     }
 
+    val themeCustomization by ThemePreferenceRepository.themeState.collectAsStateWithLifecycle()
+    val chatThemeColors = LocalChatThemeColors.current
+    val matchedStudioPalette = remember(chat.colorPaletteId) {
+        GemiThemePalette.entries.firstOrNull {
+            it.id.equals(chat.colorPaletteId, ignoreCase = true) ||
+                it.displayName.equals(chat.colorPaletteId, ignoreCase = true)
+        }
+    }
     val matchedPalette = remember(chat.colorPaletteId) {
         PREDEFINED_CHAT_COLOR_PALETTES.firstOrNull { it.id.equals(chat.colorPaletteId, ignoreCase = true) }
     }
-    val accentColor = remember(chat.themeColorHex, matchedPalette) {
-        matchedPalette?.primaryColor ?: try {
-            Color(android.graphics.Color.parseColor(chat.themeColorHex.trim()))
-        } catch (_: Throwable) {
-            Color(0xFF38BDF8)
-        }
+    val accentColor = when {
+        matchedStudioPalette != null -> chatThemeColors.primaryAccent
+        chat.colorPaletteId.isBlank() || chat.colorPaletteId.equals("DEFAULT", ignoreCase = true) -> chatThemeColors.primaryAccent
+        matchedPalette != null -> matchedPalette.primaryColor
+        else -> chatThemeColors.primaryAccent
     }
 
     // STRICT SESSION ISOLATION & PLACEHOLDER FILTERING:
@@ -1990,11 +2003,29 @@ fun ChatDetailScreen(
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
         ) {
-            // Custom / Curated Background Layer for Chat Interface
-            ChatCustomizableBackgroundLayer(
-                backgroundStyle = chat.backgroundStyle,
-                modifier = Modifier.fillMaxSize()
-            )
+            // Custom / Curated Zero-Leak Procedural Background Layer for Chat Interface
+            if (chat.backgroundStyle.startsWith("custom:", ignoreCase = true)) {
+                ChatCustomizableBackgroundLayer(
+                    backgroundStyle = chat.backgroundStyle,
+                    scrimOpacity = themeCustomization.clampedScrimOpacity,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                val effectivePreset = if (
+                    chat.backgroundStyle.isNotBlank() &&
+                    !chat.backgroundStyle.equals("DEFAULT", ignoreCase = true)
+                ) {
+                    ChatWallpaperPreset.fromId(chat.backgroundStyle)
+                } else {
+                    themeCustomization.wallpaperPreset
+                }
+                ProceduralChatWallpaper(
+                    preset = effectivePreset,
+                    palette = chatThemeColors.palette,
+                    scrimOpacity = themeCustomization.clampedScrimOpacity,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
             Column(
                 modifier = Modifier.fillMaxSize()
@@ -2474,15 +2505,30 @@ fun ChatDetailScreen(
             }
 
             if (showThemeCustomizationDialog) {
-                ChatThemeCustomizationDialog(
-                    currentPaletteId = chat.colorPaletteId,
-                    currentBackgroundStyle = chat.backgroundStyle,
-                    onSelectAppearance = { paletteId, bgStyle, primaryHex ->
-                        onUpdateChatAppearance(paletteId, bgStyle, primaryHex)
-                    },
-                    onPickCustomBackgroundPhoto = {
-                        customBackgroundPhotoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                ThemePickerBottomSheet(
+                    visible = true,
+                    initialState = themeCustomization.copy(
+                        paletteId = if (chat.colorPaletteId.isNotBlank() && !chat.colorPaletteId.equals("DEFAULT", ignoreCase = true)) {
+                            GemiThemePalette.fromId(chat.colorPaletteId).id
+                        } else {
+                            themeCustomization.paletteId
+                        },
+                        backgroundId = if (
+                            chat.backgroundStyle.isNotBlank() &&
+                            !chat.backgroundStyle.equals("DEFAULT", ignoreCase = true) &&
+                            !chat.backgroundStyle.startsWith("custom:", ignoreCase = true)
+                        ) {
+                            ChatWallpaperPreset.fromId(chat.backgroundStyle).id
+                        } else {
+                            themeCustomization.backgroundId
+                        }
+                    ),
+                    onApply = { nextState ->
+                        ThemePreferenceRepository.saveThemeCustomizationAsync(context, nextState)
+                        onUpdateChatAppearance(
+                            nextState.paletteId,
+                            nextState.backgroundId,
+                            nextState.palette.primaryHex
                         )
                     },
                     onDismiss = { showThemeCustomizationDialog = false }
@@ -2995,12 +3041,13 @@ fun ChatMessageBubble(
     val pinnedMessageIds by AppSettingsManager.pinnedMessageIds.collectAsState()
     val isMessagePinned = message.id > 0L && message.id in pinnedMessageIds
     val extendedColors = com.example.ui.theme.LocalGemiExtendedColors.current
+    val chatThemeColors = LocalChatThemeColors.current
     val telegramLinkColor = com.example.ui.theme.resolveTelegramLinkColor(
         palette = extendedColors.palette,
         darkTheme = extendedColors.isDark
     )
-    val slateAccent = Color(0xFF64748B)
-    val slateLabelColor = Color(0xFF94A3B8)
+    val slateAccent = chatThemeColors.userBubbleBorder
+    val slateLabelColor = chatThemeColors.secondaryAccent
 
     if (isUser) {
         val context = LocalContext.current
@@ -3032,11 +3079,15 @@ fun ChatMessageBubble(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .gemiLightBorder(
+                    surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.CHAT_BUBBLES,
+                    cornerRadius = 8.dp
+                )
                 .background(
                     if (isJumpHighlighted) {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                     } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f)
+                        chatThemeColors.userBubbleColor.copy(alpha = 0.34f)
                     }
                 )
                 .drawBehind {
@@ -3124,7 +3175,7 @@ fun ChatMessageBubble(
                                 Text(
                                     text = timeFormatted,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
+                                    color = chatThemeColors.timestampColor
                                 )
                             }
 
@@ -3447,11 +3498,15 @@ fun ChatMessageBubble(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .gemiLightBorder(
+                    surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.CHAT_BUBBLES,
+                    cornerRadius = 8.dp
+                )
                 .then(
                     if (isJumpHighlighted) {
                         Modifier.background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f))
                     } else {
-                        Modifier
+                        Modifier.background(chatThemeColors.assistantBubbleColor.copy(alpha = 0.26f))
                     }
                 )
                 .drawBehind {
@@ -3546,7 +3601,7 @@ fun ChatMessageBubble(
                                 Text(
                                     text = timeFormatted,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                    color = chatThemeColors.timestampColor
                                 )
                             }
 
@@ -4115,6 +4170,10 @@ fun ChatBottomInputBar(
             .wrapContentHeight()
             .navigationBarsPadding()
             .imePadding()
+            .gemiLightBorder(
+                surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.CHAT_COMPOSER,
+                cornerRadius = 16.dp
+            )
             .testTag("chat_bottom_composer_surface"),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 4.dp
@@ -4998,7 +5057,14 @@ fun ChatBottomInputBar(
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
-                            DropdownMenu(expanded = showAttachmentMenu, onDismissRequest = { showAttachmentMenu = false }) {
+                            DropdownMenu(
+                                expanded = showAttachmentMenu,
+                                onDismissRequest = { showAttachmentMenu = false },
+                                modifier = Modifier.gemiLightBorder(
+                                    surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.DRAWERS_AND_MENUS,
+                                    cornerRadius = 12.dp
+                                )
+                            ) {
                                 DropdownMenuItem(
                                     text = { Text("Quick Prompts") },
                                     leadingIcon = { Icon(Icons.Default.Tune, null) },
@@ -5178,16 +5244,23 @@ fun ChatBottomInputBar(
                                 !effectiveInChatMicActive &&
                                 !isGenerating &&
                                 !isSending
+                            val chatThemeColors = LocalChatThemeColors.current
+                            val buttonAccent = if (accentColor == null) chatThemeColors.primaryAccent else resolvedAccentColor
+                            val buttonOnAccent = if (accentColor == null || resolvedAccentColor == chatThemeColors.primaryAccent) {
+                                chatThemeColors.onPrimaryAccent
+                            } else {
+                                MaterialTheme.colorScheme.onPrimary
+                            }
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(42.dp)
                                     .wakeWordListeningAmbientGlow(
                                         enabled = showDockedWakeAmbientGlow,
-                                        accentColor = resolvedAccentColor
+                                        accentColor = buttonAccent
                                     )
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
+                                    .background(buttonAccent)
                                     .border(
                                         width = if (effectiveInChatMicActive) 2.dp else 1.5.dp,
                                         color = if (effectiveInChatMicActive) {
@@ -5207,12 +5280,19 @@ fun ChatBottomInputBar(
                                     } else {
                                         "In-chat voice dictation"
                                     },
-                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    tint = buttonOnAccent,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
 
+                        val chatThemeColorsForSend = LocalChatThemeColors.current
+                        val sendButtonAccent = if (accentColor == null) chatThemeColorsForSend.primaryAccent else resolvedAccentColor
+                        val sendButtonOnAccent = if (accentColor == null || resolvedAccentColor == chatThemeColorsForSend.primaryAccent) {
+                            chatThemeColorsForSend.onPrimaryAccent
+                        } else {
+                            MaterialTheme.colorScheme.onPrimary
+                        }
                         val canSend = (inputText.text.isNotBlank() || !stagedPastedTextState.isNullOrBlank() || hasBufferedSpeech || hasStagedPreview) && !isGenerating && !isSending
                         IconButton(
                             onClick = onSend,
@@ -5220,7 +5300,7 @@ fun ChatBottomInputBar(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .background(if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                                .background(if (canSend) sendButtonAccent else MaterialTheme.colorScheme.surfaceVariant)
                                 .testTag("send_message_button")
                         ) {
                             if (isGenerating) {
@@ -5233,7 +5313,7 @@ fun ChatBottomInputBar(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.Send,
                                     contentDescription = "Send message",
-                                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    tint = if (canSend) sendButtonOnAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                                     modifier = Modifier.size(22.dp)
                                 )
                             }

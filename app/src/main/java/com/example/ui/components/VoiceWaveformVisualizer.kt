@@ -53,20 +53,27 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.util.AppSettingsManager
+import com.example.util.ListeningWaveformTheme
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Multi-bar animated audio waveform canvas that uses spring-based physics (`spring()`)
+ * Multi-theme animated audio waveform canvas that uses spring-based physics (`spring()`)
  * to react fluidly and organically in real-time to fluctuating [audioRmsDb] amplitudes
- * when [isListening] is true.
+ * when [isListening] is true, supporting 6 user-selectable [ListeningWaveformTheme] styles.
  */
 @Composable
 fun VoiceWaveformVisualizer(
@@ -74,8 +81,16 @@ fun VoiceWaveformVisualizer(
     audioRmsDb: Float,
     modifier: Modifier = Modifier,
     barCount: Int = 24,
-    height: Dp = 56.dp
+    height: Dp = 56.dp,
+    themeOverride: ListeningWaveformTheme? = null
 ) {
+    val context = LocalContext.current
+    val persistedTheme by AppSettingsManager.listeningWaveformThemeState.collectAsStateWithLifecycle()
+    val activeTheme = themeOverride ?: persistedTheme
+    LaunchedEffect(context) {
+        AppSettingsManager.ensureInitialized(context)
+    }
+
     val safeRmsDb = if (audioRmsDb.isNaN() || audioRmsDb.isInfinite()) 0f else audioRmsDb
     val infiniteTransition = rememberInfiniteTransition(label = "wave_ambient")
     val phase by infiniteTransition.animateFloat(
@@ -98,7 +113,7 @@ fun VoiceWaveformVisualizer(
         label = "spring_rms_primary"
     )
 
-    // Secondary trailing spring envelope for fluid harmonic ripple across outer bars
+    // Secondary trailing spring envelope for fluid harmonic ripple across outer bands
     val trailingSpringRms = remember { Animatable(0f) }
     LaunchedEffect(safeRmsDb, isListening) {
         val target = if (isListening) safeRmsDb.coerceIn(0f, 10f) else 0f
@@ -113,6 +128,7 @@ fun VoiceWaveformVisualizer(
 
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
     val outlineColor = MaterialTheme.colorScheme.outline
     val rmsPeakTickColor = com.example.ui.theme.LocalGemiExtendedColors.current.rmsPeakTick
 
@@ -127,87 +143,296 @@ fun VoiceWaveformVisualizer(
         if (canvasWidth <= 1f || canvasHeight <= 1f) return@Canvas
         val safeBars = barCount.coerceAtLeast(3)
         val centerY = canvasHeight / 2f
-        val maxBarW = maxOf(1f, minOf(10f, canvasWidth / safeBars))
-        val minBarW = minOf(2.5f, maxBarW)
-        val barWidth = (canvasWidth / (safeBars * 1.65f)).coerceIn(minBarW, maxBarW)
-        val gap = if (safeBars > 1) {
-            ((canvasWidth - (safeBars * barWidth)) / (safeBars - 1)).coerceAtLeast(1.5f)
-        } else {
-            0f
-        }
+        val trailingVal = trailingSpringRms.value
 
-        val activeGradient = Brush.verticalGradient(
-            colors = listOf(
-                rmsPeakTickColor,
-                primaryColor,
-                rmsPeakTickColor
-            )
-        )
+        when (activeTheme) {
+            ListeningWaveformTheme.HARMONIC_BARS -> {
+                val maxBarW = maxOf(1f, minOf(10f, canvasWidth / safeBars))
+                val minBarW = minOf(2.5f, maxBarW)
+                val barWidth = (canvasWidth / (safeBars * 1.65f)).coerceIn(minBarW, maxBarW)
+                val gap = if (safeBars > 1) {
+                    ((canvasWidth - (safeBars * barWidth)) / (safeBars - 1)).coerceAtLeast(1.5f)
+                } else {
+                    0f
+                }
+                val activeGradient = Brush.verticalGradient(
+                    colors = listOf(rmsPeakTickColor, primaryColor, rmsPeakTickColor)
+                )
+                val listeningAmbientGradient = Brush.verticalGradient(
+                    colors = listOf(primaryColor.copy(alpha = 0.88f), secondaryColor.copy(alpha = 0.76f))
+                )
+                val idleGradient = Brush.verticalGradient(
+                    colors = listOf(outlineColor.copy(alpha = 0.65f), outlineColor.copy(alpha = 0.45f))
+                )
+                val peakTickHeight = 2.2.dp.toPx().coerceAtMost(canvasHeight * 0.16f)
+                val peakTickOffset = 2.5.dp.toPx()
 
-        val listeningAmbientGradient = Brush.verticalGradient(
-            colors = listOf(
-                primaryColor.copy(alpha = 0.88f),
-                secondaryColor.copy(alpha = 0.76f)
-            )
-        )
+                for (i in 0 until safeBars) {
+                    val normalizedIndex = i.toFloat() / safeBars
+                    val centerEnvelope = 0.52f + 0.48f * sin(normalizedIndex * 3.14159f)
+                    val wave = sin(phase + (normalizedIndex * 5.2f))
+                    val secondaryHarmonic = cos(phase * 1.5f - (normalizedIndex * 8.0f))
+                    val combinedWave = ((wave * 0.7f + secondaryHarmonic * 0.3f) + 1f) / 2f
 
-        val idleGradient = Brush.verticalGradient(
-            colors = listOf(
-                outlineColor.copy(alpha = 0.65f),
-                outlineColor.copy(alpha = 0.45f)
-            )
-        )
+                    val currentHeight = if (isListening) {
+                        val blendedRms = (springRms * centerEnvelope) + (trailingVal * (1f - centerEnvelope * 0.5f))
+                        val rmsFactor = (blendedRms / 10f).coerceIn(0f, 1.15f)
+                        val subtleListeningFloor = canvasHeight * (0.20f + 0.16f * combinedWave * centerEnvelope)
+                        val dynamicVoiceSurge = (canvasHeight * 0.72f) * rmsFactor * (0.45f + 0.55f * combinedWave) * centerEnvelope
+                        val minH = minOf(4f, canvasHeight)
+                        val maxH = maxOf(minH, canvasHeight)
+                        (subtleListeningFloor + dynamicVoiceSurge).coerceIn(minH, maxH)
+                    } else {
+                        val targetIdleMax = (canvasHeight * 0.28f).coerceAtLeast(1f)
+                        val minH = minOf(3f, targetIdleMax)
+                        val maxH = maxOf(minH, targetIdleMax)
+                        (canvasHeight * 0.14f * combinedWave + minH).coerceIn(minH, maxH)
+                    }
 
-        val peakTickHeight = 2.2.dp.toPx().coerceAtMost(canvasHeight * 0.16f)
-        val peakTickOffset = 2.5.dp.toPx()
-
-        for (i in 0 until safeBars) {
-            val normalizedIndex = i.toFloat() / safeBars
-            // Envelope peaks gently toward the center of the bar array
-            val centerEnvelope = 0.52f + 0.48f * sin(normalizedIndex * 3.14159f)
-            val wave = sin(phase + (normalizedIndex * 5.2f))
-            val secondaryHarmonic = cos(phase * 1.5f - (normalizedIndex * 8.0f))
-            val combinedWave = ((wave * 0.7f + secondaryHarmonic * 0.3f) + 1f) / 2f
-
-            val currentHeight = if (isListening) {
-                val blendedRms = (springRms * centerEnvelope) + (trailingSpringRms.value * (1f - centerEnvelope * 0.5f))
-                val rmsFactor = (blendedRms / 10f).coerceIn(0f, 1.15f)
-                val subtleListeningFloor = canvasHeight * (0.20f + 0.16f * combinedWave * centerEnvelope)
-                val dynamicVoiceSurge = (canvasHeight * 0.72f) * rmsFactor * (0.45f + 0.55f * combinedWave) * centerEnvelope
-                val minH = minOf(4f, canvasHeight)
-                val maxH = maxOf(minH, canvasHeight)
-                (subtleListeningFloor + dynamicVoiceSurge).coerceIn(minH, maxH)
-            } else {
-                val targetIdleMax = (canvasHeight * 0.28f).coerceAtLeast(1f)
-                val minH = minOf(3f, targetIdleMax)
-                val maxH = maxOf(minH, targetIdleMax)
-                (canvasHeight * 0.14f * combinedWave + minH).coerceIn(minH, maxH)
+                    val x = i * (barWidth + gap)
+                    val top = centerY - (currentHeight / 2f)
+                    val barBrush = when {
+                        isListening && springRms > 0.35f -> activeGradient
+                        isListening -> listeningAmbientGradient
+                        else -> idleGradient
+                    }
+                    drawRoundRect(
+                        brush = barBrush,
+                        topLeft = Offset(x, top),
+                        size = Size(barWidth, currentHeight),
+                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                    )
+                    if (isListening && (springRms > 0.15f || centerEnvelope > 0.75f)) {
+                        val tickY = (top - peakTickOffset - peakTickHeight).coerceAtLeast(0f)
+                        drawRoundRect(
+                            color = rmsPeakTickColor.copy(alpha = if (springRms > 0.35f) 0.95f else 0.62f),
+                            topLeft = Offset(x, tickY),
+                            size = Size(barWidth, peakTickHeight),
+                            cornerRadius = CornerRadius(peakTickHeight / 2f, peakTickHeight / 2f)
+                        )
+                    }
+                }
             }
 
-            val x = i * (barWidth + gap)
-            val top = centerY - (currentHeight / 2f)
-
-            val barBrush = when {
-                isListening && springRms > 0.35f -> activeGradient
-                isListening -> listeningAmbientGradient
-                else -> idleGradient
+            ListeningWaveformTheme.NEON_PULSE_WAVE -> {
+                val energy = if (isListening) (0.24f + (springRms / 10f) * 0.72f).coerceIn(0.20f, 0.95f) else 0.10f
+                val stepCount = (safeBars * 2).coerceAtLeast(20)
+                val primaryPath = Path()
+                val echoPath = Path()
+                for (step in 0..stepCount) {
+                    val t = step.toFloat() / stepCount
+                    val x = t * canvasWidth
+                    val env = sin(t * 3.14159f)
+                    val yPrimary = centerY + (canvasHeight * 0.44f * energy * env * sin(phase * 1.4f + t * 9.5f))
+                    val yEcho = centerY + (canvasHeight * 0.36f * energy * env * cos(phase * 1.1f - t * 7.2f))
+                    if (step == 0) {
+                        primaryPath.moveTo(x, yPrimary)
+                        echoPath.moveTo(x, yEcho)
+                    } else {
+                        primaryPath.lineTo(x, yPrimary)
+                        echoPath.lineTo(x, yEcho)
+                    }
+                }
+                val glowStroke = maxOf(3f, minOf(6.5f, canvasHeight * 0.12f))
+                val coreStroke = maxOf(1.6f, glowStroke * 0.48f)
+                val neonBrush = Brush.horizontalGradient(listOf(primaryColor, rmsPeakTickColor, secondaryColor))
+                drawPath(
+                    path = primaryPath,
+                    color = primaryColor.copy(alpha = if (isListening) 0.25f else 0.12f),
+                    style = Stroke(width = glowStroke * 1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = echoPath,
+                    color = secondaryColor.copy(alpha = if (isListening) 0.65f else 0.30f),
+                    style = Stroke(width = coreStroke * 0.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = primaryPath,
+                    brush = neonBrush,
+                    style = Stroke(width = coreStroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
             }
 
-            drawRoundRect(
-                brush = barBrush,
-                topLeft = Offset(x, top),
-                size = Size(barWidth, currentHeight),
-                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
-            )
+            ListeningWaveformTheme.SIGNAL_LINE -> {
+                val energy = if (isListening) (0.18f + ((springRms * 0.72f + trailingVal * 0.28f) / 10f) * 0.76f).coerceIn(0.16f, 0.96f) else 0.06f
+                val stepCount = (safeBars * 3).coerceAtLeast(32)
+                val linePath = Path()
+                for (step in 0..stepCount) {
+                    val t = step.toFloat() / stepCount
+                    val x = t * canvasWidth
+                    val envelope = sin(t * 3.14159f)
+                    val carrier = sin(phase * 1.6f + t * 11.5f) * 0.65f +
+                        cos(phase * 0.9f - t * 17.0f) * 0.35f
+                    val y = centerY + (canvasHeight * 0.43f * energy * envelope * carrier)
+                    if (step == 0) {
+                        linePath.moveTo(x, y)
+                    } else {
+                        linePath.lineTo(x, y)
+                    }
+                }
+                val strokeW = maxOf(1.8f, minOf(3.8f, canvasHeight * 0.08f))
+                // Subtle baseline guide
+                drawLine(
+                    color = (if (isListening) primaryColor else outlineColor).copy(alpha = 0.22f),
+                    start = Offset(0f, centerY),
+                    end = Offset(canvasWidth, centerY),
+                    strokeWidth = 1.dp.toPx().coerceAtMost(2f)
+                )
+                // Soft outer trace halo
+                drawPath(
+                    path = linePath,
+                    color = primaryColor.copy(alpha = if (isListening) 0.28f else 0.12f),
+                    style = Stroke(width = strokeW * 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                // Crisp primary signal line
+                drawPath(
+                    path = linePath,
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            secondaryColor.copy(alpha = if (isListening) 0.92f else 0.45f),
+                            if (isListening) rmsPeakTickColor else primaryColor.copy(alpha = 0.55f),
+                            primaryColor.copy(alpha = if (isListening) 0.95f else 0.45f)
+                        )
+                    ),
+                    style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
 
-            // Warm Sunlit Yellow / Teal RMS meter peak ticks above active voice bars
-            if (isListening && (springRms > 0.15f || centerEnvelope > 0.75f)) {
-                val tickY = (top - peakTickOffset - peakTickHeight).coerceAtLeast(0f)
-                drawRoundRect(
-                    color = rmsPeakTickColor.copy(alpha = if (springRms > 0.35f) 0.95f else 0.62f),
-                    topLeft = Offset(x, tickY),
-                    size = Size(barWidth, peakTickHeight),
-                    cornerRadius = CornerRadius(peakTickHeight / 2f, peakTickHeight / 2f)
+            ListeningWaveformTheme.AURORA_RIBBON -> {
+                val energy = if (isListening) (0.28f + ((springRms * 0.65f + trailingVal * 0.35f) / 10f) * 0.68f).coerceIn(0.24f, 0.96f) else 0.12f
+                val stepCount = (safeBars * 2).coerceAtLeast(22)
+                val upperPoints = ArrayList<Offset>(stepCount + 1)
+                val lowerPoints = ArrayList<Offset>(stepCount + 1)
+                for (step in 0..stepCount) {
+                    val t = step.toFloat() / stepCount
+                    val x = t * canvasWidth
+                    val env = 0.28f + 0.72f * sin(t * 3.14159f)
+                    val spread = canvasHeight * 0.44f * energy * env *
+                        (0.62f + 0.38f * sin(phase * 1.2f + t * 7.8f) * cos(phase * 0.7f - t * 4.1f))
+                    val offsetShift = canvasHeight * 0.08f * sin(phase + t * 5.0f)
+                    upperPoints.add(Offset(x, (centerY - spread + offsetShift).coerceIn(1f, canvasHeight - 1f)))
+                    lowerPoints.add(Offset(x, (centerY + spread + offsetShift).coerceIn(1f, canvasHeight - 1f)))
+                }
+                val ribbonPath = Path().apply {
+                    moveTo(upperPoints.first().x, upperPoints.first().y)
+                    for (i in 1 until upperPoints.size) {
+                        lineTo(upperPoints[i].x, upperPoints[i].y)
+                    }
+                    for (i in lowerPoints.indices.reversed()) {
+                        lineTo(lowerPoints[i].x, lowerPoints[i].y)
+                    }
+                    close()
+                }
+                drawPath(
+                    path = ribbonPath,
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            secondaryColor.copy(alpha = if (isListening) 0.50f else 0.22f),
+                            primaryColor.copy(alpha = if (isListening) 0.62f else 0.28f),
+                            tertiaryColor.copy(alpha = if (isListening) 0.50f else 0.22f)
+                        )
+                    )
+                )
+                drawLine(
+                    brush = Brush.horizontalGradient(listOf(secondaryColor, rmsPeakTickColor, primaryColor)),
+                    start = Offset(0f, centerY),
+                    end = Offset(canvasWidth, centerY),
+                    strokeWidth = 1.4.dp.toPx().coerceAtMost(canvasHeight * 0.14f)
+                )
+            }
+
+            ListeningWaveformTheme.SPECTRUM_DOTS -> {
+                val colCount = safeBars.coerceIn(6, 28)
+                val stepX = canvasWidth / colCount
+                val dotRadius = minOf(stepX * 0.28f, canvasHeight * 0.12f).coerceAtLeast(1.4f)
+                val rowLevels = if (canvasHeight >= 36.dp.toPx()) 5 else 3
+                for (c in 0 until colCount) {
+                    val t = c.toFloat() / (colCount - 1).coerceAtLeast(1)
+                    val env = 0.45f + 0.55f * sin(t * 3.14159f)
+                    val harmonic = ((sin(phase * 1.3f + t * 6.5f) + 1f) / 2f)
+                    val amp = if (isListening) {
+                        ((0.28f + (springRms / 10f) * 0.72f) * (0.45f + 0.55f * harmonic) * env).coerceIn(0.18f, 1f)
+                    } else {
+                        0.18f + 0.12f * harmonic
+                    }
+                    val activeHalfRows = (amp * rowLevels).toInt().coerceIn(0, rowLevels)
+                    val cx = (c + 0.5f) * stepX
+                    drawCircle(
+                        color = if (isListening) primaryColor else outlineColor.copy(alpha = 0.55f),
+                        radius = dotRadius,
+                        center = Offset(cx, centerY)
+                    )
+                    val maxSpan = (canvasHeight / 2f) - dotRadius * 1.4f
+                    val rowStep = if (rowLevels > 0) maxSpan / rowLevels else 0f
+                    for (r in 1..activeHalfRows) {
+                        val color = when {
+                            !isListening -> outlineColor.copy(alpha = 0.35f)
+                            r == rowLevels -> rmsPeakTickColor
+                            r >= rowLevels - 1 -> secondaryColor
+                            else -> primaryColor.copy(alpha = 0.85f)
+                        }
+                        val dy = r * rowStep
+                        drawCircle(color = color, radius = dotRadius * 0.88f, center = Offset(cx, centerY - dy))
+                        drawCircle(color = color, radius = dotRadius * 0.88f, center = Offset(cx, centerY + dy))
+                    }
+                }
+            }
+
+            ListeningWaveformTheme.TACTICAL_SONAR -> {
+                val energy = if (isListening) (0.25f + (springRms / 10f) * 0.75f).coerceIn(0.25f, 1f) else 0.15f
+                val maxR = (minOf(canvasWidth, canvasHeight) / 2f).coerceAtLeast(3f)
+                val center = Offset(canvasWidth / 2f, centerY)
+                // Horizontal baseline radar axis
+                drawLine(
+                    color = (if (isListening) primaryColor else outlineColor).copy(alpha = 0.32f),
+                    start = Offset(0f, centerY),
+                    end = Offset(canvasWidth, centerY),
+                    strokeWidth = 1.dp.toPx().coerceAtMost(2.5f)
+                )
+                // Concentric expanding sonar rings
+                val ringCount = 3
+                for (r in 0 until ringCount) {
+                    val norm = ((phase / 6.283185f) + (r.toFloat() / ringCount)) % 1f
+                    val radius = (maxR * (0.28f + 0.72f * norm) * (0.75f + 0.35f * energy)).coerceAtLeast(1f)
+                    val alpha = if (isListening) (1f - norm) * 0.78f else (1f - norm) * 0.25f
+                    drawCircle(
+                        color = (if (r % 2 == 0) primaryColor else secondaryColor).copy(alpha = alpha),
+                        radius = radius,
+                        center = center,
+                        style = Stroke(width = 1.6.dp.toPx().coerceAtMost(3f))
+                    )
+                }
+                // Flanking symmetric telemetry ticks
+                val flankCount = (safeBars / 2).coerceIn(3, 12)
+                val flankStartOffset = maxR * 1.15f
+                val flankSpan = ((canvasWidth / 2f) - flankStartOffset).coerceAtLeast(0f)
+                if (flankSpan > 4f) {
+                    val step = flankSpan / flankCount
+                    for (i in 0 until flankCount) {
+                        val pulse = ((sin(phase * 1.4f - i * 0.7f) + 1f) / 2f)
+                        val tickH = canvasHeight * energy * (0.22f + 0.52f * pulse) * (1f - i.toFloat() / (flankCount + 1))
+                        val dx = flankStartOffset + (i + 0.4f) * step
+                        val strokeW = maxOf(1.5f, step * 0.42f)
+                        val tickColor = if (isListening && pulse > 0.72f) rmsPeakTickColor else primaryColor.copy(alpha = 0.75f)
+                        drawLine(
+                            color = if (isListening) tickColor else outlineColor.copy(alpha = 0.4f),
+                            start = Offset(canvasWidth / 2f - dx, centerY - tickH / 2f),
+                            end = Offset(canvasWidth / 2f - dx, centerY + tickH / 2f),
+                            strokeWidth = strokeW
+                        )
+                        drawLine(
+                            color = if (isListening) tickColor else outlineColor.copy(alpha = 0.4f),
+                            start = Offset(canvasWidth / 2f + dx, centerY - tickH / 2f),
+                            end = Offset(canvasWidth / 2f + dx, centerY + tickH / 2f),
+                            strokeWidth = strokeW
+                        )
+                    }
+                }
+                // Core active signal dot
+                drawCircle(
+                    color = if (isListening) rmsPeakTickColor else outlineColor,
+                    radius = (maxR * (0.22f + 0.14f * energy)).coerceAtLeast(2f),
+                    center = center
                 )
             }
         }
@@ -884,22 +1109,36 @@ fun WakeWordScreenPulseAnimation(
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = emerald.copy(alpha = 0.16f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, emerald.copy(alpha = 0.45f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "LIVE PULSE",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 9.sp
-                        ),
-                        color = emerald,
+                    VoiceWaveformVisualizer(
+                        isListening = isActivelyListening,
+                        audioRmsDb = safeRmsDb,
+                        barCount = 10,
+                        height = 16.dp,
                         modifier = Modifier
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                            .testTag("${testTag}_badge")
+                            .width(44.dp)
+                            .testTag("${testTag}_waveform")
                     )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = emerald.copy(alpha = 0.16f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, emerald.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "LIVE PULSE",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 9.sp
+                            ),
+                            color = emerald,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .testTag("${testTag}_badge")
+                        )
+                    }
                 }
             }
         }

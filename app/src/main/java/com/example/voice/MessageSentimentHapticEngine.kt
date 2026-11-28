@@ -481,7 +481,9 @@ object MessageSentimentHapticEngine {
             triggerCount = updatedCount
         )
 
-        if (!hapticEnabled) return sentiment
+        if (!hapticEnabled || !com.example.haptics.HapticLightPreferenceRepository.configState.value.vibrationEnabled) {
+            return sentiment
+        }
         if (AppSettingsManager.getNotificationDeliveryMode(context) == NotificationDeliveryMode.SILENT) {
             return sentiment
         }

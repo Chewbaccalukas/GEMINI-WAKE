@@ -90,6 +90,12 @@ object SettingsSearchMatcher {
             keywords = "wake word settings predefined custom phrase pcm audio template train hey gemini default chat wake smart routing last active pinned favorite custom wake word datastore sensitivity threshold simulate detection far-field vad preset relaxed balanced strict gemi jimmy jamie gemma jenny semi custom alias firestore cloud multi sync speech recognition trigger live mic monitor rms decibel add configured samples snippet hands free command triggers dictate send heartbeat ping contextual favorite fallback category"
         ),
         SettingsCardMetadata(
+            id = "wake_word_association",
+            title = "Custom Wake Command & Chat Target",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
+            keywords = "custom wake word command phrase conversation history associate bind link target chat select picker local storage datastore preferences"
+        ),
+        SettingsCardMetadata(
             id = "keyword_dictionary_gateway",
             title = "Spoken Keyword Dictionary & Debug Log Catalog",
             categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
@@ -141,7 +147,7 @@ object SettingsSearchMatcher {
             id = "voice_output_persistence",
             title = "Voice & TTS, Cloud Voice Packs, Built-In Mic & Haptics",
             categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.NOTIFICATIONS, SettingsFilterCategory.STORAGE_LOGS),
-            keywords = "voice output tts unified neural cloud voice packs download preview voice haptic feedback wake word engine switch orion fenrir charon aoede puck kore google speech services install voice data download required test voice prefer built in mic bluetooth sco microphone routing volume auto stop recording duration session persistence cache"
+            keywords = "voice output tts voice feedback pitch deep natural bright speech rate unified neural cloud voice packs download preview voice haptic feedback wake word engine switch orion fenrir charon aoede puck kore google speech services install voice data download required test voice prefer built in mic bluetooth sco microphone routing volume auto stop recording duration session persistence cache"
         ),
         SettingsCardMetadata(
             id = "studio_storage_limit",
@@ -156,10 +162,46 @@ object SettingsSearchMatcher {
             keywords = "ram context buffer two tier memory buffer hot ram window ephemeral disk cache user turn limit watermark floor 50 high 80 100 flush"
         ),
         SettingsCardMetadata(
+            id = "haptic_manager_gateway",
+            title = "Haptic & Light Manager",
+            categories = setOf(SettingsFilterCategory.UI_DISPLAY, SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.NOTIFICATIONS),
+            keywords = "haptic light feedback manager vibration pattern intensity brightness slider vivid mode auto cycle wake word sync general elements light borders"
+        ),
+        SettingsCardMetadata(
             id = "bridge_firestore_packet_flow",
             title = "Live Packet Verification Flow",
             categories = setOf(SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.UI_DISPLAY, SettingsFilterCategory.NOTIFICATIONS),
             keywords = "packet verification flow d3 websocket bridge firestore live sync animated checksum sha"
+        ),
+        SettingsCardMetadata(
+            id = "analytics_gateway",
+            title = "Wake Word & Command Analytics",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY, SettingsFilterCategory.STORAGE_LOGS),
+            keywords = "analytics dashboard recharts chart frequency success rate export json md txt doc pdf"
+        ),
+        SettingsCardMetadata(
+            id = "hardware_shortcuts",
+            title = "Hardware Keyboard & Quick Capture",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
+            keywords = "hardware keyboard shortcut key capture ctrl space alt g f9 dex lenovo ideatab media button assist"
+        ),
+        SettingsCardMetadata(
+            id = "waveform_theme",
+            title = "Listening Waveform Visual Theme",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
+            keywords = "listening waveform visual style theme indicator voice activation pulse line aurora ribbon harmonic bars spectrum dots tactical sonar"
+        ),
+        SettingsCardMetadata(
+            id = "adaptive_sampling",
+            title = "Adaptive Background Wake Sampling",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.NOTIFICATIONS),
+            keywords = "adaptive background sampling battery stride polling dsp power saver sensitivity threshold smart battery saver 20% soft notification power consumption threshold"
+        ),
+        SettingsCardMetadata(
+            id = "wake_keyword_cloud_sync",
+            title = "Wake Words & Keyword Dictionary Cloud Sync",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
+            keywords = "firestore cloud sync wake words keyword dictionary multi device timestamp merge"
         )
     ).associateBy { it.id }
 
@@ -282,7 +324,10 @@ object UiRoutingDiagnosticScanner {
             "route_diagnostics_log" to (Screen.DiagnosticLog to "Screen.DiagnosticLog"),
             "route_cloud_vault" to (Screen.CloudBackupVault to "Screen.CloudBackupVault"),
             "route_reddit_studio" to (Screen.RedditPostStudio to "Screen.RedditPostStudio"),
-            "route_reddit_watcher" to (Screen.RedditWatchedPosts to "Screen.RedditWatchedPosts")
+            "route_reddit_watcher" to (Screen.RedditWatchedPosts to "Screen.RedditWatchedPosts"),
+            "route_haptic_manager" to (Screen.HapticManager to "Screen.HapticManager"),
+            "route_general_haptic_elements" to (Screen.GeneralHapticElements to "Screen.GeneralHapticElements"),
+            "route_analytics_dashboard" to (Screen.AnalyticsDashboard to "Screen.AnalyticsDashboard")
         )
         for ((id, pair) in coreRoutes) {
             val (screenInstance, label) = pair
@@ -376,7 +421,24 @@ object UiRoutingDiagnosticScanner {
             "home_wake_radar_settings_button" to "Home Wake Radar Panel Wake Settings Route (>= 48dp)",
             "open_wake_word_studio_button" to "Home Wake Radar Panel Wake Studio Route (>= 48dp)",
             "home_sleep_mode_toggle_button" to "Home Wake Radar Panel Sleep Toggle (>= 48dp)",
-            "diagnostics_near_miss_export_button" to "Diagnostics Wake-Word Near-Miss Export Button (>= 48dp)"
+            "diagnostics_near_miss_export_button" to "Diagnostics Wake-Word Near-Miss Export Button (>= 48dp)",
+            "tablet_navigation_rail" to "Tablet Adaptive NavigationRail (>= 48dp targets)",
+            "side_nav_analytics" to "Side Panel Analytics Dashboard Route (>= 48dp)",
+            "side_nav_haptic_manager" to "Side Panel Haptic & Light Manager Route (>= 48dp)",
+            "settings_analytics_gateway_card" to "General Settings Analytics Dashboard Gateway Card",
+            "settings_hardware_shortcuts_card" to "General Settings Hardware Keyboard Shortcut Card",
+            "settings_waveform_theme_card" to "General Settings Waveform Visual Theme Card",
+            "settings_adaptive_sampling_card" to "General Settings Adaptive Sampling Card",
+            "settings_wake_keyword_cloud_sync_card" to "General Settings Wake & Keyword Cloud Sync Card",
+            "settings_voice_pitch_slider" to "General Settings Synthesized Voice Feedback Pitch Slider",
+            "diagnostics_command_history_20_card" to "Diagnostics 20-Entry Command History & 5-Format Export Card",
+            "adaptive_sampling_sensitivity_slider" to "General Settings Adaptive Background Sensitivity Threshold Slider (>= 48dp)",
+            "adaptive_sampling_smart_battery_saver_switch" to "General Settings Smart Battery Saver (<20%) Toggle (>= 48dp)",
+            "adaptive_sampling_soft_threshold_switch" to "General Settings Soft Power Threshold Notification Toggle (>= 48dp)",
+            "analytics_open_power_overlay_button" to "Analytics Persistent Mini-Widget Power Overlay Trigger (>= 48dp)",
+            "analytics_mini_download_report_button" to "Analytics Download PDF Battery Report Button (>= 48dp)",
+            "overlay_aggressive_sampling_switch" to "Analytics Overlay Aggressive Background Sampling Toggle (>= 48dp)",
+            "overlay_pause_adaptive_switch" to "Analytics Overlay Pause/Resume Adaptive Sampling Toggle (>= 48dp)"
         )
         for ((tag, label) in requiredControls) {
             val measured = measuredTouchTargetsDp[tag] ?: 48f

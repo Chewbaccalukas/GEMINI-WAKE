@@ -37,6 +37,7 @@ import com.example.util.AppSettingsManager
 import com.example.util.NotificationDeliveryMode
 import com.example.util.ReplyNotificationHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.After
@@ -95,7 +96,16 @@ class AudioStateMediatorAndModalGatingTest {
     }
 
     @Test
-    fun globalAudioGating_monitorsAllFiveVoiceActivityStates_andSkipsDelayedChimesOnIdle() {
+    fun globalAudioGating_defersSuppressedCues_andConsolidatesSingleChimeAfter300msIdleSettle() {
+        val schedulerDispatcher = StandardTestDispatcher()
+        var nowMs = 1_000L
+        val consolidatedBatches = mutableListOf<List<DeferredAudibleAlert>>()
+        AudioStateMediator.configureForTest(
+            dispatcher = schedulerDispatcher,
+            clockMs = { nowMs },
+            onConsolidatedChime = { batch -> consolidatedBatches += batch }
+        )
+
         val activeStates = listOf(
             VoiceActivityState.LISTENING,
             VoiceActivityState.DICTATING,
@@ -103,8 +113,9 @@ class AudioStateMediatorAndModalGatingTest {
             VoiceActivityState.RECONNECTING
         )
 
-        var audibleExecutions = 0
+        var directExecutions = 0
         for (state in activeStates) {
+            nowMs += 250L
             AudioStateMediator.updateVoiceActivityState(state, "test_${state.name}")
             assertTrue("State $state must gate audible feedback", AudioStateMediator.shouldSuppressAudibleFeedback())
             assertTrue(AudioStateMediator.disciplineState.value.isVisualHapticOnlyMode)
@@ -123,32 +134,95 @@ class AudioStateMediatorAndModalGatingTest {
                 summary = "Cue during ${state.name}",
                 emitVisualBanner = true
             ) {
-                audibleExecutions++
+                directExecutions++
             }
             assertFalse("Audible cue must be suppressed during $state", played)
             assertTrue(AudioStateMediator.inAppVisualAlert.value?.visualHapticOnly == true)
         }
 
-        assertEquals(0, audibleExecutions)
+        assertEquals(0, directExecutions)
         assertEquals(activeStates.size, AudioStateMediator.disciplineState.value.suppressedAudibleCount)
+        assertEquals(activeStates.size, AudioStateMediator.getDeferredQueueSnapshot().size)
 
-        // Transition back to IDLE: previously suppressed alerts stay visual/haptic only; ZERO delayed chimes replay.
+        // Transition back to IDLE: immediate settle is still silent while 300ms buffer counts down
         AudioStateMediator.updateVoiceActivityState(VoiceActivityState.IDLE, "test_return_idle")
         assertFalse(AudioStateMediator.shouldSuppressAudibleFeedback())
         assertFalse(AudioStateMediator.disciplineState.value.isVisualHapticOnlyMode)
-        assertEquals(0, audibleExecutions)
-        assertEquals(activeStates.size, AudioStateMediator.disciplineState.value.suppressedAudibleCount)
 
-        // Subsequent IDLE cue plays normally
+        schedulerDispatcher.scheduler.advanceTimeBy(AudioStateMediator.POST_TTS_SETTLE_BUFFER_MS - 1L)
+        schedulerDispatcher.scheduler.runCurrent()
+        assertEquals("No chime may play before 300ms settle completes", 0, consolidatedBatches.size)
+
+        // Completing >= 300ms at IDLE flushes all 4 deferred cues into ONE single consolidated chime
+        nowMs += AudioStateMediator.POST_TTS_SETTLE_BUFFER_MS
+        schedulerDispatcher.scheduler.advanceTimeBy(2L)
+        schedulerDispatcher.scheduler.runCurrent()
+        assertEquals(1, consolidatedBatches.size)
+        assertEquals(activeStates.size, consolidatedBatches.first().size)
+        assertEquals(1, AudioStateMediator.disciplineState.value.consolidatedChimeCount)
+        assertEquals(0, AudioStateMediator.getDeferredQueueSnapshot().size)
+
+        // Subsequent IDLE cue plays normally without deferral
         val playedWhileIdle = AudioStateMediator.dispatchSystemCue(
             context = context,
             category = "TEST_IDLE",
             summary = "Cue while IDLE"
         ) {
-            audibleExecutions++
+            directExecutions++
         }
         assertTrue(playedWhileIdle)
-        assertEquals(1, audibleExecutions)
+        assertEquals(1, directExecutions)
+    }
+
+    @Test
+    fun deferredAudibleQueue_cancelsFlushOnSpeechResumeBefore300ms_andDiscardsExpiredOver60s() {
+        val schedulerDispatcher = StandardTestDispatcher()
+        var nowMs = 10_000L
+        val consolidatedBatches = mutableListOf<List<DeferredAudibleAlert>>()
+        AudioStateMediator.configureForTest(
+            dispatcher = schedulerDispatcher,
+            clockMs = { nowMs },
+            onConsolidatedChime = { batch -> consolidatedBatches += batch }
+        )
+
+        // Enqueue an old alert and a fresh alert
+        AudioStateMediator.updateVoiceActivityState(VoiceActivityState.DICTATING, "dictate_start")
+        AudioStateMediator.dispatchInAppAlert(
+            context = context,
+            title = "Old Alert",
+            message = "Should expire after 60s",
+            category = "OLD",
+            audibleChime = {}
+        )
+
+        // Return to IDLE, then resume LISTENING at 200ms (< 300ms settle buffer) -> MUST cancel flush!
+        AudioStateMediator.updateVoiceActivityState(VoiceActivityState.IDLE, "brief_pause")
+        schedulerDispatcher.scheduler.advanceTimeBy(200L)
+        schedulerDispatcher.scheduler.runCurrent()
+        AudioStateMediator.updateVoiceActivityState(VoiceActivityState.LISTENING, "user_resumed_early")
+        schedulerDispatcher.scheduler.advanceTimeBy(500L)
+        schedulerDispatcher.scheduler.runCurrent()
+        assertEquals("Resuming voice activity <300ms must cancel pending chime", 0, consolidatedBatches.size)
+        assertEquals(1, AudioStateMediator.getDeferredQueueSnapshot().size)
+
+        // Advance clock by 61 seconds (> 60s TTL) and enqueue one fresh alert
+        nowMs += AudioStateMediator.DEFERRED_ALERT_TTL_MS + 1_000L
+        AudioStateMediator.dispatchSystemCue(
+            context = context,
+            category = "FRESH",
+            summary = "Fresh valid cue"
+        ) {}
+
+        // Now settle at IDLE >= 300ms -> expired alert discarded, fresh alert triggers 1 consolidated chime
+        AudioStateMediator.updateVoiceActivityState(VoiceActivityState.IDLE, "final_idle")
+        nowMs += AudioStateMediator.POST_TTS_SETTLE_BUFFER_MS
+        schedulerDispatcher.scheduler.advanceTimeBy(AudioStateMediator.POST_TTS_SETTLE_BUFFER_MS + 10L)
+        schedulerDispatcher.scheduler.runCurrent()
+
+        assertEquals(1, consolidatedBatches.size)
+        assertEquals(listOf("FRESH"), consolidatedBatches.single().map { it.category })
+        assertEquals(1, AudioStateMediator.disciplineState.value.expiredDeferredCount)
+        assertEquals(1, AudioStateMediator.disciplineState.value.consolidatedChimeCount)
     }
 
     @Test
@@ -338,19 +412,50 @@ class AudioStateMediatorAndModalGatingTest {
             ) is ModalUtteranceFilterResult.BlockedDuringDictation
         )
 
-        // Rejects conversational speech containing modal keywords
-        assertTrue(
-            CommandUtteranceFilter.evaluateModalCommand(
-                rawTranscript = "Yes I think we should confirm that meeting tomorrow",
-                voiceActivityState = VoiceActivityState.LISTENING
-            ) is ModalUtteranceFilterResult.RejectedConversational
+        // Rejects conversational speech containing modal keywords at token index >= 1 as ConversationalBleed
+        val lateConfirm = CommandUtteranceFilter.evaluateModalCommand(
+            rawTranscript = "I think we should confirm later",
+            voiceActivityState = VoiceActivityState.LISTENING
         )
+        assertTrue(lateConfirm is ModalUtteranceFilterResult.RejectedConversational)
+        assertTrue(
+            (lateConfirm as ModalUtteranceFilterResult.RejectedConversational).shapeResult is UtteranceShapeResult.ConversationalBleed
+        )
+
+        val longSentence = CommandUtteranceFilter.evaluateModalCommand(
+            rawTranscript = "Yes I think we should confirm that meeting tomorrow",
+            voiceActivityState = VoiceActivityState.LISTENING
+        )
+        assertTrue(longSentence is ModalUtteranceFilterResult.RejectedConversational)
+        assertTrue(
+            (longSentence as ModalUtteranceFilterResult.RejectedConversational).shapeResult is UtteranceShapeResult.ConversationalBleed
+        )
+
         assertTrue(
             CommandUtteranceFilter.evaluateModalCommand(
                 rawTranscript = "Do not confirm yet",
                 voiceActivityState = VoiceActivityState.LISTENING
             ) is ModalUtteranceFilterResult.RejectedConversational
         )
+
+        // UtteranceShapeFilter direct index-0 checks with optional wake prefix
+        val wakeProceed = UtteranceShapeFilter.evaluateModalUtterance(
+            rawTranscript = "Hey Gemini proceed",
+            isFinal = true,
+            voiceActivityState = VoiceActivityState.LISTENING
+        )
+        assertTrue(wakeProceed.isQualified)
+        assertTrue(wakeProceed.hadWakePrefix)
+        assertEquals(GateControlIntentType.CONFIRM, wakeProceed.intent)
+
+        val bleedCheck = UtteranceShapeFilter.evaluateModalUtterance(
+            rawTranscript = "I think we should confirm later",
+            isFinal = true,
+            voiceActivityState = VoiceActivityState.LISTENING
+        )
+        assertFalse(bleedCheck.isQualified)
+        assertTrue(bleedCheck.shapeResult is UtteranceShapeResult.ConversationalBleed)
+        assertEquals(4, bleedCheck.shapeResult.keywordIndex)
 
         // 2. End-to-end ProgrammableTrackerManager modal banner isolation
         val pending = VoiceTrackerConfirmationState(

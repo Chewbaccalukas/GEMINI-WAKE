@@ -76,6 +76,8 @@ object AppSettingsManager {
     const val KEY_SCREEN_OFF_BATTERY_SAVER_ENABLED = "screen_off_battery_saver_enabled"
     const val KEY_OFFLINE_QUEST_QUEUEING_ENABLED = "offline_quest_queueing_enabled"
     const val KEY_CUSTOM_WAKE_WORD_PHRASE = "custom_wake_word_phrase"
+    const val KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID = "custom_wake_word_target_chat_id_v68"
+    const val KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_TITLE = "custom_wake_word_target_chat_title_v68"
     const val KEY_CUSTOM_WAKE_WORD_SENSITIVITY = "wake_word_sensitivity"
     const val KEY_CHAT_PRIORITY_MAP = "chat_priority_map_entries"
     const val KEY_ACTIVE_LOCATION_PROFILE = "active_location_profile_name"
@@ -118,6 +120,34 @@ object AppSettingsManager {
     const val KEY_CHAT_PROFILE_AUTO_HIDE_ENABLED = "chat_profile_auto_hide_enabled"
     const val KEY_NOTIFICATION_DELIVERY_MODE = "notification_delivery_mode"
     const val KEY_KEYWORD_DICTIONARY_RULES = "keyword_dictionary_rules_json_v1"
+    const val KEY_KEYWORD_DICTIONARY_TOMBSTONES = "keyword_dictionary_tombstones_v1"
+    const val KEY_ADAPTIVE_SAMPLING_MODE = "adaptive_sampling_mode_v1"
+    const val KEY_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD = "adaptive_background_sensitivity_threshold_v1"
+    const val MIN_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD = 0.25f
+    const val MAX_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD = 0.95f
+    const val DEFAULT_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD = 0.60f
+    const val KEY_SMART_BATTERY_SAVER_ENABLED = "smart_battery_saver_enabled_v1"
+    const val DEFAULT_SMART_BATTERY_SAVER_ENABLED = false
+    const val SMART_BATTERY_SAVER_THRESHOLD_PCT = 20
+    const val KEY_AGGRESSIVE_BACKGROUND_SAMPLING_ENABLED = "aggressive_background_sampling_enabled_v1"
+    const val DEFAULT_AGGRESSIVE_BACKGROUND_SAMPLING_ENABLED = false
+    const val KEY_ADAPTIVE_BACKGROUND_SAMPLING_PAUSED = "adaptive_background_sampling_paused_v1"
+    const val DEFAULT_ADAPTIVE_BACKGROUND_SAMPLING_PAUSED = false
+    const val KEY_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT = "six_hour_battery_alert_threshold_pct_v1"
+    const val MIN_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT = 1.0f
+    const val MAX_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT = 25.0f
+    const val DEFAULT_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT = 6.0f
+    const val KEY_DAILY_BATTERY_DRAIN_THRESHOLD_PCT = "daily_battery_drain_threshold_pct_v1"
+    const val MIN_DAILY_BATTERY_DRAIN_THRESHOLD_PCT = 2.0f
+    const val MAX_DAILY_BATTERY_DRAIN_THRESHOLD_PCT = 50.0f
+    const val DEFAULT_DAILY_BATTERY_DRAIN_THRESHOLD_PCT = 12.0f
+    const val KEY_SOFT_POWER_THRESHOLD_NOTIFICATION_ENABLED = "soft_power_threshold_notification_enabled_v1"
+    const val DEFAULT_SOFT_POWER_THRESHOLD_NOTIFICATION_ENABLED = true
+    const val KEY_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT = "soft_power_notification_threshold_pct_v1"
+    const val MIN_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT = 1.0f
+    const val MAX_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT = 30.0f
+    const val DEFAULT_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT = 8.0f
+    const val KEY_LISTENING_WAVEFORM_THEME = "listening_waveform_theme_v1"
     const val STUDIO_SETTINGS_DATASTORE_NAME = "gemi_studio_settings"
     const val KEY_LOCAL_STUDIO_STORAGE_LIMIT_MB = "local_studio_storage_limit_mb"
     const val DEFAULT_LOCAL_STUDIO_STORAGE_LIMIT_MB = 1536L
@@ -317,6 +347,12 @@ object AppSettingsManager {
 
     private val _customWakeWordPhrase = MutableStateFlow(DEFAULT_CUSTOM_WAKE_WORD_PHRASE)
     val customWakeWordPhrase: StateFlow<String> = _customWakeWordPhrase.asStateFlow()
+
+    private val _customWakeWordTargetChatId = MutableStateFlow<Long?>(null)
+    val customWakeWordTargetChatId: StateFlow<Long?> = _customWakeWordTargetChatId.asStateFlow()
+
+    private val _customWakeWordTargetChatTitle = MutableStateFlow<String?>(null)
+    val customWakeWordTargetChatTitle: StateFlow<String?> = _customWakeWordTargetChatTitle.asStateFlow()
 
     private val _customWakeWordSensitivity = MutableStateFlow(DEFAULT_CUSTOM_WAKE_WORD_SENSITIVITY)
     val customWakeWordSensitivity: StateFlow<Float> = _customWakeWordSensitivity.asStateFlow()
@@ -551,6 +587,60 @@ object AppSettingsManager {
 
     private val _keywordDictionaryRules = MutableStateFlow<List<com.example.voice.KeywordDictionaryRule>>(emptyList())
     val keywordDictionaryRules: StateFlow<List<com.example.voice.KeywordDictionaryRule>> = _keywordDictionaryRules.asStateFlow()
+
+    private val _keywordDictionaryTombstones = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val keywordDictionaryTombstones: StateFlow<Map<String, Long>> = _keywordDictionaryTombstones.asStateFlow()
+
+    private val _adaptiveSamplingModeState = MutableStateFlow(AdaptiveSamplingMode.BALANCED_ADAPTIVE)
+    val adaptiveSamplingModeState: StateFlow<AdaptiveSamplingMode> = _adaptiveSamplingModeState.asStateFlow()
+
+    private val _adaptiveBackgroundSensitivityThresholdState = MutableStateFlow(
+        DEFAULT_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD
+    )
+    val adaptiveBackgroundSensitivityThresholdState: StateFlow<Float> =
+        _adaptiveBackgroundSensitivityThresholdState.asStateFlow()
+
+    private val _smartBatterySaverEnabledState = MutableStateFlow(DEFAULT_SMART_BATTERY_SAVER_ENABLED)
+    val smartBatterySaverEnabledState: StateFlow<Boolean> = _smartBatterySaverEnabledState.asStateFlow()
+
+    private val _aggressiveBackgroundSamplingEnabledState = MutableStateFlow(
+        DEFAULT_AGGRESSIVE_BACKGROUND_SAMPLING_ENABLED
+    )
+    val aggressiveBackgroundSamplingEnabledState: StateFlow<Boolean> =
+        _aggressiveBackgroundSamplingEnabledState.asStateFlow()
+
+    private val _adaptiveBackgroundSamplingPausedState = MutableStateFlow(
+        DEFAULT_ADAPTIVE_BACKGROUND_SAMPLING_PAUSED
+    )
+    val adaptiveBackgroundSamplingPausedState: StateFlow<Boolean> =
+        _adaptiveBackgroundSamplingPausedState.asStateFlow()
+
+    private val _sixHourBatteryAlertThresholdPctState = MutableStateFlow(
+        DEFAULT_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT
+    )
+    val sixHourBatteryAlertThresholdPctState: StateFlow<Float> =
+        _sixHourBatteryAlertThresholdPctState.asStateFlow()
+
+    private val _dailyBatteryDrainThresholdPctState = MutableStateFlow(
+        DEFAULT_DAILY_BATTERY_DRAIN_THRESHOLD_PCT
+    )
+    val dailyBatteryDrainThresholdPctState: StateFlow<Float> =
+        _dailyBatteryDrainThresholdPctState.asStateFlow()
+
+    private val _softPowerThresholdNotificationEnabledState = MutableStateFlow(
+        DEFAULT_SOFT_POWER_THRESHOLD_NOTIFICATION_ENABLED
+    )
+    val softPowerThresholdNotificationEnabledState: StateFlow<Boolean> =
+        _softPowerThresholdNotificationEnabledState.asStateFlow()
+
+    private val _softPowerNotificationThresholdPctState = MutableStateFlow(
+        DEFAULT_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT
+    )
+    val softPowerNotificationThresholdPctState: StateFlow<Float> =
+        _softPowerNotificationThresholdPctState.asStateFlow()
+
+    private val _listeningWaveformThemeState = MutableStateFlow(ListeningWaveformTheme.HARMONIC_BARS)
+    val listeningWaveformThemeState: StateFlow<ListeningWaveformTheme> = _listeningWaveformThemeState.asStateFlow()
 
     private val settingsIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -1471,14 +1561,29 @@ object AppSettingsManager {
         return _keywordDictionaryRules.value
     }
 
+    fun getKeywordDictionaryTombstones(context: Context): Map<String, Long> {
+        ensureInitialized(context)
+        return _keywordDictionaryTombstones.value
+    }
+
     fun saveKeywordDictionaryRules(
         context: Context,
-        rules: List<com.example.voice.KeywordDictionaryRule>
+        rules: List<com.example.voice.KeywordDictionaryRule>,
+        tombstones: Map<String, Long> = _keywordDictionaryTombstones.value,
+        scheduleCloudSync: Boolean = true
     ) {
         ensureInitialized(context)
-        val json = com.example.voice.KeywordDictionaryEngine.rulesToJson(rules)
-        _keywordDictionaryRules.value = rules
-        prefs(context).edit().putString(KEY_KEYWORD_DICTIONARY_RULES, json).apply()
+        val activeOnly = rules.filter { !it.isDeleted }
+        val json = com.example.voice.KeywordDictionaryEngine.rulesToJson(activeOnly)
+        val tombJson = org.json.JSONObject().apply {
+            tombstones.forEach { (id, ts) -> put(id, ts) }
+        }.toString()
+        _keywordDictionaryRules.value = activeOnly
+        _keywordDictionaryTombstones.value = tombstones
+        prefs(context).edit()
+            .putString(KEY_KEYWORD_DICTIONARY_RULES, json)
+            .putString(KEY_KEYWORD_DICTIONARY_TOMBSTONES, tombJson)
+            .apply()
         val appCtx = context.applicationContext ?: context
         settingsIoScope.launch {
             runCatching {
@@ -1487,20 +1592,44 @@ object AppSettingsManager {
                 }
             }
         }
+        if (scheduleCloudSync) {
+            com.example.voice.WakeAndKeywordCloudSyncEngine.scheduleSyncAfterLocalEdit(
+                context = appCtx,
+                reason = "keyword_dictionary_edit"
+            )
+        }
+    }
+
+    fun replaceMergedKeywordDictionaryState(
+        context: Context,
+        activeRules: List<com.example.voice.KeywordDictionaryRule>,
+        tombstones: Map<String, Long>
+    ) {
+        saveKeywordDictionaryRules(
+            context = context,
+            rules = activeRules,
+            tombstones = tombstones,
+            scheduleCloudSync = false
+        )
     }
 
     fun upsertKeywordDictionaryRule(
         context: Context,
         rule: com.example.voice.KeywordDictionaryRule
     ): List<com.example.voice.KeywordDictionaryRule> {
+        val nowMs = System.currentTimeMillis()
+        val stamped = rule.copy(updatedAtMs = nowMs, isDeleted = false)
         val current = getKeywordDictionaryRules(context).toMutableList()
-        val idx = current.indexOfFirst { it.id == rule.id }
+        val idx = current.indexOfFirst { it.id == stamped.id }
         if (idx >= 0) {
-            current[idx] = rule
+            current[idx] = stamped
         } else {
-            current.add(0, rule)
+            current.add(0, stamped)
         }
-        saveKeywordDictionaryRules(context, current)
+        val cleanTombstones = _keywordDictionaryTombstones.value.toMutableMap().apply {
+            remove(stamped.id)
+        }
+        saveKeywordDictionaryRules(context, current, cleanTombstones, scheduleCloudSync = true)
         return current
     }
 
@@ -1508,8 +1637,12 @@ object AppSettingsManager {
         context: Context,
         ruleId: String
     ): List<com.example.voice.KeywordDictionaryRule> {
+        val nowMs = System.currentTimeMillis()
         val updated = getKeywordDictionaryRules(context).filterNot { it.id == ruleId }
-        saveKeywordDictionaryRules(context, updated)
+        val updatedTombstones = _keywordDictionaryTombstones.value.toMutableMap().apply {
+            put(ruleId, nowMs)
+        }
+        saveKeywordDictionaryRules(context, updated, updatedTombstones, scheduleCloudSync = true)
         return updated
     }
 
@@ -1518,10 +1651,11 @@ object AppSettingsManager {
         ruleId: String,
         enabled: Boolean
     ): List<com.example.voice.KeywordDictionaryRule> {
+        val nowMs = System.currentTimeMillis()
         val updated = getKeywordDictionaryRules(context).map { rule ->
-            if (rule.id == ruleId) rule.copy(isEnabled = enabled) else rule
+            if (rule.id == ruleId) rule.copy(isEnabled = enabled, updatedAtMs = nowMs) else rule
         }
-        saveKeywordDictionaryRules(context, updated)
+        saveKeywordDictionaryRules(context, updated, _keywordDictionaryTombstones.value, scheduleCloudSync = true)
         return updated
     }
 
@@ -1532,23 +1666,24 @@ object AppSettingsManager {
     ) {
         val updated = getKeywordDictionaryRules(context).map { rule ->
             if (rule.id == ruleId) {
-                rule.copy(hitCount = rule.hitCount + 1, lastTriggeredAtMs = nowMs)
+                rule.copy(hitCount = rule.hitCount + 1, lastTriggeredAtMs = nowMs, updatedAtMs = nowMs)
             } else {
                 rule
             }
         }
-        saveKeywordDictionaryRules(context, updated)
+        saveKeywordDictionaryRules(context, updated, _keywordDictionaryTombstones.value, scheduleCloudSync = true)
     }
 
     fun installDefaultKeywordDictionaryPresets(context: Context): List<com.example.voice.KeywordDictionaryRule> {
         val current = getKeywordDictionaryRules(context)
         val existingIds = current.map { it.id }.toSet()
         val existingTerms = current.map { it.keyword.trim().lowercase(java.util.Locale.US) }.toSet()
+        val nowMs = System.currentTimeMillis()
         val additions = com.example.voice.KeywordDictionaryEngine.buildDefaultPresetRules().filter { preset ->
             preset.id !in existingIds && preset.keyword.trim().lowercase(java.util.Locale.US) !in existingTerms
-        }
+        }.map { it.copy(createdAtMs = nowMs, updatedAtMs = nowMs) }
         val merged = current + additions
-        saveKeywordDictionaryRules(context, merged)
+        saveKeywordDictionaryRules(context, merged, _keywordDictionaryTombstones.value, scheduleCloudSync = true)
         return merged
     }
 
@@ -1588,6 +1723,11 @@ object AppSettingsManager {
                 ?.takeIf { it.isNotBlank() }
                 ?: DEFAULT_CUSTOM_WAKE_WORD_PHRASE
             _customWakeWordPhrase.value = savedWakePhrase
+            val savedTargetChatId = sp.getLong(KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID, -1L).takeIf { it > 0L }
+            _customWakeWordTargetChatId.value = savedTargetChatId
+            _customWakeWordTargetChatTitle.value = sp.getString(KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_TITLE, null)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
             val savedWakeSensitivity = sp.getFloat(
                 KEY_CUSTOM_WAKE_WORD_SENSITIVITY,
                 DEFAULT_CUSTOM_WAKE_WORD_SENSITIVITY
@@ -1802,6 +1942,78 @@ object AppSettingsManager {
             )
             _keywordDictionaryRules.value = com.example.voice.KeywordDictionaryEngine.rulesFromJson(
                 sp.getString(KEY_KEYWORD_DICTIONARY_RULES, null)
+            ).filter { !it.isDeleted }
+            _keywordDictionaryTombstones.value = runCatching {
+                val raw = sp.getString(KEY_KEYWORD_DICTIONARY_TOMBSTONES, null)
+                if (raw.isNullOrBlank()) emptyMap()
+                else org.json.JSONObject(raw).let { obj ->
+                    buildMap {
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            put(k, obj.optLong(k, 0L))
+                        }
+                    }
+                }
+            }.getOrDefault(emptyMap())
+            val savedSamplingMode = AdaptiveSamplingMode.fromName(
+                sp.getString(KEY_ADAPTIVE_SAMPLING_MODE, AdaptiveSamplingMode.BALANCED_ADAPTIVE.name)
+            )
+            _adaptiveSamplingModeState.value = savedSamplingMode
+            val savedAdaptiveSensitivity = sp.getFloat(
+                KEY_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD,
+                DEFAULT_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD
+            ).coerceIn(
+                MIN_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD,
+                MAX_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD
+            )
+            _adaptiveBackgroundSensitivityThresholdState.value = savedAdaptiveSensitivity
+            val savedSmartBatterySaver = sp.getBoolean(
+                KEY_SMART_BATTERY_SAVER_ENABLED,
+                DEFAULT_SMART_BATTERY_SAVER_ENABLED
+            )
+            _smartBatterySaverEnabledState.value = savedSmartBatterySaver
+            val savedAggressiveSampling = sp.getBoolean(
+                KEY_AGGRESSIVE_BACKGROUND_SAMPLING_ENABLED,
+                DEFAULT_AGGRESSIVE_BACKGROUND_SAMPLING_ENABLED
+            )
+            _aggressiveBackgroundSamplingEnabledState.value = savedAggressiveSampling
+            val savedAdaptivePaused = sp.getBoolean(
+                KEY_ADAPTIVE_BACKGROUND_SAMPLING_PAUSED,
+                DEFAULT_ADAPTIVE_BACKGROUND_SAMPLING_PAUSED
+            )
+            _adaptiveBackgroundSamplingPausedState.value = savedAdaptivePaused
+            _sixHourBatteryAlertThresholdPctState.value = sp.getFloat(
+                KEY_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT,
+                DEFAULT_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT
+            ).coerceIn(
+                MIN_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT,
+                MAX_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT
+            )
+            _dailyBatteryDrainThresholdPctState.value = sp.getFloat(
+                KEY_DAILY_BATTERY_DRAIN_THRESHOLD_PCT,
+                DEFAULT_DAILY_BATTERY_DRAIN_THRESHOLD_PCT
+            ).coerceIn(
+                MIN_DAILY_BATTERY_DRAIN_THRESHOLD_PCT,
+                MAX_DAILY_BATTERY_DRAIN_THRESHOLD_PCT
+            )
+            _softPowerThresholdNotificationEnabledState.value = sp.getBoolean(
+                KEY_SOFT_POWER_THRESHOLD_NOTIFICATION_ENABLED,
+                DEFAULT_SOFT_POWER_THRESHOLD_NOTIFICATION_ENABLED
+            )
+            _softPowerNotificationThresholdPctState.value = sp.getFloat(
+                KEY_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT,
+                DEFAULT_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT
+            ).coerceIn(
+                MIN_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT,
+                MAX_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT
+            )
+            com.example.voice.WakeWordVoiceService.setAdaptiveSamplingMode(savedSamplingMode, context)
+            com.example.voice.WakeWordVoiceService.setAdaptiveBackgroundSensitivityThreshold(savedAdaptiveSensitivity, context)
+            com.example.voice.WakeWordVoiceService.setAggressiveBackgroundSamplingEnabled(savedAggressiveSampling, context)
+            com.example.voice.WakeWordVoiceService.setAdaptiveBackgroundSamplingPaused(savedAdaptivePaused, context)
+            _listeningWaveformThemeState.value = ListeningWaveformTheme.fromName(
+                sp.getString(KEY_LISTENING_WAVEFORM_THEME, ListeningWaveformTheme.HARMONIC_BARS.name)
             )
             val savedStartupLock = sp.getBoolean(KEY_REQUIRE_STARTUP_LOCK, false)
             val savedVaultLock = sp.getBoolean(KEY_REQUIRE_VAULT_LOCK, false)
@@ -2451,6 +2663,133 @@ object AppSettingsManager {
         return _screenOffBatterySaverEnabled.value
     }
 
+    fun setAdaptiveSamplingMode(context: Context, mode: AdaptiveSamplingMode) {
+        ensureInitialized(context)
+        _adaptiveSamplingModeState.value = mode
+        prefs(context).edit().putString(KEY_ADAPTIVE_SAMPLING_MODE, mode.name).apply()
+        com.example.voice.WakeWordVoiceService.setAdaptiveSamplingMode(mode, context)
+    }
+
+    fun setAdaptiveBackgroundSensitivityThreshold(context: Context, threshold: Float): Float {
+        ensureInitialized(context)
+        val clamped = threshold.coerceIn(
+            MIN_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD,
+            MAX_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD
+        )
+        _adaptiveBackgroundSensitivityThresholdState.value = clamped
+        prefs(context).edit().putFloat(KEY_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD, clamped).apply()
+        com.example.voice.WakeWordVoiceService.setAdaptiveBackgroundSensitivityThreshold(clamped, context)
+        return clamped
+    }
+
+    fun getAdaptiveBackgroundSensitivityThreshold(context: Context): Float {
+        ensureInitialized(context)
+        return _adaptiveBackgroundSensitivityThresholdState.value
+    }
+
+    fun setSmartBatterySaverEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _smartBatterySaverEnabledState.value = enabled
+        prefs(context).edit().putBoolean(KEY_SMART_BATTERY_SAVER_ENABLED, enabled).apply()
+        runCatching {
+            com.example.voice.BatterySaverMonitorWorker.evaluateAndApplyBatteryState(context)
+        }
+    }
+
+    fun isSmartBatterySaverEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _smartBatterySaverEnabledState.value
+    }
+
+    fun setAggressiveBackgroundSamplingEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _aggressiveBackgroundSamplingEnabledState.value = enabled
+        prefs(context).edit().putBoolean(KEY_AGGRESSIVE_BACKGROUND_SAMPLING_ENABLED, enabled).apply()
+        com.example.voice.WakeWordVoiceService.setAggressiveBackgroundSamplingEnabled(enabled, context)
+    }
+
+    fun isAggressiveBackgroundSamplingEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _aggressiveBackgroundSamplingEnabledState.value
+    }
+
+    fun setAdaptiveBackgroundSamplingPaused(context: Context, paused: Boolean) {
+        ensureInitialized(context)
+        _adaptiveBackgroundSamplingPausedState.value = paused
+        prefs(context).edit().putBoolean(KEY_ADAPTIVE_BACKGROUND_SAMPLING_PAUSED, paused).apply()
+        com.example.voice.WakeWordVoiceService.setAdaptiveBackgroundSamplingPaused(paused, context)
+    }
+
+    fun isAdaptiveBackgroundSamplingPaused(context: Context): Boolean {
+        ensureInitialized(context)
+        return _adaptiveBackgroundSamplingPausedState.value
+    }
+
+    fun setSixHourBatteryAlertThresholdPct(context: Context, thresholdPct: Float): Float {
+        ensureInitialized(context)
+        val clamped = thresholdPct.coerceIn(
+            MIN_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT,
+            MAX_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT
+        )
+        _sixHourBatteryAlertThresholdPctState.value = clamped
+        prefs(context).edit().putFloat(KEY_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT, clamped).apply()
+        return clamped
+    }
+
+    fun getSixHourBatteryAlertThresholdPct(context: Context): Float {
+        ensureInitialized(context)
+        return _sixHourBatteryAlertThresholdPctState.value
+    }
+
+    fun setDailyBatteryDrainThresholdPct(context: Context, thresholdPct: Float): Float {
+        ensureInitialized(context)
+        val clamped = thresholdPct.coerceIn(
+            MIN_DAILY_BATTERY_DRAIN_THRESHOLD_PCT,
+            MAX_DAILY_BATTERY_DRAIN_THRESHOLD_PCT
+        )
+        _dailyBatteryDrainThresholdPctState.value = clamped
+        prefs(context).edit().putFloat(KEY_DAILY_BATTERY_DRAIN_THRESHOLD_PCT, clamped).apply()
+        return clamped
+    }
+
+    fun getDailyBatteryDrainThresholdPct(context: Context): Float {
+        ensureInitialized(context)
+        return _dailyBatteryDrainThresholdPctState.value
+    }
+
+    fun setSoftPowerThresholdNotificationEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _softPowerThresholdNotificationEnabledState.value = enabled
+        prefs(context).edit().putBoolean(KEY_SOFT_POWER_THRESHOLD_NOTIFICATION_ENABLED, enabled).apply()
+    }
+
+    fun isSoftPowerThresholdNotificationEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _softPowerThresholdNotificationEnabledState.value
+    }
+
+    fun setSoftPowerNotificationThresholdPct(context: Context, thresholdPct: Float): Float {
+        ensureInitialized(context)
+        val clamped = thresholdPct.coerceIn(
+            MIN_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT,
+            MAX_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT
+        )
+        _softPowerNotificationThresholdPctState.value = clamped
+        prefs(context).edit().putFloat(KEY_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT, clamped).apply()
+        return clamped
+    }
+
+    fun getSoftPowerNotificationThresholdPct(context: Context): Float {
+        ensureInitialized(context)
+        return _softPowerNotificationThresholdPctState.value
+    }
+
+    fun setListeningWaveformTheme(context: Context, theme: ListeningWaveformTheme) {
+        ensureInitialized(context)
+        _listeningWaveformThemeState.value = theme
+        prefs(context).edit().putString(KEY_LISTENING_WAVEFORM_THEME, theme.name).apply()
+    }
+
     /**
      * Enables or disables the global offline Room-backed queueing mechanism (`'Offline Cache'` mode
      * when `true`, `'Online Sync'` mode when `false`).
@@ -2922,24 +3261,60 @@ object AppSettingsManager {
         context: Context,
         phrase: String,
         chatId: Long? = null,
-        sensitivity: Float = com.example.voice.WakeWordVoiceService.DEFAULT_CUSTOM_WAKE_SENSITIVITY
+        sensitivity: Float = com.example.voice.WakeWordVoiceService.DEFAULT_CUSTOM_WAKE_SENSITIVITY,
+        chatTitle: String? = null
     ): String {
         ensureInitialized(context)
         val sanitized = phrase.trim().ifBlank { DEFAULT_CUSTOM_WAKE_WORD_PHRASE }
         val coercedSensitivity = sensitivity.coerceIn(0.50f, 0.98f)
-        prefs(context).edit()
+        val validChatId = chatId?.takeIf { it > 0L }
+        val cleanTitle = chatTitle?.trim()?.takeIf { it.isNotBlank() }
+        val editor = prefs(context).edit()
             .putString(KEY_CUSTOM_WAKE_WORD_PHRASE, sanitized)
             .putFloat(KEY_CUSTOM_WAKE_WORD_SENSITIVITY, coercedSensitivity)
-            .apply()
+        if (validChatId != null) {
+            editor.putLong(KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID, validChatId)
+            _customWakeWordTargetChatId.value = validChatId
+            if (cleanTitle != null) {
+                editor.putString(KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_TITLE, cleanTitle)
+                _customWakeWordTargetChatTitle.value = cleanTitle
+            }
+        } else if (chatId == -1L) {
+            editor.remove(KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID)
+            editor.remove(KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_TITLE)
+            _customWakeWordTargetChatId.value = null
+            _customWakeWordTargetChatTitle.value = null
+        }
+        editor.apply()
         _customWakeWordPhrase.value = sanitized
         _customWakeWordSensitivity.value = coercedSensitivity
         com.example.voice.WakeWordVoiceService.setCustomWakeWord(
             phrase = sanitized,
-            chatId = chatId,
+            chatId = validChatId ?: _customWakeWordTargetChatId.value,
             sensitivity = coercedSensitivity,
             context = context
         )
         return sanitized
+    }
+
+    fun getCustomWakeWordTargetChatId(context: Context): Long? {
+        ensureInitialized(context)
+        val stored = prefs(context).getLong(KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID, -1L).takeIf { it > 0L }
+        if (stored != _customWakeWordTargetChatId.value) {
+            _customWakeWordTargetChatId.value = stored
+        }
+        return _customWakeWordTargetChatId.value
+    }
+
+    fun getCustomWakeWordTargetChatTitle(context: Context): String? {
+        ensureInitialized(context)
+        val stored = prefs(context).getString(KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_TITLE, null)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        if (stored != _customWakeWordTargetChatTitle.value) {
+            _customWakeWordTargetChatTitle.value = stored
+        }
+        return _customWakeWordTargetChatTitle.value
     }
 
     /**
@@ -2995,7 +3370,7 @@ object AppSettingsManager {
      * Resets the custom wake word phrase in [SharedPreferences] back to [DEFAULT_CUSTOM_WAKE_WORD_PHRASE] ("Hey Gemini").
      */
     fun resetCustomWakeWordPhrase(context: Context): String {
-        return saveCustomWakeWordPhrase(context, DEFAULT_CUSTOM_WAKE_WORD_PHRASE)
+        return saveCustomWakeWordPhrase(context, DEFAULT_CUSTOM_WAKE_WORD_PHRASE, chatId = -1L)
     }
 
     /**
@@ -5037,6 +5412,76 @@ enum class DazzlerWaveIntensity(
         }
     }
 }
+
+enum class AdaptiveSamplingMode(
+    val displayLabel: String,
+    val description: String,
+    val backgroundStride: Int,
+    val backgroundPollingMs: Long
+) {
+    BALANCED_ADAPTIVE(
+        displayLabel = "Balanced Adaptive",
+        description = "Foreground 1/1 @ 60ms • Background throttles to 1/3 PCM frames @ 220ms",
+        backgroundStride = 3,
+        backgroundPollingMs = 220L
+    ),
+    ULTRA_BATTERY_SAVER(
+        displayLabel = "Ultra Battery Saver",
+        description = "Background & screen-off throttle to 1/5 PCM frames @ 450ms for max standby",
+        backgroundStride = 5,
+        backgroundPollingMs = 450L
+    ),
+    LOW_LATENCY_READY(
+        displayLabel = "Low-Latency Ready",
+        description = "Keep 1/1 PCM analysis on active screens; light 1/2 stride in background",
+        backgroundStride = 2,
+        backgroundPollingMs = 110L
+    );
+
+    companion object {
+        fun fromName(raw: String?): AdaptiveSamplingMode {
+            if (raw.isNullOrBlank()) return BALANCED_ADAPTIVE
+            val clean = raw.trim()
+            return entries.firstOrNull {
+                it.name.equals(clean, ignoreCase = true) ||
+                    it.displayLabel.equals(clean, ignoreCase = true)
+            } ?: BALANCED_ADAPTIVE
+        }
+    }
+}
+
+enum class ListeningWaveformTheme(
+    val displayLabel: String,
+    val description: String
+) {
+    HARMONIC_BARS("Harmonic Bars", "Classic Gemi multi-band equalizer bars with glowing caps"),
+    NEON_PULSE_WAVE("Neon Pulse Wave", "Dual phase-shifted neon sine pulse oscillations"),
+    SIGNAL_LINE("Signal Line", "Crisp single-line voice-activation trace with soft horizon glow"),
+    AURORA_RIBBON("Aurora Ribbon", "Fluid layered aurora ribbon waves synced to voice RMS"),
+    SPECTRUM_DOTS("Spectrum Dots", "Particle frequency matrix dancing across octaves"),
+    TACTICAL_SONAR("Tactical Sonar", "Concentric radar telemetry rings & signal core");
+
+    companion object {
+        fun fromName(raw: String?): ListeningWaveformTheme {
+            if (raw.isNullOrBlank()) return HARMONIC_BARS
+            val clean = raw.trim()
+            entries.firstOrNull {
+                it.name.equals(clean, ignoreCase = true) ||
+                    it.displayLabel.equals(clean, ignoreCase = true)
+            }?.let { return it }
+            return when {
+                clean.equals("pulse", ignoreCase = true) -> NEON_PULSE_WAVE
+                clean.equals("line", ignoreCase = true) -> SIGNAL_LINE
+                clean.equals("aurora", ignoreCase = true) -> AURORA_RIBBON
+                clean.equals("bars", ignoreCase = true) -> HARMONIC_BARS
+                clean.equals("dots", ignoreCase = true) -> SPECTRUM_DOTS
+                clean.equals("sonar", ignoreCase = true) -> TACTICAL_SONAR
+                else -> HARMONIC_BARS
+            }
+        }
+    }
+}
+
 
 
 

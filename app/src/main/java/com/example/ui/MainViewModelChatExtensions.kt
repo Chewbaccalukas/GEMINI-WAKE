@@ -841,6 +841,14 @@ fun MainViewModel.sendMessage(
             lastSentWakeMessageChatId = immediateChatId
             lastSentWakeMessageAtMs = checkNowMs
             _pendingWakeQuery.value = null
+            com.example.analytics.WakeAndCommandAnalyticsManager.recordCommandExecution(
+                context = getApplication(),
+                commandText = trimmed,
+                actionSummary = if (immediateChatId > 0L) "Voice Prompt -> Chat #$immediateChatId" else "Voice Prompt",
+                routeOrTarget = if (immediateChatId > 0L) "chat/$immediateChatId" else "chat",
+                matchedWakePhrase = activeWakeWords.firstOrNull().orEmpty(),
+                success = true
+            )
         }
         detectContextualReminderInMessage(immediateChatId, trimmed)
     }

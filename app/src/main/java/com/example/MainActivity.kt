@@ -71,6 +71,14 @@ import com.example.ui.theme.AppTheme
 import com.example.ui.theme.GeminiWakeTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Settings
 import kotlinx.coroutines.launch
 import com.example.importer.FileProcessingService
 import com.example.ui.components.AudioPermissionRationaleDialog
@@ -95,6 +103,9 @@ sealed class Screen {
     object TasksWindow : Screen()
     object RedditPostStudio : Screen()
     object RedditWatchedPosts : Screen()
+    object HapticManager : Screen()
+    object GeneralHapticElements : Screen()
+    object AnalyticsDashboard : Screen()
     data class Chat(val chatId: Long) : Screen()
 
     companion object {
@@ -129,6 +140,12 @@ object AppRoutes {
     const val TASKS = "tasks"
     const val REDDIT_STUDIO = "reddit_studio"
     const val REDDIT_WATCHER = "reddit_watcher"
+    const val HAPTIC_MANAGER = "settings/haptic_manager"
+    const val HAPTIC_MANAGER_ALT = "haptic_manager"
+    const val GENERAL_HAPTIC_ELEMENTS = "settings/general_haptic_elements"
+    const val ANALYTICS_DASHBOARD = "analytics_dashboard"
+    const val ANALYTICS_DASHBOARD_ALT = "analytics"
+    const val SETTINGS_ANALYTICS = "settings/analytics"
 
     fun isValidRoute(route: String?): Boolean {
         val clean = route?.trim() ?: return false
@@ -158,7 +175,13 @@ object AppRoutes {
                 clean == CLOUD_VAULT ||
                 clean == TASKS ||
                 clean == REDDIT_STUDIO ||
-                clean == REDDIT_WATCHER -> true
+                clean == REDDIT_WATCHER ||
+                clean == HAPTIC_MANAGER ||
+                clean == HAPTIC_MANAGER_ALT ||
+                clean == GENERAL_HAPTIC_ELEMENTS ||
+                clean == ANALYTICS_DASHBOARD ||
+                clean == ANALYTICS_DASHBOARD_ALT ||
+                clean == SETTINGS_ANALYTICS -> true
             clean.startsWith(CHAT_PREFIX) -> {
                 val id = clean.removePrefix(CHAT_PREFIX).toLongOrNull()
                 id != null && id > 0L
@@ -183,6 +206,9 @@ object AppRoutes {
         is Screen.TasksWindow -> TASKS
         is Screen.RedditPostStudio -> REDDIT_STUDIO
         is Screen.RedditWatchedPosts -> REDDIT_WATCHER
+        is Screen.HapticManager -> HAPTIC_MANAGER
+        is Screen.GeneralHapticElements -> GENERAL_HAPTIC_ELEMENTS
+        is Screen.AnalyticsDashboard -> ANALYTICS_DASHBOARD
         is Screen.Chat -> "$CHAT_PREFIX$chatId"
     }
 }
@@ -251,8 +277,17 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
 
         setContent {
+            val rootComposeView = androidx.compose.ui.platform.LocalView.current
+            DisposableEffect(rootComposeView) {
+                com.example.haptics.HapticFeedbackManager.initContext(this@MainActivity.applicationContext)
+                com.example.haptics.HapticFeedbackManager.attachActiveView(rootComposeView)
+                onDispose {
+                    com.example.haptics.HapticFeedbackManager.attachActiveView(null)
+                }
+            }
             val appTheme by viewModel.appTheme.collectAsStateWithLifecycle()
             val appColorPalette by viewModel.appColorPalette.collectAsStateWithLifecycle()
+            val themeCustomizationState by com.example.ui.theme.ThemePreferenceRepository.themeState.collectAsStateWithLifecycle()
             val currentChat by viewModel.currentChat.collectAsStateWithLifecycle()
             val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
 
@@ -261,6 +296,34 @@ class MainActivity : FragmentActivity() {
                 activeChatTheme
             } else {
                 appTheme
+            }
+
+            val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val isDarkEffective = when (effectiveTheme) {
+                AppTheme.LIGHT -> false
+                AppTheme.DARK -> true
+                AppTheme.SYSTEM -> isSystemDark
+            }
+
+            LaunchedEffect(themeCustomizationState.paletteId, isDarkEffective) {
+                val barArgb = android.graphics.Color.argb(
+                    255,
+                    (themeCustomizationState.palette.systemBarColor.red * 255f).toInt(),
+                    (themeCustomizationState.palette.systemBarColor.green * 255f).toInt(),
+                    (themeCustomizationState.palette.systemBarColor.blue * 255f).toInt()
+                )
+                val barStyle = if (isDarkEffective) {
+                    androidx.activity.SystemBarStyle.dark(barArgb)
+                } else {
+                    androidx.activity.SystemBarStyle.light(
+                        scrim = android.graphics.Color.TRANSPARENT,
+                        darkScrim = barArgb
+                    )
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle
+                )
             }
 
             LaunchedEffect(currentScreen) {
@@ -272,7 +335,8 @@ class MainActivity : FragmentActivity() {
 
             GeminiWakeTheme(
                 appTheme = effectiveTheme,
-                colorPalette = appColorPalette
+                colorPalette = appColorPalette,
+                themeCustomizationState = themeCustomizationState
             ) {
                 val authFlow = remember { GoogleAuthManager.observeAuthState() }
                 val managerUser by authFlow.collectAsStateWithLifecycle(
@@ -303,13 +367,33 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                         runCatching {
+                            com.example.ui.theme.ThemePreferenceRepository.ensureInitialized(
+                                this@MainActivity.applicationContext
+                            )
+                        }
+                        runCatching {
+                            com.example.haptics.HapticLightPreferenceRepository.ensureInitialized(
+                                this@MainActivity.applicationContext
+                            )
+                        }
+                        runCatching {
                             com.example.tracker.ProgrammableTrackerManager.ensureInitialized(
+                                this@MainActivity.applicationContext
+                            )
+                        }
+                        runCatching {
+                            com.example.voice.HardwareShortcutManager.ensureInitialized(
                                 this@MainActivity.applicationContext
                             )
                         }
                     }
                     if (currentUser == null) {
                         runCatching { GoogleAuthManager.attemptAutoSignIn(this@MainActivity) }
+                    }
+                }
+                LaunchedEffect(Unit) {
+                    com.example.voice.BatterySaverMonitorWorker.smartBatterySaverToastEvent.collect { toastMessage ->
+                        Toast.makeText(this@MainActivity, toastMessage, Toast.LENGTH_SHORT).show()
                     }
                 }
                 LaunchedEffect(isFirstFrameRendered, currentUser?.uid) {
@@ -367,8 +451,104 @@ class MainActivity : FragmentActivity() {
                             )
                         } else {
                             androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                val useTabletNavigationRail = maxWidth >= 600.dp
+                                val activeRailChatId by viewModel.currentChatId.collectAsStateWithLifecycle()
                                 androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
                                     androidx.compose.foundation.layout.Row(modifier = Modifier.fillMaxSize()) {
+                                        if (useTabletNavigationRail) {
+                                            androidx.compose.material3.NavigationRail(
+                                                modifier = Modifier
+                                                    .statusBarsPadding()
+                                                    .navigationBarsPadding()
+                                                    .testTag("tablet_navigation_rail"),
+                                                header = {
+                                                    androidx.compose.material3.IconButton(
+                                                        onClick = { com.example.ui.components.GlobalDrawerController.openLeftNavDrawer() },
+                                                        modifier = Modifier.testTag("rail_nav_menu")
+                                                    ) {
+                                                        androidx.compose.material3.Icon(
+                                                            imageVector = Icons.Default.Menu,
+                                                            contentDescription = "Open navigation menu"
+                                                        )
+                                                    }
+                                                }
+                                            ) {
+                                                androidx.compose.material3.NavigationRailItem(
+                                                    selected = currentScreen is Screen.Home,
+                                                    onClick = { viewModel.navigateToScreen(Screen.Home) },
+                                                    icon = {
+                                                        androidx.compose.material3.Icon(
+                                                            imageVector = Icons.Default.Home,
+                                                            contentDescription = "Home"
+                                                        )
+                                                    },
+                                                    label = { Text("Home") },
+                                                    modifier = Modifier.testTag("rail_nav_home")
+                                                )
+                                                if (activeRailChatId != null && activeRailChatId!! > 0L) {
+                                                    androidx.compose.material3.NavigationRailItem(
+                                                        selected = currentScreen is Screen.Chat,
+                                                        onClick = { viewModel.navigateToScreen(Screen.Chat(activeRailChatId!!)) },
+                                                        icon = {
+                                                            androidx.compose.material3.Icon(
+                                                                imageVector = Icons.AutoMirrored.Filled.Chat,
+                                                                contentDescription = "Chat"
+                                                            )
+                                                        },
+                                                        label = { Text("Chat") },
+                                                        modifier = Modifier.testTag("rail_nav_chat")
+                                                    )
+                                                }
+                                                androidx.compose.material3.NavigationRailItem(
+                                                    selected = currentScreen is Screen.AnalyticsDashboard,
+                                                    onClick = { viewModel.navigateToScreen(Screen.AnalyticsDashboard) },
+                                                    icon = {
+                                                        androidx.compose.material3.Icon(
+                                                            imageVector = Icons.Default.Analytics,
+                                                            contentDescription = "Analytics"
+                                                        )
+                                                    },
+                                                    label = { Text("Analytics") },
+                                                    modifier = Modifier.testTag("rail_nav_analytics")
+                                                )
+                                                androidx.compose.material3.NavigationRailItem(
+                                                    selected = currentScreen is Screen.WakeWordSettings,
+                                                    onClick = { viewModel.navigateToScreen(Screen.WakeWordSettings) },
+                                                    icon = {
+                                                        androidx.compose.material3.Icon(
+                                                            imageVector = Icons.Default.RecordVoiceOver,
+                                                            contentDescription = "Wake"
+                                                        )
+                                                    },
+                                                    label = { Text("Wake") },
+                                                    modifier = Modifier.testTag("rail_nav_wake")
+                                                )
+                                                androidx.compose.material3.NavigationRailItem(
+                                                    selected = currentScreen is Screen.History || currentScreen is Screen.VoiceInteractionHistory,
+                                                    onClick = { viewModel.navigateToScreen(Screen.History) },
+                                                    icon = {
+                                                        androidx.compose.material3.Icon(
+                                                            imageVector = Icons.Default.History,
+                                                            contentDescription = "History"
+                                                        )
+                                                    },
+                                                    label = { Text("History") },
+                                                    modifier = Modifier.testTag("rail_nav_history")
+                                                )
+                                                androidx.compose.material3.NavigationRailItem(
+                                                    selected = currentScreen is Screen.Settings,
+                                                    onClick = { viewModel.navigateToScreen(Screen.Settings) },
+                                                    icon = {
+                                                        androidx.compose.material3.Icon(
+                                                            imageVector = Icons.Default.Settings,
+                                                            contentDescription = "Settings"
+                                                        )
+                                                    },
+                                                    label = { Text("Settings") },
+                                                    modifier = Modifier.testTag("rail_nav_settings")
+                                                )
+                                            }
+                                        }
                                         androidx.compose.foundation.layout.Column(
                                             modifier = Modifier
                                                 .weight(1f)
@@ -607,6 +787,18 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        val shortcutConfig = com.example.voice.HardwareShortcutManager.getConfig(this)
+        if (shortcutConfig.matchesKeyEvent(event)) {
+            val comboLabel = "${shortcutConfig.formattedComboLabel()} (In-App Key)"
+            val callback = WakeWordVoiceService.onHardwareShortcutVoiceCaptureRequested
+            if (callback != null) {
+                callback.invoke(comboLabel)
+            } else {
+                com.example.voice.HardwareShortcutManager.recordTriggeredSource(comboLabel)
+                WakeWordVoiceService.startServiceSafely(this, WakeWordVoiceService.ACTION_START_VOICE_SERVICE)
+            }
+            return true
+        }
         when (keyCode) {
             android.view.KeyEvent.KEYCODE_MEDIA_PLAY,
             android.view.KeyEvent.KEYCODE_MEDIA_PAUSE,
@@ -683,6 +875,8 @@ class MainActivity : FragmentActivity() {
         val action = intent.action
         if (action == android.content.Intent.ACTION_SEND ||
             action == android.content.Intent.ACTION_PROCESS_TEXT ||
+            action == android.content.Intent.ACTION_ASSIST ||
+            action == android.content.Intent.ACTION_VOICE_COMMAND ||
             action == com.example.coupler.GeminiCouplerBridge.TELLINOR_ACTION_PROJECT_COUPLER
         ) return true
         if (action == android.content.Intent.ACTION_VIEW && intent.data != null) return true
@@ -691,6 +885,7 @@ class MainActivity : FragmentActivity() {
             extras.getBoolean(com.example.studio.reddit.RedditReplyWatcherManager.EXTRA_OPEN_REDDIT_WATCHER, false) ||
             extras.getBoolean(com.example.util.ReplyNotificationHelper.EXTRA_VOICE_HEALTH_RETRY_LISTENING, false) ||
             extras.getBoolean(com.example.util.ReplyNotificationHelper.EXTRA_OPEN_VOICE_DIAGNOSTICS, false) ||
+            extras.getBoolean(com.example.voice.HardwareShortcutManager.EXTRA_HARDWARE_SHORTCUT_CAPTURE, false) ||
             extras.getLong(com.example.heartbeat.HeartbeatAlarmReceiver.EXTRA_TARGET_CHAT_ID, -1L) != -1L ||
             extras.getLong(com.example.reminder.ContextualReminderManager.EXTRA_REMINDER_CHAT_ID, -1L) != -1L ||
             extras.getLong(WakeWordVoiceService.EXTRA_WAKE_TARGET_CHAT_ID, -1L) != -1L ||
@@ -724,6 +919,13 @@ class MainActivity : FragmentActivity() {
             com.example.util.ReplyNotificationHelper.EXTRA_OPEN_VOICE_DIAGNOSTICS,
             false
         )
+        val hardwareShortcutCapture = intent.getBooleanExtra(
+            com.example.voice.HardwareShortcutManager.EXTRA_HARDWARE_SHORTCUT_CAPTURE,
+            false
+        )
+        val isAssistOrVoiceIntent =
+            intent.action == android.content.Intent.ACTION_ASSIST ||
+                intent.action == android.content.Intent.ACTION_VOICE_COMMAND
         val targetChatId = intent.getLongExtra(com.example.heartbeat.HeartbeatAlarmReceiver.EXTRA_TARGET_CHAT_ID, -1L)
         val reminderChatId = intent.getLongExtra(com.example.reminder.ContextualReminderManager.EXTRA_REMINDER_CHAT_ID, -1L)
         val wakeTargetChatId = intent.getLongExtra(WakeWordVoiceService.EXTRA_WAKE_TARGET_CHAT_ID, -1L)
@@ -733,6 +935,8 @@ class MainActivity : FragmentActivity() {
             openRedditWatcher ||
             retryVoiceHealthListening ||
             openVoiceHealthDiagnostics ||
+            hardwareShortcutCapture ||
+            isAssistOrVoiceIntent ||
             targetChatId != -1L ||
             reminderChatId != -1L ||
             wakeTargetChatId != -1L ||
@@ -744,6 +948,21 @@ class MainActivity : FragmentActivity() {
             (intent.action == android.content.Intent.ACTION_VIEW && intent.data != null)
         if (isOneShotPayload) {
             intent.putExtra("com.example.extra.INCOMING_INTENT_CONSUMED", true)
+        }
+        if (hardwareShortcutCapture || (isAssistOrVoiceIntent && com.example.voice.HardwareShortcutManager.getConfig(this).assistIntentEnabled)) {
+            val sourceLabel = if (hardwareShortcutCapture) {
+                "Quick Settings Tile / Hardware Shortcut"
+            } else {
+                "System Assist / Voice Key"
+            }
+            val callback = WakeWordVoiceService.onHardwareShortcutVoiceCaptureRequested
+            if (callback != null) {
+                callback.invoke(sourceLabel)
+            } else {
+                com.example.voice.HardwareShortcutManager.recordTriggeredSource(sourceLabel)
+                WakeWordVoiceService.startServiceSafely(this, WakeWordVoiceService.ACTION_START_VOICE_SERVICE)
+            }
+            return
         }
         if (retryVoiceHealthListening) {
             com.example.util.ReplyNotificationHelper.dismissVoiceHealthAlertNotification(this)
@@ -1017,11 +1236,6 @@ fun MainApp(
 
     // Buffered hot memory messages to prevent freezing
     val hotMessages by viewModel.hotMessages.collectAsStateWithLifecycle()
-    val allMessages = if (isFirstFrameRendered || currentScreen is Screen.History) {
-        viewModel.allMessages.collectAsStateWithLifecycle().value
-    } else {
-        emptyList()
-    }
     val bufferMetrics by viewModel.bufferMetrics.collectAsStateWithLifecycle()
     val relayServerState by viewModel.relayServerState.collectAsStateWithLifecycle()
     val nexusBridgeState by viewModel.nexusBridgeState.collectAsStateWithLifecycle()
@@ -1206,7 +1420,6 @@ fun MainApp(
     val permissionsResetCount by viewModel.permissionsResetCount.collectAsStateWithLifecycle()
     val permissionRationaleEnabled by viewModel.permissionRationaleEnabled.collectAsStateWithLifecycle()
     val webLinkHistory by viewModel.webLinkHistory.collectAsStateWithLifecycle()
-    val voiceCommandHistory by viewModel.voiceCommandHistory.collectAsStateWithLifecycle()
     val requiresAudioPermission by viewModel.requiresAudioPermission.collectAsStateWithLifecycle()
     val requiresNotificationPermission by viewModel.requiresNotificationPermission.collectAsStateWithLifecycle()
     val isPermissionGateDialogVisible by viewModel.isPermissionGateDialogVisible.collectAsStateWithLifecycle()
@@ -1521,38 +1734,31 @@ fun MainApp(
     }
 
     val navigateInApp: (Screen) -> Unit = { targetScreen ->
+        com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer()
+        com.example.ui.components.GlobalDrawerController.closeRightQuickActionDrawer()
         onNavigate(targetScreen)
     }
 
     // Consume voice navigation commands (such as "open chat", "open history", "show history", "voice history")
-    // purely in-memory via single-source AppRoutes without ever calling startActivity() or external intents.
+    // purely in-memory via single-source AppRouteRegistry without ever calling startActivity() or external intents.
     LaunchedEffect(pendingVoiceNavigationRoute) {
         val route = pendingVoiceNavigationRoute
         if (route != null) {
             // Immediately clear/consume pending state so it cannot re-trigger on resume or recomposition
             viewModel.consumePendingVoiceNavigationRoute()
             val cleanRoute = route.trim()
-            if (AppRoutes.isValidRoute(cleanRoute)) {
+            val resolvedFromRegistry = com.example.navigation.AppRouteRegistry.resolveRouteToScreen(
+                rawRoute = cleanRoute,
+                activeChatId = currentChatId
+            )
+            if (resolvedFromRegistry != null || AppRoutes.isValidRoute(cleanRoute)) {
                 showControlSheet = false
                 when {
-                    cleanRoute == AppRoutes.HISTORY -> navigateInApp(Screen.History)
-                    cleanRoute == AppRoutes.VOICE_INTERACTION_HISTORY -> navigateInApp(Screen.VoiceInteractionHistory)
-                    cleanRoute == AppRoutes.HOME -> navigateInApp(Screen.Home)
                     cleanRoute == AppRoutes.SETTINGS -> {
                         viewModel.setRequestedSettingsTab(com.example.ui.components.SettingsSectionTab.GENERAL_SETTINGS)
                         navigateInApp(Screen.Settings)
                     }
-                    cleanRoute == AppRoutes.WAKE_WORD_SETTINGS ||
-                        cleanRoute == AppRoutes.WAKE_WORD_SETTINGS_ALT -> navigateInApp(Screen.WakeWordSettings)
-                    cleanRoute == AppRoutes.WAKE_WORD_CALIBRATION ||
-                        cleanRoute == AppRoutes.WAKE_WORD_CALIBRATION_ALT -> navigateInApp(Screen.WakeWordCalibration)
-                    cleanRoute == AppRoutes.VOICE_BOOKMARKS ||
-                        cleanRoute == AppRoutes.VOICE_BOOKMARKS_ALT -> navigateInApp(Screen.VoiceBookmarksSettings)
-                    cleanRoute == AppRoutes.NEURAL_VOICES_SETTINGS ||
-                        cleanRoute == AppRoutes.NEURAL_VOICES_SETTINGS_ALT -> navigateInApp(Screen.NeuralVoicesSettings)
-                    cleanRoute == AppRoutes.CUSTOM_DICTATION_SETTINGS ||
-                        cleanRoute == AppRoutes.CUSTOM_DICTATION_SETTINGS_ALT -> navigateInApp(Screen.CustomDictationSettings)
-                    cleanRoute == AppRoutes.SETTINGS_DIAGNOSTICS -> {
+                    cleanRoute == AppRoutes.SETTINGS_DIAGNOSTICS || cleanRoute == "open_voice_diagnostics" -> {
                         viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
                         navigateInApp(Screen.Settings)
                     }
@@ -1565,12 +1771,6 @@ fun MainApp(
                         viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.KEYWORD_DICTIONARY)
                         navigateInApp(Screen.Settings)
                     }
-                    cleanRoute == AppRoutes.STUDIO -> navigateInApp(Screen.WakeWordStudio)
-                    cleanRoute == AppRoutes.DIAGNOSTICS -> navigateInApp(Screen.DiagnosticLog)
-                    cleanRoute == AppRoutes.CLOUD_VAULT -> navigateInApp(Screen.CloudBackupVault)
-                    cleanRoute == AppRoutes.TASKS -> navigateInApp(Screen.TasksWindow)
-                    cleanRoute == AppRoutes.REDDIT_STUDIO -> navigateInApp(Screen.RedditPostStudio)
-                    cleanRoute == AppRoutes.REDDIT_WATCHER -> navigateInApp(Screen.RedditWatchedPosts)
                     cleanRoute == AppRoutes.CHAT -> {
                         viewModel.guardChatNavigationOrTriggerEmptyState(
                             targetChatId = currentChatId,
@@ -1588,6 +1788,7 @@ fun MainApp(
                             navigateInApp(Screen.Chat(validId))
                         }
                     }
+                    resolvedFromRegistry != null -> navigateInApp(resolvedFromRegistry)
                 }
                 androidx.compose.runtime.withFrameNanos { }
                 viewModel.onVoiceNavigationDestinationCommitted(cleanRoute)
@@ -1677,15 +1878,7 @@ fun MainApp(
             lastHandledWakeRetriggerId = wakeRetriggerEventId
         }
         val canNavigateFromCurrentScreen =
-            currentScreen !is Screen.Settings &&
-                currentScreen !is Screen.WakeWordSettings &&
-                currentScreen !is Screen.WakeWordCalibration &&
-                currentScreen !is Screen.VoiceBookmarksSettings &&
-                currentScreen !is Screen.NeuralVoicesSettings &&
-                currentScreen !is Screen.CustomDictationSettings &&
-                currentScreen !is Screen.WakeWordStudio &&
-                currentScreen !is Screen.RedditPostStudio &&
-                currentScreen !is Screen.RedditWatchedPosts
+            com.example.navigation.AppRouteRegistry.allowsAutomaticWakeChatJump(currentScreen)
         if (!isNavigatingViaVoiceCommand &&
             canNavigateFromCurrentScreen &&
             (triggerBanner != null || !pendingWakeQuery.isNullOrBlank() || isNewWakeRetrigger) &&
@@ -1730,7 +1923,20 @@ fun MainApp(
         com.example.ui.components.LocalHasGlobalDrawerHost provides (outerHasGlobalDrawerHost || renderGlobalOverlaysInMainApp)
     ) {
     androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
-    if (currentScreen is Screen.Chat && activeChatForScreen == null) {
+    androidx.compose.animation.Crossfade(
+        targetState = currentScreen,
+        animationSpec = androidx.compose.animation.core.tween(180),
+        label = "main_screen_crossfade"
+    ) { screen ->
+        val screenChatForRender = if (screen is Screen.Chat) {
+            activeChatForScreen?.takeIf { it.id == screen.chatId }
+                ?: chats.firstOrNull { it.id == screen.chatId && screen.chatId > 0L }
+                ?: viewModel.wakeWordManager.getActiveChats().firstOrNull { it.id == screen.chatId && screen.chatId > 0L }
+                ?: viewModel.resolveChatForScreen(screen.chatId)
+        } else {
+            null
+        }
+    if (screen is Screen.Chat && screenChatForRender == null) {
         androidx.compose.foundation.layout.Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1754,12 +1960,12 @@ fun MainApp(
                 }
             )
         }
-    } else if (currentScreen is Screen.Chat && activeChatForScreen != null) {
-        androidx.compose.runtime.key(activeChatForScreen.id) {
+    } else if (screen is Screen.Chat && screenChatForRender != null) {
+        androidx.compose.runtime.key(screenChatForRender.id) {
             MainChatDetailSection(
                 viewModel = viewModel,
                 sessionStatisticsViewModel = sessionStatisticsViewModel,
-                activeChatForScreen = activeChatForScreen,
+                activeChatForScreen = screenChatForRender,
                 chats = chats,
                 audioRmsDb = audioRmsDb,
                 isAudioSpeaking = isAudioSpeaking,
@@ -1771,7 +1977,7 @@ fun MainApp(
                     requestAudioPermissionAndExecute(PendingAudioAction.StartVoiceRecording)
                 },
                 onEditChat = {
-                    chatToEdit = activeChatForScreen
+                    chatToEdit = screenChatForRender
                     showCreateEditDialog = true
                 },
                 onOpenBufferBridgeDialog = { showBufferBridgeDialog = true },
@@ -1794,7 +2000,7 @@ fun MainApp(
                     if (vm != null) {
                         vm.exportAndShareChatSession(
                             context = context,
-                            chat = activeChatForScreen,
+                            chat = screenChatForRender,
                             messages = viewModel.hotMessages.value,
                             format = com.example.nexus.engine.ChatExportFormat.PLAIN_TEXT
                         )
@@ -1809,7 +2015,7 @@ fun MainApp(
                         } else {
                             val txtFile = com.example.nexus.engine.ChatSessionTranscriptExporter.writeTempChatExportFile(
                                 context = context,
-                                chat = activeChatForScreen,
+                                chat = screenChatForRender,
                                 messages = messages,
                                 format = com.example.nexus.engine.ChatExportFormat.PLAIN_TEXT
                             )
@@ -1817,7 +2023,7 @@ fun MainApp(
                                 context = context,
                                 exportedFile = txtFile,
                                 format = com.example.nexus.engine.ChatExportFormat.PLAIN_TEXT,
-                                chatTitle = activeChatForScreen.title
+                                chatTitle = screenChatForRender.title
                             )
                             context.startActivity(shareIntent)
                         }
@@ -1825,7 +2031,7 @@ fun MainApp(
                 }
             )
         }
-    } else if (currentScreen is Screen.WakeWordStudio) {
+    } else if (screen is Screen.WakeWordStudio) {
         MainWakeWordStudioSection(
             viewModel = viewModel,
             wakeWordViewModel = wakeWordViewModelProvider(),
@@ -1836,13 +2042,15 @@ fun MainApp(
                 requestAudioPermissionAndExecute(PendingAudioAction.RecordWakeSnippet(chatId, slotIndex))
             }
         )
-    } else if (currentScreen is Screen.History) {
+    } else if (screen is Screen.History) {
+        val historyMessages by viewModel.allMessages.collectAsStateWithLifecycle()
+        val historyVoiceCommands by viewModel.voiceCommandHistory.collectAsStateWithLifecycle()
         val historyChatCategoryMap by viewModel.chatCategoryMap.collectAsStateWithLifecycle()
         val historyAvailableCategories by viewModel.availableCategories.collectAsStateWithLifecycle()
         HistoryScreen(
-            messages = allMessages,
+            messages = historyMessages,
             chats = chats,
-            onBack = { navigateInApp(Screen.Home) },
+            onBack = { navigateInApp(viewModel.popBackStack(Screen.Home)) },
             onDeleteMessage = { viewModel.deleteMessage(it) },
             onClearCorruptedHistory = {
                 val count = viewModel.clearCorruptedHistory()
@@ -1859,7 +2067,7 @@ fun MainApp(
             onSelectStatisticsDateRange = { range ->
                 sessionStatisticsViewModel?.selectDateRange(range)
             },
-            voiceCommands = voiceCommandHistory,
+            voiceCommands = historyVoiceCommands,
             onDeleteVoiceCommand = { id -> viewModel.deleteVoiceCommandEntry(id) },
             onOpenVoiceInteractionHistory = { navigateInApp(Screen.VoiceInteractionHistory) },
             onNavigateToChat = { chatId ->
@@ -1877,12 +2085,12 @@ fun MainApp(
             chatCategoryMap = historyChatCategoryMap,
             availableCategories = historyAvailableCategories
         )
-    } else if (currentScreen is Screen.VoiceInteractionHistory) {
+    } else if (screen is Screen.VoiceInteractionHistory) {
         MainVoiceInteractionHistorySection(
             viewModel = viewModel,
             onNavigate = navigateInApp
         )
-    } else if (currentScreen is Screen.DiagnosticLog) {
+    } else if (screen is Screen.DiagnosticLog) {
         MainDiagnosticLogSection(
             viewModel = viewModel,
             chats = chats,
@@ -1898,7 +2106,7 @@ fun MainApp(
             lastHeardText = lastHeardText,
             onNavigate = navigateInApp
         )
-    } else if (currentScreen is Screen.WakeWordSettings) {
+    } else if (screen is Screen.WakeWordSettings) {
         MainWakeWordSettingsSection(
             viewModel = viewModel,
             wakeWordViewModel = wakeWordViewModelProvider(),
@@ -1910,7 +2118,7 @@ fun MainApp(
                 requestAudioPermissionAndExecute(PendingAudioAction.RecordWakeSnippet(chatId, slotIndex))
             }
         )
-    } else if (currentScreen is Screen.WakeWordCalibration) {
+    } else if (screen is Screen.WakeWordCalibration) {
         val calibWakeWordVm = wakeWordViewModelProvider()
         val configuredWakeWords by calibWakeWordVm.chatWakeWords.collectAsStateWithLifecycle()
         val currentSensitivity by viewModel.wakeWordSensitivity.collectAsStateWithLifecycle()
@@ -1934,7 +2142,7 @@ fun MainApp(
                     }
             }
         )
-    } else if (currentScreen is Screen.VoiceBookmarksSettings) {
+    } else if (screen is Screen.VoiceBookmarksSettings) {
         val bookmarkTriggers by viewModel.voiceBookmarkTriggers.collectAsStateWithLifecycle()
         val pinnedOptions by viewModel.pinnedTurnOptions.collectAsStateWithLifecycle()
         val isVoiceToTextActiveNow by viewModel.isVoiceToTextInputActive.collectAsStateWithLifecycle()
@@ -1988,12 +2196,12 @@ fun MainApp(
             onToggleActivityListening = { viewModel.toggleActivityListeningPauseResume() },
             onCancelPendingActivityConfirmation = { viewModel.cancelPendingDictionaryConfirmation() }
         )
-    } else if (currentScreen is Screen.NeuralVoicesSettings) {
+    } else if (screen is Screen.NeuralVoicesSettings) {
         com.example.ui.screens.NeuralVoicesSettingsScreen(
             onBack = { navigateInApp(viewModel.navigateBackFromNeuralVoicesSettings()) },
             isTtsSpeaking = isTtsSpeaking
         )
-    } else if (currentScreen is Screen.CustomDictationSettings) {
+    } else if (screen is Screen.CustomDictationSettings) {
         com.example.ui.screens.CustomDictationSettingsScreen(
             onBack = { navigateInApp(viewModel.navigateBackFromCustomDictationSettings()) },
             onBeforeStartHardwareMic = { viewModel.pauseBackgroundAudioForCustomDictationCapture() },
@@ -2003,7 +2211,7 @@ fun MainApp(
             autoSendAfterManualMicDictation = viewModel.autoSendAfterManualMicDictation.collectAsStateWithLifecycle().value,
             onToggleAutoSendAfterManualMicDictation = { enabled -> viewModel.setAutoSendAfterManualMicDictation(enabled) }
         )
-    } else if (currentScreen is Screen.Settings) {
+    } else if (screen is Screen.Settings) {
         MainSettingsSection(
             viewModel = viewModel,
             authViewModel = authViewModel,
@@ -2022,18 +2230,18 @@ fun MainApp(
             },
             onRequestLocationPermissions = { launchRequiredPermissionsRequest() }
         )
-    } else if (currentScreen is Screen.CloudBackupVault) {
+    } else if (screen is Screen.CloudBackupVault) {
         MainCloudBackupVaultSection(
             viewModel = viewModel,
             authViewModel = authViewModel,
             chats = chats,
             onNavigate = navigateInApp
         )
-    } else if (currentScreen is Screen.TasksWindow) {
+    } else if (screen is Screen.TasksWindow) {
         com.example.ui.screens.TasksWindowScreen(
             onNavigateBack = { navigateInApp(viewModel.navigateBackFromTasksWindow()) }
         )
-    } else if (currentScreen is Screen.RedditPostStudio) {
+    } else if (screen is Screen.RedditPostStudio) {
         com.example.studio.reddit.RedditPostStudioScreen(
             onNavigateBack = { navigateInApp(viewModel.navigateBackFromRedditStudio()) },
             onOpenReplyWatcher = { navigateInApp(Screen.RedditWatchedPosts) },
@@ -2042,9 +2250,53 @@ fun MainApp(
                 requestAudioPermissionAndExecute(PendingAudioAction.VoiceToText(onResult))
             }
         )
-    } else if (currentScreen is Screen.RedditWatchedPosts) {
+    } else if (screen is Screen.RedditWatchedPosts) {
         com.example.studio.reddit.RedditWatchedPostsScreen(
             onNavigateBack = { navigateInApp(viewModel.navigateBackFromRedditWatcher()) }
+        )
+    } else if (screen is Screen.HapticManager) {
+        val hapticWakeVm = wakeWordViewModelProvider()
+        val configuredWakeWords by hapticWakeVm.chatWakeWords.collectAsStateWithLifecycle()
+        val customWakePhrase by viewModel.customWakeWordPhrase.collectAsStateWithLifecycle()
+        val allKnownWakeWords = remember(configuredWakeWords, customWakePhrase, chats) {
+            (listOf(customWakePhrase) + configuredWakeWords.map { it.phrase } + chats.map { it.wakeWord })
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+        }
+        com.example.ui.screens.HapticManagerScreen(
+            knownWakeWords = allKnownWakeWords,
+            onOpenGeneralElements = { navigateInApp(Screen.GeneralHapticElements) },
+            onBack = { navigateInApp(viewModel.navigateBackFromHapticManager()) }
+        )
+    } else if (screen is Screen.GeneralHapticElements) {
+        val hapticWakeVm = wakeWordViewModelProvider()
+        val configuredWakeWords by hapticWakeVm.chatWakeWords.collectAsStateWithLifecycle()
+        val customWakePhrase by viewModel.customWakeWordPhrase.collectAsStateWithLifecycle()
+        val allKnownWakeWords = remember(configuredWakeWords, customWakePhrase, chats) {
+            (listOf(customWakePhrase) + configuredWakeWords.map { it.phrase } + chats.map { it.wakeWord })
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+        }
+        com.example.ui.screens.GeneralHapticElementsScreen(
+            knownWakeWords = allKnownWakeWords,
+            onBack = { navigateInApp(viewModel.navigateBackFromGeneralHapticElements()) }
+        )
+    } else if (screen is Screen.AnalyticsDashboard) {
+        val analyticsWakeVm = wakeWordViewModelProvider()
+        val configuredWakeWords by analyticsWakeVm.allWakeWords.collectAsStateWithLifecycle()
+        val customWakePhrase by viewModel.customWakeWordPhrase.collectAsStateWithLifecycle()
+        val allKnownWakeWords = remember(configuredWakeWords, customWakePhrase, chats) {
+            (listOf(customWakePhrase) + configuredWakeWords.map { it.phrase } + chats.map { it.wakeWord })
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+        }
+        com.example.ui.screens.AnalyticsDashboardScreen(
+            onBack = { navigateInApp(viewModel.navigateBackFromAnalyticsDashboard()) },
+            sessionStatisticsState = sessionStatisticsState,
+            knownWakeWords = allKnownWakeWords
         )
     } else {
         val isServiceSpeechRecognizerListening by com.example.voice.WakeWordVoiceService.isServiceSpeechRecognizerListening.collectAsStateWithLifecycle()
@@ -2055,7 +2307,6 @@ fun MainApp(
             sessionStatisticsViewModel = sessionStatisticsViewModel,
             sessionStatisticsState = sessionStatisticsState,
             chats = chats,
-            allMessages = allMessages,
             isListening = isListening || isSpeechRecognizerListening || isServiceSpeechRecognizerListening || isServiceMicInitialized,
             audioRmsDb = audioRmsDb,
             statusMessage = statusMessage,
@@ -2087,6 +2338,7 @@ fun MainApp(
             onOpenBufferBridgeDialog = { showBufferBridgeDialog = true },
             onRequestAudioAction = { action -> requestAudioPermissionAndExecute(action) }
         )
+    }
     }
 
     MainAppWakeWordTopOverlay(
@@ -2970,7 +3222,7 @@ private fun MainChatDetailSection(
         hasMoreOlderMessages = hasMoreOlderMessages,
         isLoadingOlder = isLoadingOlder,
         customPrompts = customPrompts,
-        onBack = { onNavigate(Screen.Home) },
+        onBack = { onNavigate(viewModel.popBackStack(Screen.Home)) },
         highlightedMessageId = highlightedSearchMessageId,
         onConsumeHighlightedMessage = { viewModel.clearHighlightedSearchMessage() },
         onSendMessage = { text ->
@@ -3295,7 +3547,6 @@ private fun MainHomeSection(
     sessionStatisticsViewModel: com.example.ui.SessionStatisticsViewModel?,
     sessionStatisticsState: com.example.ui.SessionStatisticsUiState?,
     chats: List<ChatSession>,
-    allMessages: List<com.example.data.model.ChatMessage>,
     isListening: Boolean,
     audioRmsDb: Float,
     statusMessage: String,
@@ -3315,6 +3566,7 @@ private fun MainHomeSection(
     onRequestAudioAction: (PendingAudioAction) -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val allMessages by viewModel.allMessages.collectAsStateWithLifecycle()
     var chatPendingDelete by remember { mutableStateOf<com.example.data.model.ChatSession?>(null) }
     val defaultPersistenceEnabled by viewModel.defaultPersistenceEnabled.collectAsStateWithLifecycle()
     val preserveCacheAcrossSessions by viewModel.preserveCacheAcrossSessions.collectAsStateWithLifecycle()
@@ -3784,6 +4036,9 @@ private fun MainDiagnosticLogSection(
         onOpenDiagnosticsSettings = {
             viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
             onNavigate(Screen.Settings)
+        },
+        onRetriggerVoiceCommand = { record ->
+            viewModel.retriggerVoiceCommandFromHistory(record)
         }
     )
 }
@@ -4248,6 +4503,10 @@ private fun MainSettingsSection(
         voiceBookmarkCount = viewModel.voiceBookmarkTriggers.collectAsStateWithLifecycle().value.count { it.isEnabled && !it.isOrphaned },
         onOpenNeuralVoicesSettings = { onNavigate(Screen.NeuralVoicesSettings) },
         onOpenCustomDictationSettings = { onNavigate(Screen.CustomDictationSettings) },
+        onOpenHapticManager = { onNavigate(Screen.HapticManager) },
+        onOpenAnalyticsDashboard = { onNavigate(Screen.AnalyticsDashboard) },
+        onTriggerCloudSyncNow = { viewModel.triggerManualCloudSync() },
+        onRetriggerVoiceCommand = { record -> viewModel.retriggerVoiceCommandFromHistory(record) },
         onOpenDiagnosticLog = { onNavigate(Screen.DiagnosticLog) },
         onOpenChat = { chatId ->
             viewModel.selectChat(chatId)
@@ -4452,7 +4711,10 @@ private fun MainSettingsSection(
         onToggleKeywordRuleEnabled = { ruleId, enabled -> viewModel.toggleKeywordDictionaryRuleEnabled(ruleId, enabled) },
         onInstallKeywordPresets = { viewModel.installDefaultKeywordDictionaryPresets() },
         onEvaluateKeywordDryRun = { spoken -> viewModel.evaluateKeywordDictionaryDryRun(spoken) },
-        onClearKeywordLogs = { viewModel.clearKeywordDictionaryLogs() }
+        onClearKeywordLogs = { viewModel.clearKeywordDictionaryLogs() },
+        onSaveCustomWakeWordAssociation = { phrase, targetChatId ->
+            viewModel.saveCustomWakeWordAssociation(phrase, targetChatId)
+        }
     )
 
     if (cacheActionPendingClear != null) {
@@ -4715,7 +4977,10 @@ private fun MainWakeWordSettingsSection(
             viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.KEYWORD_DICTIONARY)
             onNavigate(Screen.Settings)
         },
-        onOpenVoiceBookmarks = { onNavigate(Screen.VoiceBookmarksSettings) }
+        onOpenVoiceBookmarks = { onNavigate(Screen.VoiceBookmarksSettings) },
+        onSaveCustomWakeWordAssociation = { phrase, targetChatId ->
+            viewModel.saveCustomWakeWordAssociation(phrase, targetChatId)
+        }
     )
 }
 
@@ -4749,6 +5014,7 @@ private fun MainAppWakeWordTopOverlay(
         }
     }
     val isHandsFreeModeEnabled by viewModel.isHandsFreeModeEnabled.collectAsStateWithLifecycle()
+    val showFloatingOverlayForRoute = com.example.navigation.AppRouteRegistry.showsFloatingWakeOverlay(currentScreen)
     val isOverlayWakeWordListening = (
         isListening ||
             isSpeechRecognizerListening ||
@@ -4758,14 +5024,7 @@ private fun MainAppWakeWordTopOverlay(
         !isSleepMode &&
         !lowPowerModeEnabled &&
         !isInChatDictationActive &&
-        currentScreen !is Screen.Settings &&
-        currentScreen !is Screen.WakeWordSettings &&
-        currentScreen !is Screen.WakeWordCalibration &&
-        currentScreen !is Screen.VoiceBookmarksSettings &&
-        currentScreen !is Screen.NeuralVoicesSettings &&
-        currentScreen !is Screen.CustomDictationSettings &&
-        currentScreen !is Screen.RedditPostStudio &&
-        currentScreen !is Screen.RedditWatchedPosts
+        (showFloatingOverlayForRoute || currentScreen is Screen.Chat)
     val showMovableHandsFreePill = (currentScreen is Screen.Home || currentScreen is Screen.Chat) &&
         (isOverlayWakeWordListening || (isHandsFreeModeEnabled && !isSleepMode && !lowPowerModeEnabled && !isInChatDictationActive))
 
@@ -4844,7 +5103,7 @@ private fun MainAppWakeWordTopOverlay(
                     viewModel.dismissPendingWakeActivationOverlay()
                 }
             )
-            if (currentScreen !is Screen.Home && currentScreen !is Screen.Chat) {
+            if (showFloatingOverlayForRoute && currentScreen !is Screen.Home) {
                 com.example.ui.components.ActiveWakeWordListeningOverlay(
                     isActivelyListening = isOverlayWakeWordListening,
                     activeWakePhrase = effectiveOverlayWakePhrase,

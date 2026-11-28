@@ -1,6 +1,8 @@
 package com.example.ui.theme
 
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -18,6 +20,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.example.util.AppSettingsManager
 
+const val THEME_COLOR_TRANSITION_MS = 260
+
 /**
  * Extended semantic palette tokens for wake-word phrase highlights, RMS meter peak ticks,
  * Deep Hunter Green / Teal compact pills, and primary microphone button secondary highlight rings.
@@ -34,11 +38,66 @@ data class GemiExtendedColors(
     val micHighlightRing: Color
 )
 
+/**
+ * Animated semantic tokens driven by [GemiThemePalette] (`Deep Space`, `Solar Flare`,
+ * `Emerald Cyber`, `Monochrome Minimal`) for Chat Bubbles, Draggable Status Pills,
+ * Accent Buttons, and System Bars.
+ */
+@Immutable
+data class AnimatedChatThemeColors(
+    val palette: GemiThemePalette,
+    val canvasColor: Color,
+    val surfaceColor: Color,
+    val surfaceElevatedColor: Color,
+    val primaryAccent: Color,
+    val onPrimaryAccent: Color,
+    val secondaryAccent: Color,
+    val userBubbleColor: Color,
+    val userBubbleBorder: Color,
+    val userBubbleText: Color,
+    val assistantBubbleColor: Color,
+    val assistantBubbleBorder: Color,
+    val assistantBubbleText: Color,
+    val timestampColor: Color,
+    val statusPillContainer: Color,
+    val statusPillBorder: Color,
+    val statusPillAccent: Color,
+    val systemBarColor: Color
+)
+
 val LocalGemiExtendedColors = staticCompositionLocalOf {
     resolveGemiExtendedColors(
         palette = AppColorPalette.HUNTER_GREEN_YELLOW_BLUE,
         darkTheme = true
     )
+}
+
+val LocalChatThemeColors = staticCompositionLocalOf {
+    val p = GemiThemePalette.DEEP_SPACE
+    AnimatedChatThemeColors(
+        palette = p,
+        canvasColor = p.canvasColor,
+        surfaceColor = p.surfaceColor,
+        surfaceElevatedColor = p.surfaceElevatedColor,
+        primaryAccent = p.primaryAccent,
+        onPrimaryAccent = p.onPrimaryAccent,
+        secondaryAccent = p.secondaryAccent,
+        userBubbleColor = p.userBubbleColor,
+        userBubbleBorder = p.userBubbleBorder,
+        userBubbleText = p.userBubbleText,
+        assistantBubbleColor = p.assistantBubbleColor,
+        assistantBubbleBorder = p.assistantBubbleBorder,
+        assistantBubbleText = p.assistantBubbleText,
+        timestampColor = p.timestampColor,
+        statusPillContainer = p.statusPillContainer,
+        statusPillBorder = p.statusPillBorder,
+        statusPillAccent = p.statusPillAccent,
+        systemBarColor = p.systemBarColor
+    )
+}
+
+val LocalThemeCustomizationState = staticCompositionLocalOf {
+    ThemeCustomizationState()
 }
 
 private val HunterGreenDarkColorScheme = darkColorScheme(
@@ -226,6 +285,155 @@ fun resolveGemiExtendedColors(
 }
 
 /**
+ * Resolves a Material 3 [ColorScheme] from one of the 4 curated [GemiThemePalette] schemes.
+ */
+fun resolveChatPaletteColorScheme(
+    palette: GemiThemePalette,
+    darkTheme: Boolean
+): ColorScheme {
+    if (!darkTheme) {
+        return when (palette) {
+            GemiThemePalette.DEEP_SPACE -> MidnightTealLightColorScheme.copy(
+                primary = Color(0xFF1565C0),
+                onPrimary = Color.White,
+                primaryContainer = Color(0xFFD8ECFF),
+                onPrimaryContainer = Color(0xFF041E3A)
+            )
+            GemiThemePalette.SOLAR_FLARE -> MidnightTealLightColorScheme.copy(
+                primary = Color(0xFFB45309),
+                onPrimary = Color.White,
+                primaryContainer = Color(0xFFFEF3C7),
+                onPrimaryContainer = Color(0xFF451A03)
+            )
+            GemiThemePalette.EMERALD_CYBER -> HunterGreenLightColorScheme
+            GemiThemePalette.MONOCHROME_MINIMAL -> lightColorScheme(
+                primary = Color(0xFF0F172A),
+                onPrimary = Color.White,
+                primaryContainer = Color(0xFFE2E8F0),
+                onPrimaryContainer = Color(0xFF0F172A),
+                background = Color(0xFFF8FAFC),
+                surface = Color(0xFFFFFFFF),
+                onBackground = Color(0xFF0F172A),
+                onSurface = Color(0xFF0F172A)
+            )
+        }
+    }
+
+    return darkColorScheme(
+        primary = palette.primaryAccent,
+        onPrimary = palette.onPrimaryAccent,
+        primaryContainer = palette.userBubbleColor,
+        onPrimaryContainer = palette.userBubbleText,
+        secondary = palette.secondaryAccent,
+        onSecondary = palette.onPrimaryAccent,
+        secondaryContainer = palette.surfaceElevatedColor,
+        onSecondaryContainer = palette.assistantBubbleText,
+        tertiary = palette.secondaryAccent,
+        onTertiary = palette.onPrimaryAccent,
+        tertiaryContainer = palette.surfaceElevatedColor,
+        onTertiaryContainer = palette.assistantBubbleText,
+        background = palette.canvasColor,
+        onBackground = palette.assistantBubbleText,
+        surface = palette.surfaceColor,
+        onSurface = palette.assistantBubbleText,
+        surfaceVariant = palette.surfaceElevatedColor,
+        onSurfaceVariant = palette.timestampColor,
+        surfaceContainerLowest = palette.canvasColor,
+        surfaceContainerLow = palette.surfaceColor,
+        surfaceContainer = palette.surfaceColor,
+        surfaceContainerHigh = palette.surfaceElevatedColor,
+        surfaceContainerHighest = palette.surfaceElevatedColor,
+        outline = palette.assistantBubbleBorder,
+        outlineVariant = palette.assistantBubbleBorder.copy(alpha = 0.65f)
+    )
+}
+
+@Composable
+fun rememberAnimatedChatThemeColors(palette: GemiThemePalette): AnimatedChatThemeColors {
+    val spec = tween<Color>(durationMillis = THEME_COLOR_TRANSITION_MS)
+    val canvasColor by animateColorAsState(palette.canvasColor, spec, label = "chat_canvas")
+    val surfaceColor by animateColorAsState(palette.surfaceColor, spec, label = "chat_surface")
+    val surfaceElevatedColor by animateColorAsState(palette.surfaceElevatedColor, spec, label = "chat_elevated")
+    val primaryAccent by animateColorAsState(palette.primaryAccent, spec, label = "chat_primary")
+    val onPrimaryAccent by animateColorAsState(palette.onPrimaryAccent, spec, label = "chat_on_primary")
+    val secondaryAccent by animateColorAsState(palette.secondaryAccent, spec, label = "chat_secondary")
+    val userBubbleColor by animateColorAsState(palette.userBubbleColor, spec, label = "chat_user_bubble")
+    val userBubbleBorder by animateColorAsState(palette.userBubbleBorder, spec, label = "chat_user_border")
+    val userBubbleText by animateColorAsState(palette.userBubbleText, spec, label = "chat_user_text")
+    val assistantBubbleColor by animateColorAsState(palette.assistantBubbleColor, spec, label = "chat_asst_bubble")
+    val assistantBubbleBorder by animateColorAsState(palette.assistantBubbleBorder, spec, label = "chat_asst_border")
+    val assistantBubbleText by animateColorAsState(palette.assistantBubbleText, spec, label = "chat_asst_text")
+    val timestampColor by animateColorAsState(palette.timestampColor, spec, label = "chat_timestamp")
+    val statusPillContainer by animateColorAsState(palette.statusPillContainer, spec, label = "chat_pill_bg")
+    val statusPillBorder by animateColorAsState(palette.statusPillBorder, spec, label = "chat_pill_border")
+    val statusPillAccent by animateColorAsState(palette.statusPillAccent, spec, label = "chat_pill_accent")
+    val systemBarColor by animateColorAsState(palette.systemBarColor, spec, label = "chat_sysbar")
+
+    return AnimatedChatThemeColors(
+        palette = palette,
+        canvasColor = canvasColor,
+        surfaceColor = surfaceColor,
+        surfaceElevatedColor = surfaceElevatedColor,
+        primaryAccent = primaryAccent,
+        onPrimaryAccent = onPrimaryAccent,
+        secondaryAccent = secondaryAccent,
+        userBubbleColor = userBubbleColor,
+        userBubbleBorder = userBubbleBorder,
+        userBubbleText = userBubbleText,
+        assistantBubbleColor = assistantBubbleColor,
+        assistantBubbleBorder = assistantBubbleBorder,
+        assistantBubbleText = assistantBubbleText,
+        timestampColor = timestampColor,
+        statusPillContainer = statusPillContainer,
+        statusPillBorder = statusPillBorder,
+        statusPillAccent = statusPillAccent,
+        systemBarColor = systemBarColor
+    )
+}
+
+@Composable
+private fun rememberAnimatedMaterialColorScheme(target: ColorScheme): ColorScheme {
+    val spec = tween<Color>(durationMillis = THEME_COLOR_TRANSITION_MS)
+    val primary by animateColorAsState(target.primary, spec, label = "m3_primary")
+    val onPrimary by animateColorAsState(target.onPrimary, spec, label = "m3_onPrimary")
+    val primaryContainer by animateColorAsState(target.primaryContainer, spec, label = "m3_primaryContainer")
+    val onPrimaryContainer by animateColorAsState(target.onPrimaryContainer, spec, label = "m3_onPrimaryContainer")
+    val secondary by animateColorAsState(target.secondary, spec, label = "m3_secondary")
+    val onSecondary by animateColorAsState(target.onSecondary, spec, label = "m3_onSecondary")
+    val secondaryContainer by animateColorAsState(target.secondaryContainer, spec, label = "m3_secondaryContainer")
+    val onSecondaryContainer by animateColorAsState(target.onSecondaryContainer, spec, label = "m3_onSecondaryContainer")
+    val background by animateColorAsState(target.background, spec, label = "m3_background")
+    val onBackground by animateColorAsState(target.onBackground, spec, label = "m3_onBackground")
+    val surface by animateColorAsState(target.surface, spec, label = "m3_surface")
+    val onSurface by animateColorAsState(target.onSurface, spec, label = "m3_onSurface")
+    val surfaceVariant by animateColorAsState(target.surfaceVariant, spec, label = "m3_surfaceVariant")
+    val onSurfaceVariant by animateColorAsState(target.onSurfaceVariant, spec, label = "m3_onSurfaceVariant")
+    val surfaceContainer by animateColorAsState(target.surfaceContainer, spec, label = "m3_surfaceContainer")
+    val surfaceContainerHigh by animateColorAsState(target.surfaceContainerHigh, spec, label = "m3_surfaceContainerHigh")
+    val outline by animateColorAsState(target.outline, spec, label = "m3_outline")
+
+    return target.copy(
+        primary = primary,
+        onPrimary = onPrimary,
+        primaryContainer = primaryContainer,
+        onPrimaryContainer = onPrimaryContainer,
+        secondary = secondary,
+        onSecondary = onSecondary,
+        secondaryContainer = secondaryContainer,
+        onSecondaryContainer = onSecondaryContainer,
+        background = background,
+        onBackground = onBackground,
+        surface = surface,
+        onSurface = onSurface,
+        surfaceVariant = surfaceVariant,
+        onSurfaceVariant = onSurfaceVariant,
+        surfaceContainer = surfaceContainer,
+        surfaceContainerHigh = surfaceContainerHigh,
+        outline = outline
+    )
+}
+
+/**
  * Resolves the Telegram-style clickable link color (#3B9EFF Electric Blue in Hunter Green Dark,
  * #2CE5C6 Electric Teal in Midnight Dark, with accessible high-contrast Light variants).
  */
@@ -265,10 +473,13 @@ fun resolveCustomTabsToolbarColorArgb(
 fun GeminiWakeTheme(
     appTheme: AppTheme = AppTheme.SYSTEM,
     colorPalette: AppColorPalette? = null,
+    themeCustomizationState: ThemeCustomizationState? = null,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val persistedPalette by AppSettingsManager.appColorPalette.collectAsState()
+    val persistedCustomization by ThemePreferenceRepository.themeState.collectAsState()
+    val effectiveCustomization = themeCustomizationState ?: persistedCustomization
     val effectivePalette = colorPalette ?: persistedPalette
 
     val darkTheme = when (appTheme) {
@@ -277,25 +488,39 @@ fun GeminiWakeTheme(
         AppTheme.SYSTEM -> isSystemInDarkTheme()
     }
 
-    val colorScheme = when {
+    val baseColorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
+        colorPalette != null -> resolveGemiColorScheme(
+            palette = effectivePalette,
+            darkTheme = darkTheme
+        )
+        themeCustomizationState != null -> resolveChatPaletteColorScheme(
+            palette = effectiveCustomization.palette,
+            darkTheme = darkTheme
+        )
         else -> resolveGemiColorScheme(
             palette = effectivePalette,
             darkTheme = darkTheme
         )
     }
 
+    val animatedColorScheme = rememberAnimatedMaterialColorScheme(baseColorScheme)
+    val animatedChatColors = rememberAnimatedChatThemeColors(effectiveCustomization.palette)
     val extendedColors = resolveGemiExtendedColors(
         palette = effectivePalette,
         darkTheme = darkTheme
     )
 
-    CompositionLocalProvider(LocalGemiExtendedColors provides extendedColors) {
+    CompositionLocalProvider(
+        LocalGemiExtendedColors provides extendedColors,
+        LocalChatThemeColors provides animatedChatColors,
+        LocalThemeCustomizationState provides effectiveCustomization
+    ) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = animatedColorScheme,
             typography = Typography,
             content = content
         )

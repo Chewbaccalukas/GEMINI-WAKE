@@ -1,5 +1,7 @@
 package com.example.voice
 
+import java.util.Locale
+
 /**
  * Classification of an utterance evaluated by [UtteranceShapeFilter].
  */
@@ -33,8 +35,8 @@ sealed class UtteranceShapeResult {
     }
 
     /**
-     * Long conversational monologue (`totalTokens > 6`) where the keyword occurred mid/late-sentence
-     * (`keywordIndex !in 0..2`). Rejected so natural dictation continues uninterrupted.
+     * Long conversational monologue (`totalTokens > 6`) OR modal keyword at `tokenIndex >= 1`
+     * (e.g., `"I think we should confirm later"`). Rejected so natural dictation continues uninterrupted.
      */
     data class ConversationalBleed(
         override val totalTokens: Int,
@@ -56,6 +58,23 @@ sealed class UtteranceShapeResult {
 }
 
 /**
+ * Result of evaluating a modal voice command via [UtteranceShapeFilter.evaluateModalUtterance].
+ */
+data class ModalUtteranceShapeEvaluation(
+    val intent: GateControlIntentType,
+    val shapeResult: UtteranceShapeResult,
+    val matchedToken: String? = null,
+    val hadWakePrefix: Boolean = false,
+    val normalizedCommand: String = "",
+    val blockedDuringDictation: Boolean = false
+) {
+    val isQualified: Boolean
+        get() = !blockedDuringDictation &&
+            intent != GateControlIntentType.NONE &&
+            shapeResult.isAccepted
+}
+
+/**
  * Zero-Collision Utterance Shape Filter & Speech-Boundary Gate Control Parser:
  * 1. Stability Check: Ignores speculative partial transcripts; evaluates only when `isFinal == true`
  *    OR speech boundary silence duration `>= 250ms`.
@@ -65,14 +84,27 @@ sealed class UtteranceShapeResult {
  *    Long utterances exceeding 6 tokens whose keyword appears after index 2 (e.g., 14 words with
  *    keyword at index 8) are explicitly classified as [UtteranceShapeResult.ConversationalBleed]
  *    and rejected.
- * 3. Evaluates final-only <=3-token leading-index cancellation ("cancel", "abort", "back") and
- *    destructive confirmation ("confirm", "proceed", "approve", "yes") tokens.
+ * 3. Modal Decoupling Index-0 Rule (Upgrade #2):
+ *    - Blocks raw [VoiceActivityState.DICTATING] speech from triggering modal actions.
+ *    - Strips any optional wake-word prefix (e.g., `"Hey Gemini"`), then requires an explicit
+ *      affirmative (`confirm`, `yes`, `proceed`, `approve`) or negative (`cancel`, `abort`, `back`,
+ *      `discard`, `dismiss`, `nevermind`) token strictly at **token index 0** within short modal
+ *      command length (`<= MAX_GATE_CONTROL_WORDS`).
+ *    - Any modal keyword occurring at `tokenIndex >= 1` (e.g., `"I think we should confirm later"`)
+ *      is explicitly classified as [UtteranceShapeResult.ConversationalBleed] and rejected.
  */
 object UtteranceShapeFilter {
     const val MAX_SHORT_COMMAND_WORDS = 6
     const val INITIAL_BOUNDARY_MAX_TOKEN_INDEX = 2
     const val SPEECH_BOUNDARY_PAUSE_MS = 250L
     const val MAX_GATE_CONTROL_WORDS = 3
+
+    val CONFIRM_LEADING_TOKENS: Set<String> = setOf(
+        "confirm",
+        "yes",
+        "proceed",
+        "approve"
+    )
 
     val CANCEL_LEADING_TOKENS: Set<String> = setOf(
         "cancel",
@@ -83,11 +115,25 @@ object UtteranceShapeFilter {
         "nevermind"
     )
 
-    val CONFIRM_LEADING_TOKENS: Set<String> = setOf(
-        "confirm",
-        "proceed",
-        "approve",
-        "yes"
+    private val ALL_MODAL_TOKENS: Set<String> = CONFIRM_LEADING_TOKENS + CANCEL_LEADING_TOKENS
+
+    internal val BUILT_IN_WAKE_WORDS = listOf(
+        "hey gemini",
+        "ok gemini",
+        "okay gemini",
+        "hi gemini",
+        "gemini",
+        "hey gemi",
+        "ok gemi",
+        "okay gemi",
+        "hi gemi",
+        "gemi",
+        "hey google",
+        "ok google",
+        "okay google",
+        "computer",
+        "assistant",
+        "jarvis"
     )
 
     fun isStabilizedSource(source: TranscriptStabilizationSource): Boolean =
@@ -99,6 +145,166 @@ object UtteranceShapeFilter {
     fun passesShape(wordCount: Int, startTokenIndex: Int): Boolean {
         if (wordCount <= 0 || startTokenIndex < 0) return false
         return wordCount <= MAX_SHORT_COMMAND_WORDS || startTokenIndex <= INITIAL_BOUNDARY_MAX_TOKEN_INDEX
+    }
+
+    /**
+     * Strips an optional leading wake-word prefix (built-in or custom) and returns
+     * `hadWakePrefix to remainder`.
+     */
+    fun stripOptionalWakePrefix(
+        rawTranscript: String,
+        customWakeWords: Collection<String> = emptyList()
+    ): Pair<Boolean, String> {
+        val trimmed = rawTranscript.trim()
+        if (trimmed.isEmpty()) return false to ""
+
+        val expandedCustom = customWakeWords
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .flatMap { phrase ->
+                listOf(
+                    phrase,
+                    "hey $phrase",
+                    "ok $phrase",
+                    "okay $phrase",
+                    "hi $phrase"
+                )
+            }
+        val allPrefixes = (expandedCustom + BUILT_IN_WAKE_WORDS)
+            .distinctBy { it.lowercase(Locale.US) }
+            .sortedByDescending { it.length }
+
+        for (prefix in allPrefixes) {
+            val regex = Regex(
+                pattern = "^[\\s,.:;!?\\-]*${Regex.escape(prefix)}(?:\\b|[\\s,.:;!?\\-]+)(.*)$",
+                option = RegexOption.IGNORE_CASE
+            )
+            val match = regex.find(trimmed)
+            if (match != null) {
+                val remainder = match.groupValues[1].trim()
+                if (remainder.isNotEmpty()) {
+                    return true to remainder
+                }
+            }
+        }
+        return false to trimmed
+    }
+
+    /**
+     * Evaluates a modal confirmation/cancellation utterance under Upgrade #2 Modal Decoupling rules:
+     * 1. Rejects immediately when [voiceActivityState] == [VoiceActivityState.DICTATING].
+     * 2. Ignores speculative partial transcripts unless [isFinal] or [silenceDurationMs] >= 250ms.
+     * 3. Strips optional wake-word prefix, then enforces explicit affirmative/negative token at
+     *    **token index 0** within [MAX_GATE_CONTROL_WORDS].
+     * 4. Classifies modal keywords at `tokenIndex >= 1` or overly long conversational sentences
+     *    as [UtteranceShapeResult.ConversationalBleed].
+     */
+    fun evaluateModalUtterance(
+        rawTranscript: String,
+        isFinal: Boolean = true,
+        silenceDurationMs: Long = 0L,
+        voiceActivityState: VoiceActivityState = VoiceActivityState.IDLE,
+        customWakeWords: Collection<String> = emptyList()
+    ): ModalUtteranceShapeEvaluation {
+        if (voiceActivityState == VoiceActivityState.DICTATING) {
+            val norm = KeywordDictionaryEngine.normalizeText(rawTranscript)
+            val tokens = KeywordDictionaryEngine.tokenize(norm)
+            return ModalUtteranceShapeEvaluation(
+                intent = GateControlIntentType.NONE,
+                shapeResult = UtteranceShapeResult.ConversationalBleed(
+                    totalTokens = tokens.size,
+                    keywordIndex = -1,
+                    matchedKeyword = ""
+                ),
+                normalizedCommand = norm,
+                blockedDuringDictation = true
+            )
+        }
+
+        val (hadWakePrefix, stripped) = stripOptionalWakePrefix(rawTranscript, customWakeWords)
+        val norm = KeywordDictionaryEngine.normalizeText(stripped)
+        val tokens = KeywordDictionaryEngine.tokenize(norm)
+
+        if (!isStableSpeechPacket(isFinal = isFinal, silenceDurationMs = silenceDurationMs)) {
+            return ModalUtteranceShapeEvaluation(
+                intent = GateControlIntentType.NONE,
+                shapeResult = UtteranceShapeResult.IgnoredSpeculativePartial(
+                    totalTokens = tokens.size,
+                    silenceDurationMs = silenceDurationMs
+                ),
+                hadWakePrefix = hadWakePrefix,
+                normalizedCommand = norm
+            )
+        }
+
+        if (tokens.isEmpty()) {
+            return ModalUtteranceShapeEvaluation(
+                intent = GateControlIntentType.NONE,
+                shapeResult = UtteranceShapeResult.KeywordNotFound(totalTokens = 0),
+                hadWakePrefix = hadWakePrefix,
+                normalizedCommand = norm
+            )
+        }
+
+        val first = tokens[0]
+        val isCancelAtIndex0 = first in CANCEL_LEADING_TOKENS || norm == "never mind"
+        val isConfirmAtIndex0 = first in CONFIRM_LEADING_TOKENS
+
+        if (isCancelAtIndex0 || isConfirmAtIndex0) {
+            val matchedToken = if (norm == "never mind") "never mind" else first
+            if (tokens.size <= MAX_GATE_CONTROL_WORDS) {
+                val intent = if (isConfirmAtIndex0) {
+                    GateControlIntentType.CONFIRM
+                } else {
+                    GateControlIntentType.CANCEL
+                }
+                return ModalUtteranceShapeEvaluation(
+                    intent = intent,
+                    shapeResult = UtteranceShapeResult.Accepted(
+                        totalTokens = tokens.size,
+                        keywordIndex = 0,
+                        matchedKeyword = matchedToken,
+                        satisfiedRule = "ModalIndex0(T<=$MAX_GATE_CONTROL_WORDS)"
+                    ),
+                    matchedToken = matchedToken,
+                    hadWakePrefix = hadWakePrefix,
+                    normalizedCommand = norm
+                )
+            }
+            // Long conversational sentence starting with "yes ..." / "confirm ..." (> 3 words)
+            return ModalUtteranceShapeEvaluation(
+                intent = GateControlIntentType.NONE,
+                shapeResult = UtteranceShapeResult.ConversationalBleed(
+                    totalTokens = tokens.size,
+                    keywordIndex = 0,
+                    matchedKeyword = matchedToken
+                ),
+                hadWakePrefix = hadWakePrefix,
+                normalizedCommand = norm
+            )
+        }
+
+        // Check if any modal token appeared at token index >= 1 -> classify explicitly as ConversationalBleed
+        val lateIndex = tokens.indexOfFirst { it in ALL_MODAL_TOKENS }
+        if (lateIndex >= 1) {
+            return ModalUtteranceShapeEvaluation(
+                intent = GateControlIntentType.NONE,
+                shapeResult = UtteranceShapeResult.ConversationalBleed(
+                    totalTokens = tokens.size,
+                    keywordIndex = lateIndex,
+                    matchedKeyword = tokens[lateIndex]
+                ),
+                hadWakePrefix = hadWakePrefix,
+                normalizedCommand = norm
+            )
+        }
+
+        return ModalUtteranceShapeEvaluation(
+            intent = GateControlIntentType.NONE,
+            shapeResult = UtteranceShapeResult.KeywordNotFound(totalTokens = tokens.size),
+            hadWakePrefix = hadWakePrefix,
+            normalizedCommand = norm
+        )
     }
 
     /**

@@ -608,8 +608,7 @@ class TextToSpeechManager(
                 .getOrDefault(AppSettingsManager.DEFAULT_TTS_SPEECH_RATE)
             val savedPitch = runCatching { AppSettingsManager.getTtsSpeechPitch(appContext) }
                 .getOrDefault(AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH)
-            engine.setSpeechRate(savedRate)
-            engine.setPitch(savedPitch)
+            applySpeechRateAndPitch(savedRate, savedPitch)
             engine.setOnUtteranceProgressListener(utteranceProgressListener)
             _isInitialized.value = true
             refreshVoicesAndStatus()
@@ -710,6 +709,11 @@ class TextToSpeechManager(
             if (savedVoiceName.isBlank() || savedVoiceName != resolvedVoice.name) {
                 AppSettingsManager.setSelectedTtsVoiceName(appContext, resolvedVoice.name)
             }
+            val savedRate = runCatching { AppSettingsManager.getTtsSpeechRate(appContext) }
+                .getOrDefault(AppSettingsManager.DEFAULT_TTS_SPEECH_RATE)
+            val savedPitch = runCatching { AppSettingsManager.getTtsSpeechPitch(appContext) }
+                .getOrDefault(AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH)
+            applySpeechRateAndPitch(savedRate, savedPitch)
         }
 
         _ttsCatalogState.value = catalogState
@@ -752,11 +756,20 @@ class TextToSpeechManager(
             if (applied) {
                 AppSettingsManager.setSelectedTtsVoiceName(appContext, cleanName)
                 refreshVoicesAndStatus()
+                val rate = runCatching { AppSettingsManager.getTtsSpeechRate(appContext) }
+                    .getOrDefault(AppSettingsManager.DEFAULT_TTS_SPEECH_RATE)
+                val pitch = runCatching { AppSettingsManager.getTtsSpeechPitch(appContext) }
+                    .getOrDefault(AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH)
+                applySpeechRateAndPitch(rate, pitch)
                 return true
             }
         }
         return false
     }
+
+    @Volatile
+    var lastAppliedPitch: Float = AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH
+        private set
 
     /**
      * Speaks a quick test preview phrase (`"Voice check ready."`) using the currently selected local TTS voice.
@@ -771,10 +784,13 @@ class TextToSpeechManager(
     }
 
     fun applySpeechRateAndPitch(rate: Float, pitch: Float) {
+        val clampedRate = rate.coerceIn(AppSettingsManager.MIN_TTS_SPEECH_RATE, AppSettingsManager.MAX_TTS_SPEECH_RATE)
+        val clampedPitch = pitch.coerceIn(AppSettingsManager.MIN_TTS_SPEECH_PITCH, AppSettingsManager.MAX_TTS_SPEECH_PITCH)
+        lastAppliedPitch = clampedPitch
         val engine = tts ?: return
         runCatching {
-            engine.setSpeechRate(rate.coerceIn(AppSettingsManager.MIN_TTS_SPEECH_RATE, AppSettingsManager.MAX_TTS_SPEECH_RATE))
-            engine.setPitch(pitch.coerceIn(AppSettingsManager.MIN_TTS_SPEECH_PITCH, AppSettingsManager.MAX_TTS_SPEECH_PITCH))
+            engine.setSpeechRate(clampedRate)
+            engine.setPitch(clampedPitch)
         }
     }
 
@@ -1024,6 +1040,11 @@ class TextToSpeechManager(
                 return
             }
             ensureMediaSpeakerRoute(engine)
+            val savedRate = runCatching { AppSettingsManager.getTtsSpeechRate(appContext) }
+                .getOrDefault(AppSettingsManager.DEFAULT_TTS_SPEECH_RATE)
+            val savedPitch = runCatching { AppSettingsManager.getTtsSpeechPitch(appContext) }
+                .getOrDefault(AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH)
+            applySpeechRateAndPitch(savedRate, savedPitch)
             engine.setOnUtteranceProgressListener(utteranceProgressListener)
             activeUtterances.clear()
             utteranceSentimentMeta.clear()

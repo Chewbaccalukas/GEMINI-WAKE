@@ -253,7 +253,8 @@ fun DiagnosticLogScreen(
     onClearLogs: () -> Unit,
     onBuildDiagnosticReport: () -> String,
     onCopyDiagnosticReport: ((Context) -> Unit)? = null,
-    onOpenDiagnosticsSettings: (() -> Unit)? = null
+    onOpenDiagnosticsSettings: (() -> Unit)? = null,
+    onRetriggerVoiceCommand: ((com.example.analytics.CommandHistoryRecord) -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -682,6 +683,15 @@ fun DiagnosticLogScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // 2b. 20-Entry Diagnostics Command History Card (Replay + 5-Format Export)
+            if (onRetriggerVoiceCommand != null) {
+                item(key = "diagnostics_command_history_20") {
+                    com.example.ui.components.DiagnosticsCommandHistory20Card(
+                        onRetriggerCommand = onRetriggerVoiceCommand
+                    )
                 }
             }
 

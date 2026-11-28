@@ -1,13 +1,19 @@
 package com.example.data.firebase
 
+import androidx.annotation.Keep
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
 import com.example.data.model.SyncStatus
 import com.example.data.model.TriggerType
 import com.example.data.model.WakeWord
 import com.example.ui.theme.AppTheme
+import com.example.voice.KeywordAppFunction
+import com.example.voice.KeywordDictionaryRule
+import com.example.voice.KeywordMatchMode
+import com.example.voice.KeywordTargetType
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
@@ -218,6 +224,142 @@ data class FirestoreWakeWordDoc(
                 isEnabled = wakeWord.isEnabled,
                 sensitivity = wakeWord.sensitivity.toDouble().coerceIn(0.50, 0.98),
                 metadata = wakeWord.metadata?.take(255)
+            )
+        }
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreKeywordDictionaryRuleDoc(
+    @DocumentId val id: String = "",
+    val ruleId: String = "",
+    val userId: String = "",
+    val keyword: String = "",
+    val aliases: List<String> = emptyList(),
+    val matchMode: String = KeywordMatchMode.WHOLE_WORD.name,
+    val targetType: String = KeywordTargetType.APP_FUNCTION.name,
+    val targetChatId: Long? = null,
+    val targetChatTitle: String? = null,
+    val targetTurnId: Long? = null,
+    val functionType: String = KeywordAppFunction.OPEN_CHAT.name,
+    val starterPrompt: String? = null,
+    val requiresConfirmation: Boolean = false,
+    @field:PropertyName("isEnabled")
+    @get:PropertyName("isEnabled")
+    @set:PropertyName("isEnabled")
+    var isEnabled: Boolean = true,
+    val hitCount: Int = 0,
+    val lastTriggeredAtMs: Long = 0L,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    @field:PropertyName("isDeleted")
+    @get:PropertyName("isDeleted")
+    @set:PropertyName("isDeleted")
+    var isDeleted: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toRule(): KeywordDictionaryRule {
+        val resolvedId = ruleId.ifBlank { id }.ifBlank { "rule_${createdAtMs}" }
+        val resolvedCreated = createdAtMs.coerceAtLeast(0L).let {
+            if (it > 0L) it else (createdAt?.toDate()?.time ?: System.currentTimeMillis())
+        }
+        val resolvedUpdated = updatedAtMs.coerceAtLeast(0L).let {
+            if (it > 0L) it else (updatedAt?.toDate()?.time ?: resolvedCreated)
+        }
+        return KeywordDictionaryRule(
+            id = resolvedId,
+            keyword = keyword.trim().ifBlank { "command" },
+            aliases = aliases.map { it.trim() }.filter { it.isNotBlank() }.take(20),
+            matchMode = KeywordMatchMode.fromName(matchMode),
+            targetType = KeywordTargetType.fromName(targetType),
+            targetChatId = targetChatId?.takeIf { it > 0L },
+            targetChatTitle = targetChatTitle?.takeIf { it.isNotBlank() },
+            targetTurnId = targetTurnId?.takeIf { it > 0L },
+            functionType = KeywordAppFunction.fromName(functionType),
+            starterPrompt = starterPrompt?.takeIf { it.isNotBlank() },
+            requiresConfirmation = requiresConfirmation,
+            isEnabled = isEnabled,
+            hitCount = hitCount.coerceAtLeast(0),
+            lastTriggeredAtMs = lastTriggeredAtMs.coerceAtLeast(0L),
+            createdAtMs = resolvedCreated,
+            updatedAtMs = resolvedUpdated,
+            isDeleted = isDeleted
+        )
+    }
+
+    fun toCreateMap(resolvedRuleId: String, ownerUserId: String): Map<String, Any> {
+        val map = mutableMapOf<String, Any>(
+            "ruleId" to resolvedRuleId.take(128),
+            "userId" to ownerUserId.take(128),
+            "keyword" to keyword.trim().take(120).ifBlank { "command" },
+            "aliases" to aliases.map { it.trim() }.filter { it.isNotBlank() }.take(20),
+            "matchMode" to KeywordMatchMode.fromName(matchMode).name,
+            "targetType" to KeywordTargetType.fromName(targetType).name,
+            "functionType" to KeywordAppFunction.fromName(functionType).name,
+            "requiresConfirmation" to requiresConfirmation,
+            "isEnabled" to isEnabled,
+            "hitCount" to hitCount.coerceAtLeast(0),
+            "lastTriggeredAtMs" to lastTriggeredAtMs.coerceAtLeast(0L),
+            "createdAtMs" to createdAtMs.coerceAtLeast(0L),
+            "updatedAtMs" to updatedAtMs.coerceAtLeast(0L),
+            "isDeleted" to isDeleted,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        targetChatId?.takeIf { it >= 0L }?.let { map["targetChatId"] = it }
+        targetChatTitle?.takeIf { it.isNotBlank() }?.let { map["targetChatTitle"] = it.take(200) }
+        targetTurnId?.takeIf { it >= 0L }?.let { map["targetTurnId"] = it }
+        starterPrompt?.takeIf { it.isNotBlank() }?.let { map["starterPrompt"] = it.take(1000) }
+        return map
+    }
+
+    fun toUpdateMap(): Map<String, Any?> = mapOf(
+        "keyword" to keyword.trim().take(120).ifBlank { "command" },
+        "aliases" to aliases.map { it.trim() }.filter { it.isNotBlank() }.take(20),
+        "matchMode" to KeywordMatchMode.fromName(matchMode).name,
+        "targetType" to KeywordTargetType.fromName(targetType).name,
+        "targetChatId" to targetChatId?.takeIf { it >= 0L },
+        "targetChatTitle" to targetChatTitle?.takeIf { it.isNotBlank() }?.take(200),
+        "targetTurnId" to targetTurnId?.takeIf { it >= 0L },
+        "functionType" to KeywordAppFunction.fromName(functionType).name,
+        "starterPrompt" to starterPrompt?.takeIf { it.isNotBlank() }?.take(1000),
+        "requiresConfirmation" to requiresConfirmation,
+        "isEnabled" to isEnabled,
+        "hitCount" to hitCount.coerceAtLeast(0),
+        "lastTriggeredAtMs" to lastTriggeredAtMs.coerceAtLeast(0L),
+        "updatedAtMs" to updatedAtMs.coerceAtLeast(0L),
+        "isDeleted" to isDeleted,
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
+    companion object {
+        fun sanitizeRuleId(rawId: String): String =
+            rawId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120).ifBlank { "rule_${System.currentTimeMillis()}" }
+
+        fun fromRule(userId: String, rule: KeywordDictionaryRule): FirestoreKeywordDictionaryRuleDoc {
+            val safeId = sanitizeRuleId(rule.id)
+            return FirestoreKeywordDictionaryRuleDoc(
+                id = safeId,
+                ruleId = safeId,
+                userId = userId,
+                keyword = rule.keyword.trim().take(120).ifBlank { "command" },
+                aliases = rule.aliases.map { it.trim() }.filter { it.isNotBlank() }.take(20),
+                matchMode = rule.matchMode.name,
+                targetType = rule.targetType.name,
+                targetChatId = rule.targetChatId?.takeIf { it > 0L },
+                targetChatTitle = rule.targetChatTitle?.takeIf { it.isNotBlank() }?.take(200),
+                targetTurnId = rule.targetTurnId?.takeIf { it > 0L },
+                functionType = rule.functionType.name,
+                starterPrompt = rule.starterPrompt?.takeIf { it.isNotBlank() }?.take(1000),
+                requiresConfirmation = rule.requiresConfirmation,
+                isEnabled = rule.isEnabled,
+                hitCount = rule.hitCount.coerceAtLeast(0),
+                lastTriggeredAtMs = rule.lastTriggeredAtMs.coerceAtLeast(0L),
+                createdAtMs = rule.createdAtMs.coerceAtLeast(0L),
+                updatedAtMs = rule.updatedAtMs.coerceAtLeast(rule.createdAtMs.coerceAtLeast(0L)),
+                isDeleted = rule.isDeleted
             )
         }
     }

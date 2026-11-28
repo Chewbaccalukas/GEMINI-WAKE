@@ -773,5 +773,84 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId) && isValidId(userId) && isValidId(hardwareKey);
     }
+
+    function isValidKeywordDictionaryRuleDoc(data, userId, ruleId) {
+      return data.ruleId is string && data.ruleId == ruleId &&
+             data.userId is string && data.userId == userId &&
+             data.keyword is string && data.keyword.size() >= 1 && data.keyword.size() <= 120 &&
+             data.aliases is list && data.aliases.size() <= 20 &&
+             data.matchMode is string &&
+             (data.matchMode == 'EXACT' || data.matchMode == 'WHOLE_WORD' || data.matchMode == 'CONTAINS' || data.matchMode == 'FUZZY') &&
+             data.targetType is string &&
+             (data.targetType == 'CHAT_ID' || data.targetType == 'APP_FUNCTION') &&
+             (!('targetChatId' in data) || data.targetChatId == null || (data.targetChatId is int && data.targetChatId >= 0)) &&
+             (!('targetChatTitle' in data) || data.targetChatTitle == null || (data.targetChatTitle is string && data.targetChatTitle.size() <= 200)) &&
+             (!('targetTurnId' in data) || data.targetTurnId == null || (data.targetTurnId is int && data.targetTurnId >= 0)) &&
+             data.functionType is string && data.functionType.size() >= 1 && data.functionType.size() <= 64 &&
+             (!('starterPrompt' in data) || data.starterPrompt == null || (data.starterPrompt is string && data.starterPrompt.size() <= 1000)) &&
+             data.requiresConfirmation is bool &&
+             data.isEnabled is bool &&
+             data.hitCount is int && data.hitCount >= 0 &&
+             data.lastTriggeredAtMs is int && data.lastTriggeredAtMs >= 0 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.isDeleted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 12. Spoken Keyword Dictionary Sync Rules (/users/{userId}/keyword_dictionary/{ruleId})
+    match /users/{userId}/keyword_dictionary/{ruleId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(ruleId);
+      allow list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(ruleId) &&
+                       incoming().keys().hasAll([
+                         'ruleId', 'userId', 'keyword', 'aliases', 'matchMode', 'targetType',
+                         'functionType', 'requiresConfirmation', 'isEnabled', 'hitCount',
+                         'lastTriggeredAtMs', 'createdAtMs', 'updatedAtMs', 'isDeleted',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ruleId', 'userId', 'keyword', 'aliases', 'matchMode', 'targetType',
+                         'targetChatId', 'targetChatTitle', 'targetTurnId', 'functionType',
+                         'starterPrompt', 'requiresConfirmation', 'isEnabled', 'hitCount',
+                         'lastTriggeredAtMs', 'createdAtMs', 'updatedAtMs', 'isDeleted',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidKeywordDictionaryRuleDoc(incoming(), userId, ruleId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(ruleId) &&
+                       incoming().keys().hasAll([
+                         'ruleId', 'userId', 'keyword', 'aliases', 'matchMode', 'targetType',
+                         'functionType', 'requiresConfirmation', 'isEnabled', 'hitCount',
+                         'lastTriggeredAtMs', 'createdAtMs', 'updatedAtMs', 'isDeleted',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ruleId', 'userId', 'keyword', 'aliases', 'matchMode', 'targetType',
+                         'targetChatId', 'targetChatTitle', 'targetTurnId', 'functionType',
+                         'starterPrompt', 'requiresConfirmation', 'isEnabled', 'hitCount',
+                         'lastTriggeredAtMs', 'createdAtMs', 'updatedAtMs', 'isDeleted',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidKeywordDictionaryRuleDoc(incoming(), userId, ruleId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().ruleId == existing().ruleId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().createdAtMs == existing().createdAtMs &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'keyword', 'aliases', 'matchMode', 'targetType',
+                         'targetChatId', 'targetChatTitle', 'targetTurnId', 'functionType',
+                         'starterPrompt', 'requiresConfirmation', 'isEnabled', 'hitCount',
+                         'lastTriggeredAtMs', 'updatedAtMs', 'isDeleted', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(ruleId);
+    }
   }
 }

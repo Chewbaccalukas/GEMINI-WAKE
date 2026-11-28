@@ -91,6 +91,17 @@ fun MainViewModel.triggerNoChatsFoundEmptyState(
         targetChatTitle = null,
         routingDetail = "Blocked ($source): No active chats found in database; surfaced Create New Chat dialog."
     )
+    if (source != "incoming_wake_intent") {
+        runCatching {
+            com.example.analytics.WakeAndCommandAnalyticsManager.recordWakeAttempt(
+                context = getApplication(),
+                phrase = cleanPhrase,
+                success = false,
+                targetSummary = "no_chats_empty_state",
+                confidence = 0.85f
+            )
+        }
+    }
 }
 
 /**
@@ -755,6 +766,14 @@ fun MainViewModel.executeInChatVoiceActionCommand(rawTranscript: String, targetC
         )
         com.example.voice.VoiceGestureManager.logReaction(context, entry)
         com.example.voice.VoiceGestureManager.triggerVisualState(context, shortcut)
+        com.example.analytics.WakeAndCommandAnalyticsManager.recordCommandExecution(
+            context = context,
+            commandText = rawTranscript,
+            actionSummary = "Voice Gesture: ${shortcut.actionType.name}",
+            routeOrTarget = targetChatId?.let { "chat/$it" } ?: "",
+            matchedWakePhrase = shortcut.triggerPhrase,
+            success = success
+        )
         wakeWordManager.setStatusMessage("Voice Gesture Executed: ${shortcut.actionType.name}")
         completeVoiceCommandAndRearm("voice_gesture_shortcut")
         return true
@@ -770,7 +789,14 @@ fun MainViewModel.executeInChatVoiceActionCommand(rawTranscript: String, targetC
             wakeWordManager.getActiveChats().mapNotNull { it.wakeWord.takeIf { w -> w.isNotBlank() } } +
             allWakeWords.value.filter { it.isEnabled }.map { it.phrase }
         ).distinct()
-    if (com.example.voice.AudioCommandSanitizer.isVoiceHistoryNavigationCommand(rawTranscript, activeWakeWords)) {
+    if (RouterHit@ com.example.voice.AudioCommandSanitizer.isVoiceHistoryNavigationCommand(rawTranscript, activeWakeWords)) {
+        com.example.analytics.WakeAndCommandAnalyticsManager.recordCommandExecution(
+            context = getApplication(),
+            commandText = rawTranscript,
+            actionSummary = "Navigate -> History",
+            routeOrTarget = "history",
+            success = true
+        )
         dispatchVoiceNavigationCommand(route = "history", rawTranscript = rawTranscript)
         return true
     }
@@ -842,9 +868,89 @@ fun MainViewModel.executeInChatVoiceActionCommand(rawTranscript: String, targetC
         else -> false
     }
     if (legacyHandled) {
+        com.example.analytics.WakeAndCommandAnalyticsManager.recordCommandExecution(
+            context = getApplication(),
+            commandText = rawTranscript,
+            actionSummary = "In-Chat Voice Command",
+            routeOrTarget = "chat/$chatId",
+            success = true
+        )
         completeVoiceCommandAndRearm("legacy_in_chat_command")
     }
     return legacyHandled
+}
+
+fun MainViewModel.retriggerVoiceCommandFromHistory(record: com.example.analytics.CommandHistoryRecord): Boolean {
+    val cleanCmd = record.commandText.trim()
+    if (cleanCmd.isEmpty()) return false
+    val handled = executeInChatVoiceActionCommand(cleanCmd, _currentChatId.value)
+    if (handled) {
+        wakeWordManager.setStatusMessage("Re-triggered: \"$cleanCmd\"")
+        return true
+    }
+
+    val rules = collectCombinedKeywordAndBookmarkRules()
+    if (rules.isNotEmpty()) {
+        val availableIds = allChats.value.map { it.id }.toSet().takeIf { it.isNotEmpty() }
+        val eval = com.example.voice.KeywordDictionaryEngine.evaluateSpokenInput(
+            spokenTranscript = cleanCmd,
+            rules = rules,
+            activeChatId = _currentChatId.value,
+            availableChatIds = availableIds,
+            stabilizationSource = com.example.voice.TranscriptStabilizationSource.FINAL_PACKET
+        )
+        val matchedRule = eval.matchedRule
+        if (eval.outcome.isPositiveTrigger && matchedRule != null) {
+            executeKeywordDictionaryActionImmediate(
+                rule = matchedRule,
+                spokenTranscript = cleanCmd,
+                trailingPrompt = eval.trailingPrompt
+            )
+            wakeWordManager.setStatusMessage("Re-triggered keyword \"${matchedRule.keyword}\"")
+            return true
+        }
+    }
+
+    if (record.routeOrTarget.isNotBlank()) {
+        val targetScreen = com.example.navigation.AppRouteRegistry.resolveRouteToScreen(
+            rawRoute = record.routeOrTarget,
+            activeChatId = _currentChatId.value
+        )
+        if (targetScreen != null) {
+            navigateToScreen(targetScreen)
+            if (targetScreen is com.example.Screen.Chat &&
+                record.actionSummary.startsWith("Voice Prompt", ignoreCase = true)
+            ) {
+                sendMessage(
+                    chatId = targetScreen.chatId,
+                    text = cleanCmd,
+                    triggeredByWakeWord = true
+                )
+            } else {
+                com.example.analytics.WakeAndCommandAnalyticsManager.recordCommandExecution(
+                    context = getApplication(),
+                    commandText = cleanCmd,
+                    actionSummary = "Re-triggered: ${record.actionSummary}",
+                    routeOrTarget = record.routeOrTarget,
+                    matchedWakePhrase = record.matchedWakePhrase,
+                    success = true
+                )
+            }
+            wakeWordManager.setStatusMessage("Re-triggered: \"$cleanCmd\"")
+            return true
+        }
+    }
+
+    com.example.analytics.WakeAndCommandAnalyticsManager.recordCommandExecution(
+        context = getApplication(),
+        commandText = cleanCmd,
+        actionSummary = "Re-trigger no-op (unavailable target)",
+        routeOrTarget = record.routeOrTarget,
+        matchedWakePhrase = record.matchedWakePhrase,
+        success = false
+    )
+    wakeWordManager.setStatusMessage("Target unavailable for \"$cleanCmd\"")
+    return false
 }
 
 fun MainViewModel.setSilentDebugOverlayEnabled(enabled: Boolean) {
@@ -1366,7 +1472,7 @@ fun MainViewModel.openChatAtMessage(chatId: Long, messageId: Long) {
     if (chatId <= 0L) return
     selectChat(chatId)
     _highlightedSearchMessageId.value = messageId.takeIf { it > 0L }
-    _currentScreen.value = com.example.Screen.ChatDetail(chatId)
+    navigateToScreen(com.example.Screen.ChatDetail(chatId))
     if (messageId > 0L) {
         viewModelScope.launch(Dispatchers.IO) {
             val targetMsg = runCatching { messageRepository.getMessageByIdSync(messageId) }.getOrNull()
@@ -1697,18 +1803,11 @@ fun MainViewModel.resetPermissionsState() {
 }
 
 /**
- * Returns true when the active foreground screen is `Settings`, `WakeWordSettings`, or `WakeWordStudio`,
- * which must not be interrupted by automatic ambient wake-word navigation.
+ * Returns true when the active foreground screen must not be interrupted
+ * by automatic ambient wake-word navigation.
  */
 fun MainViewModel.isWakeAutoNavigationBlockedOnCurrentScreen(): Boolean {
-    val current = _currentScreen.value
-    return current is com.example.Screen.Settings ||
-        current is com.example.Screen.WakeWordSettings ||
-        current is com.example.Screen.WakeWordCalibration ||
-        current is com.example.Screen.NeuralVoicesSettings ||
-        current is com.example.Screen.CustomDictationSettings ||
-        current is com.example.Screen.VoiceBookmarksSettings ||
-        current is com.example.Screen.WakeWordStudio
+    return !com.example.navigation.AppRouteRegistry.allowsAutomaticWakeChatJump(_currentScreen.value)
 }
 
 fun MainViewModel.restoreActiveChatFromSavedStateIfPresent(): Boolean {
@@ -1726,7 +1825,7 @@ fun MainViewModel.restoreActiveChatFromSavedStateIfPresent(): Boolean {
     if (_currentChatId.value != persistedChatId) {
         selectChat(persistedChatId)
     }
-    _currentScreen.value = com.example.Screen.ChatDetail(persistedChatId)
+    navigateToScreen(com.example.Screen.ChatDetail(persistedChatId))
     savedStateHandle[MainViewModel.KEY_SAVED_ACTIVE_CHAT_ID] = persistedChatId
     return true
 }
@@ -1742,88 +1841,30 @@ fun MainViewModel.navigateToSettingsTab(tab: com.example.ui.components.SettingsS
 
 fun MainViewModel.navigateToScreen(screen: com.example.Screen) {
     val previous = _currentScreen.value
-    if (screen is com.example.Screen.Settings &&
-        previous !is com.example.Screen.Settings &&
-        previous !is com.example.Screen.WakeWordSettings &&
-        previous !is com.example.Screen.WakeWordCalibration &&
-        previous !is com.example.Screen.NeuralVoicesSettings &&
-        previous !is com.example.Screen.CustomDictationSettings &&
-        previous !is com.example.Screen.VoiceBookmarksSettings
-    ) {
-        previousScreenBeforeSettings = previous
+    // Universal drawer dismissal & transient banner hygiene on any screen transition
+    com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer()
+    com.example.ui.components.GlobalDrawerController.closeRightQuickActionDrawer()
+    _isChatOptionsDrawerOpen.value = false
+    if (screen !is com.example.Screen.Home && screen !is com.example.Screen.Chat) {
         _triggerBanner.value = null
-    } else if (screen is com.example.Screen.WakeWordSettings &&
-        previous !is com.example.Screen.WakeWordSettings &&
-        previous !is com.example.Screen.WakeWordCalibration &&
-        previous !is com.example.Screen.VoiceBookmarksSettings
-    ) {
-        previousScreenBeforeWakeWordSettings = previous
-        _triggerBanner.value = null
-    } else if (screen is com.example.Screen.WakeWordStudio &&
-        previous !is com.example.Screen.WakeWordStudio
-    ) {
-        previousScreenBeforeWakeWordStudio = previous
-        _triggerBanner.value = null
-    } else if (screen is com.example.Screen.WakeWordCalibration &&
-        previous !is com.example.Screen.WakeWordCalibration
-    ) {
-        previousScreenBeforeWakeWordCalibration = previous
-        _triggerBanner.value = null
-    } else if (screen is com.example.Screen.NeuralVoicesSettings &&
-        previous !is com.example.Screen.NeuralVoicesSettings
-    ) {
-        previousScreenBeforeNeuralVoicesSettings = previous
-        _triggerBanner.value = null
-    } else if (screen is com.example.Screen.CustomDictationSettings &&
-        previous !is com.example.Screen.CustomDictationSettings
-    ) {
-        previousScreenBeforeCustomDictationSettings = previous
-        _triggerBanner.value = null
-    } else if (screen is com.example.Screen.VoiceBookmarksSettings &&
-        previous !is com.example.Screen.VoiceBookmarksSettings
-    ) {
-        previousScreenBeforeVoiceBookmarksSettings = previous
-        _triggerBanner.value = null
-    } else if (screen is com.example.Screen.CloudBackupVault &&
-        previous !is com.example.Screen.CloudBackupVault
-    ) {
-        previousScreenBeforeCloudVault = previous
-        _triggerBanner.value = null
-        com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer()
-        com.example.ui.components.GlobalDrawerController.closeRightQuickActionDrawer()
-        _isChatOptionsDrawerOpen.value = false
-        rehydrateAuthSessionNonDestructively()
-    } else if (screen is com.example.Screen.TasksWindow &&
-        previous !is com.example.Screen.TasksWindow
-    ) {
-        previousScreenBeforeTasksWindow = previous
-        _triggerBanner.value = null
-        com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer()
-        com.example.ui.components.GlobalDrawerController.closeRightQuickActionDrawer()
-        _isChatOptionsDrawerOpen.value = false
-    } else if (screen is com.example.Screen.RedditPostStudio &&
-        previous !is com.example.Screen.RedditPostStudio &&
-        previous !is com.example.Screen.RedditWatchedPosts
-    ) {
-        previousScreenBeforeRedditStudio = previous
-        _triggerBanner.value = null
-        com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer()
-        com.example.ui.components.GlobalDrawerController.closeRightQuickActionDrawer()
-        _isChatOptionsDrawerOpen.value = false
-    } else if (screen is com.example.Screen.RedditWatchedPosts &&
-        previous !is com.example.Screen.RedditWatchedPosts
-    ) {
-        previousScreenBeforeRedditWatcher = previous
-        _triggerBanner.value = null
-        com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer()
-        com.example.ui.components.GlobalDrawerController.closeRightQuickActionDrawer()
-        _isChatOptionsDrawerOpen.value = false
     }
-    _currentScreen.value = screen
-    when (screen) {
+    if (screen is com.example.Screen.CloudBackupVault && previous !is com.example.Screen.CloudBackupVault) {
+        rehydrateAuthSessionNonDestructively()
+    }
+
+    navigationBackStack = navigationBackStack.navigateTo(screen)
+    applyCommittedNavigationScreen(previous = previous, target = navigationBackStack.current)
+}
+
+internal fun MainViewModel.applyCommittedNavigationScreen(
+    previous: com.example.Screen,
+    target: com.example.Screen
+) {
+    _currentScreen.value = target
+    when (target) {
         is com.example.Screen.Chat -> {
-            if (screen.chatId > 0L) {
-                savedStateHandle[MainViewModel.KEY_SAVED_ACTIVE_CHAT_ID] = screen.chatId
+            if (target.chatId > 0L) {
+                savedStateHandle[MainViewModel.KEY_SAVED_ACTIVE_CHAT_ID] = target.chatId
             }
             if (shouldMaintainContinuousChatDictation() &&
                 !_isWakeHandoffInProgress.value &&
@@ -1853,6 +1894,22 @@ fun MainViewModel.navigateToScreen(screen: com.example.Screen) {
     }
 }
 
+fun MainViewModel.popBackStack(
+    fallbackScreen: com.example.Screen = com.example.Screen.Home
+): com.example.Screen {
+    val previous = _currentScreen.value
+    com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer()
+    com.example.ui.components.GlobalDrawerController.closeRightQuickActionDrawer()
+    _isChatOptionsDrawerOpen.value = false
+    val (nextStack, destination) = navigationBackStack.popBackStack(
+        activeChatId = _currentChatId.value,
+        fallbackScreen = fallbackScreen
+    )
+    navigationBackStack = nextStack
+    applyCommittedNavigationScreen(previous = previous, target = destination)
+    return destination
+}
+
 internal fun MainViewModel.resolveFallbackChatOrHomeScreen(savedPrev: com.example.Screen?): com.example.Screen {
     return when (savedPrev) {
         is com.example.Screen.Chat -> {
@@ -1868,113 +1925,37 @@ internal fun MainViewModel.resolveFallbackChatOrHomeScreen(savedPrev: com.exampl
     }
 }
 
-fun MainViewModel.navigateBackFromSettings(): com.example.Screen {
-    val savedPrev = previousScreenBeforeSettings
-    previousScreenBeforeSettings = null
-    val targetScreen = resolveFallbackChatOrHomeScreen(savedPrev)
-    navigateToScreen(targetScreen)
-    return targetScreen
-}
+fun MainViewModel.navigateBackFromSettings(): com.example.Screen = popBackStack(com.example.Screen.Home)
 
-fun MainViewModel.navigateBackFromWakeWordSettings(): com.example.Screen {
-    val savedPrev = previousScreenBeforeWakeWordSettings
-    previousScreenBeforeWakeWordSettings = null
-    val targetScreen = if (savedPrev is com.example.Screen.Settings) {
-        com.example.Screen.Settings
-    } else {
-        resolveFallbackChatOrHomeScreen(savedPrev)
-    }
-    navigateToScreen(targetScreen)
-    return targetScreen
-}
+fun MainViewModel.navigateBackFromWakeWordSettings(): com.example.Screen = popBackStack(com.example.Screen.Home)
 
-fun MainViewModel.navigateBackFromWakeWordStudio(): com.example.Screen {
-    val savedPrev = previousScreenBeforeWakeWordStudio
-    previousScreenBeforeWakeWordStudio = null
-    val targetScreen = when (savedPrev) {
-        is com.example.Screen.WakeWordSettings -> com.example.Screen.WakeWordSettings
-        is com.example.Screen.Settings -> com.example.Screen.Settings
-        else -> resolveFallbackChatOrHomeScreen(savedPrev)
-    }
-    navigateToScreen(targetScreen)
-    return targetScreen
-}
+fun MainViewModel.navigateBackFromWakeWordStudio(): com.example.Screen = popBackStack(com.example.Screen.WakeWordSettings)
 
-fun MainViewModel.navigateBackFromWakeWordCalibration(): com.example.Screen {
-    val savedPrev = previousScreenBeforeWakeWordCalibration
-    previousScreenBeforeWakeWordCalibration = null
-    val targetScreen = when (savedPrev) {
-        is com.example.Screen.WakeWordSettings -> com.example.Screen.WakeWordSettings
-        is com.example.Screen.Settings -> com.example.Screen.Settings
-        else -> com.example.Screen.WakeWordSettings
-    }
-    navigateToScreen(targetScreen)
-    return targetScreen
-}
+fun MainViewModel.navigateBackFromWakeWordCalibration(): com.example.Screen = popBackStack(com.example.Screen.WakeWordSettings)
 
-fun MainViewModel.navigateBackFromNeuralVoicesSettings(): com.example.Screen {
-    val savedPrev = previousScreenBeforeNeuralVoicesSettings
-    previousScreenBeforeNeuralVoicesSettings = null
-    val targetScreen = if (savedPrev is com.example.Screen.Settings) {
-        com.example.Screen.Settings
-    } else {
-        resolveFallbackChatOrHomeScreen(savedPrev)
-    }
-    navigateToScreen(targetScreen)
-    return targetScreen
-}
+fun MainViewModel.navigateBackFromNeuralVoicesSettings(): com.example.Screen = popBackStack(com.example.Screen.Settings)
 
-fun MainViewModel.navigateBackFromCustomDictationSettings(): com.example.Screen {
-    val savedPrev = previousScreenBeforeCustomDictationSettings
-    previousScreenBeforeCustomDictationSettings = null
-    val targetScreen = if (savedPrev is com.example.Screen.Settings) {
-        com.example.Screen.Settings
-    } else {
-        resolveFallbackChatOrHomeScreen(savedPrev)
-    }
-    navigateToScreen(targetScreen)
-    return targetScreen
-}
+fun MainViewModel.navigateBackFromCustomDictationSettings(): com.example.Screen = popBackStack(com.example.Screen.Settings)
 
-fun MainViewModel.navigateBackFromVoiceBookmarksSettings(): com.example.Screen {
-    val savedPrev = previousScreenBeforeVoiceBookmarksSettings
-    previousScreenBeforeVoiceBookmarksSettings = null
-    val targetScreen = when (savedPrev) {
-        is com.example.Screen.Settings -> com.example.Screen.Settings
-        is com.example.Screen.WakeWordSettings -> com.example.Screen.WakeWordSettings
-        else -> resolveFallbackChatOrHomeScreen(savedPrev)
-    }
-    navigateToScreen(targetScreen)
-    return targetScreen
-}
+fun MainViewModel.navigateBackFromVoiceBookmarksSettings(): com.example.Screen = popBackStack(com.example.Screen.Settings)
 
 fun MainViewModel.openRedditPostStudio() {
     navigateToScreen(com.example.Screen.RedditPostStudio)
 }
 
-fun MainViewModel.navigateBackFromRedditStudio(): com.example.Screen {
-    val savedPrev = previousScreenBeforeRedditStudio
-    previousScreenBeforeRedditStudio = null
-    val targetScreen = resolveFallbackChatOrHomeScreen(savedPrev)
-    navigateToScreen(targetScreen)
-    return targetScreen
-}
+fun MainViewModel.navigateBackFromRedditStudio(): com.example.Screen = popBackStack(com.example.Screen.Home)
 
 fun MainViewModel.openRedditWatchedPosts() {
     navigateToScreen(com.example.Screen.RedditWatchedPosts)
 }
 
-fun MainViewModel.navigateBackFromRedditWatcher(): com.example.Screen {
-    val savedPrev = previousScreenBeforeRedditWatcher
-    previousScreenBeforeRedditWatcher = null
-    val targetScreen = if (savedPrev is com.example.Screen.RedditPostStudio) {
-        com.example.Screen.RedditPostStudio
-    } else {
-        resolveFallbackChatOrHomeScreen(savedPrev)
-    }
-    navigateToScreen(targetScreen)
-    return targetScreen
-}
+fun MainViewModel.navigateBackFromRedditWatcher(): com.example.Screen = popBackStack(com.example.Screen.RedditPostStudio)
+
+fun MainViewModel.navigateBackFromHapticManager(): com.example.Screen = popBackStack(com.example.Screen.Settings)
+
+fun MainViewModel.navigateBackFromGeneralHapticElements(): com.example.Screen = popBackStack(com.example.Screen.HapticManager)
+
+fun MainViewModel.navigateBackFromAnalyticsDashboard(): com.example.Screen = popBackStack(com.example.Screen.Home)
 
 fun MainViewModel.setDefaultPersistenceEnabled(enabled: Boolean) {
     _defaultPersistenceEnabled.value = enabled
@@ -2099,6 +2080,7 @@ fun MainViewModel.onAppBackgrounded() {
     com.example.voice.WakeWordVoiceService.isMainActivityInForeground = false
     com.example.voice.WakeWordVoiceService.isWindowFocusedGlobal = false
     com.example.voice.WakeWordVoiceService.isForegroundHandsFreeClientActive = false
+    com.example.voice.WakeWordVoiceService.setAppInBackground(true)
     _hasWindowFocus.value = false
     _isInChatDictationActive.value = false
     speechRecognitionCoordinator.setWindowFocused(false)
@@ -2123,6 +2105,7 @@ fun MainViewModel.onAppForegrounded() {
     isAppInForeground = true
     com.example.voice.WakeWordVoiceService.isMainActivityInForeground = true
     com.example.voice.WakeWordVoiceService.isWindowFocusedGlobal = true
+    com.example.voice.WakeWordVoiceService.setAppInBackground(false)
     _hasWindowFocus.value = true
     val persistedChatId = savedStateHandle.get<Long>(MainViewModel.SAVED_STATE_KEY_ACTIVE_CHAT_ID)?.takeIf { it > 0L }
         ?: _currentChatId.value?.takeIf { it > 0L }
@@ -2286,6 +2269,7 @@ fun MainViewModel.cleanShutdown(activity: android.app.Activity?) {
         runCatching { dismissWakeHandoffVisualIndicator() }
         com.example.voice.WakeWordVoiceService.onSleepModeChangedCallback = null
         com.example.voice.WakeWordVoiceService.onWakeWordDetectedCallback = null
+        com.example.voice.WakeWordVoiceService.onHardwareShortcutVoiceCaptureRequested = null
         com.example.voice.WakeWordVoiceService.onVoiceHistoryNavigationRequestedCallback = null
         com.example.voice.WakeWordVoiceService.onBatterySaverResumeRequestedCallback = null
         com.example.voice.WakeWordVoiceService.onDiagnosticTraceCallback = null

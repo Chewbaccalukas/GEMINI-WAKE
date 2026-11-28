@@ -781,11 +781,18 @@ private fun EngineAndProsodyStudioCard(
                     .testTag("neural_voices_speech_rate_slider")
             )
 
+            val pitchDescriptor = when {
+                speechPitch <= 0.88f -> "Deep"
+                speechPitch >= 1.15f -> "Bright"
+                else -> "Natural"
+            }
             Text(
-                text = stringResource(
-                    R.string.neural_voices_speech_pitch_label,
-                    String.format(Locale.US, "%.2f", speechPitch)
-                ),
+                text = "${
+                    stringResource(
+                        R.string.neural_voices_speech_pitch_label,
+                        String.format(Locale.US, "%.2f", speechPitch)
+                    )
+                } ($pitchDescriptor)",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
             )
 

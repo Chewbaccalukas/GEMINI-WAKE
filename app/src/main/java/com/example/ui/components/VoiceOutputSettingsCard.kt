@@ -18,12 +18,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +49,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,6 +74,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.roundToInt
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -249,7 +255,8 @@ fun WakeBatterySaverRealtimeStatusBanner(
  */
 @Composable
 fun VoiceAndTtsHapticFeedbackSection(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenHapticManager: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     LaunchedEffect(context) {
@@ -444,6 +451,29 @@ fun VoiceAndTtsHapticFeedbackSection(
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("tts_sentiment_haptic_intensity_slider")
+                    )
+                }
+            }
+
+            if (onOpenHapticManager != null) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                FilledTonalButton(
+                    onClick = onOpenHapticManager,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("voice_section_open_haptic_manager_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Vibration,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Open Haptic & Light Manager",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                     )
                 }
             }
@@ -967,6 +997,7 @@ fun LocalNeuralTtsEngineAndVoicePickerSection(
  * voice packs from the cloud, preview voice output directly from Settings, and configure
  * Wake-Word & Neural Engine Switch haptic feedback.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceOutputSettingsCard(
     voiceEngineMode: VoiceEngineMode,
@@ -1182,14 +1213,20 @@ fun VoiceOutputSettingsCard(
 
                 Button(
                     onClick = {
-                        onPlayOrionTestSample()
-                        if (voiceEngineMode != VoiceEngineMode.MUTED) {
-                            val previewPhrase = if (voiceEngineMode == VoiceEngineMode.GEMINI_ORION) {
-                                "Previewing $selectedVoice neural voice output."
-                            } else {
-                                TextToSpeechManager.DEFAULT_VOICE_CHECK_PHRASE
+                        when (voiceEngineMode) {
+                            VoiceEngineMode.GEMINI_ORION -> onPlayOrionTestSample()
+                            VoiceEngineMode.SYSTEM_TTS -> {
+                                TextToSpeechManager.speakTestPreviewOnActiveInstance(
+                                    TextToSpeechManager.DEFAULT_VOICE_CHECK_PHRASE
+                                )
                             }
-                            TextToSpeechManager.speakTestPreviewOnActiveInstance(previewPhrase)
+                            VoiceEngineMode.MUTED -> {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Voice output is currently muted",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     },
                     shape = RoundedCornerShape(12.dp),
@@ -1256,6 +1293,116 @@ fun VoiceOutputSettingsCard(
 
             // Tactile Haptic Feedback Section for Wake-Word Detection & TTS Engine Switching
             VoiceAndTtsHapticFeedbackSection()
+
+            // Synthesized Voice Feedback Pitch Slider (#2)
+            val voiceCardPitch by com.example.util.AppSettingsManager.ttsSpeechPitch.collectAsStateWithLifecycle()
+            val voiceCardPitchDescriptor = when {
+                voiceCardPitch <= 0.88f -> "Deep"
+                voiceCardPitch >= 1.15f -> "Bright"
+                else -> "Natural"
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Voice Feedback Pitch",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (assistantVoiceEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = String.format(java.util.Locale.US, "%.2fx (%s)", voiceCardPitch, voiceCardPitchDescriptor),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (assistantVoiceEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+                        )
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                com.example.voice.TextToSpeechManager.setSpeechPitchOnActiveInstance(
+                                    context = context,
+                                    pitch = com.example.util.AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH
+                                )
+                            },
+                            enabled = assistantVoiceEnabled && kotlin.math.abs(voiceCardPitch - com.example.util.AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH) > 0.01f,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("voice_card_pitch_reset_button")
+                        ) {
+                            Text("Reset", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("voice_card_pitch_slider_touch_target"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Slider(
+                        value = voiceCardPitch,
+                        onValueChange = { nextPitch ->
+                            val snapped = (nextPitch * 20f).roundToInt() / 20f
+                            val clamped = snapped.coerceIn(
+                                com.example.util.AppSettingsManager.MIN_TTS_SPEECH_PITCH,
+                                com.example.util.AppSettingsManager.MAX_TTS_SPEECH_PITCH
+                            )
+                            com.example.voice.TextToSpeechManager.setSpeechPitchOnActiveInstance(context, clamped)
+                        },
+                        enabled = assistantVoiceEnabled,
+                        valueRange = com.example.util.AppSettingsManager.MIN_TTS_SPEECH_PITCH..com.example.util.AppSettingsManager.MAX_TTS_SPEECH_PITCH,
+                        steps = 29,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .semantics {
+                                contentDescription = "Voice Feedback Pitch slider for Gemini responses"
+                            }
+                            .testTag("voice_card_pitch_slider"),
+                        colors = SliderDefaults.colors(
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                        )
+                    )
+                }
+                androidx.compose.foundation.layout.FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "Deep 0.85x" to 0.85f,
+                        "Natural 1.00x" to 1.00f,
+                        "Bright 1.20x" to 1.20f
+                    ).forEach { (presetLabel, presetPitch) ->
+                        val isPresetSelected = kotlin.math.abs(voiceCardPitch - presetPitch) < 0.03f
+                        androidx.compose.material3.FilterChip(
+                            selected = isPresetSelected,
+                            onClick = {
+                                com.example.voice.TextToSpeechManager.setSpeechPitchOnActiveInstance(context, presetPitch)
+                            },
+                            enabled = assistantVoiceEnabled,
+                            label = { Text(presetLabel, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("voice_card_pitch_preset_${presetLabel.substringBefore(' ').lowercase(java.util.Locale.US)}")
+                        )
+                    }
+                }
+            }
 
             // Assistant Voice Volume Slider
             Column(

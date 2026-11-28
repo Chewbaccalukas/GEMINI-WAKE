@@ -415,6 +415,22 @@ fun DraggableSyncStatusBarPill(
         stringResource(R.string.activity_pill_tap_cd, activityState.phase.label)
     }
 
+    val chatThemeColors = com.example.ui.theme.LocalChatThemeColors.current
+    val pillContainerColor by animateColorAsState(
+        targetValue = chatThemeColors.statusPillContainer,
+        animationSpec = tween(durationMillis = com.example.ui.theme.THEME_COLOR_TRANSITION_MS),
+        label = "sync_pill_theme_container"
+    )
+    val pillBorderAccent by animateColorAsState(
+        targetValue = if (activityState.phase == com.example.voice.VoiceActivityPhase.PAUSED && !hasActiveGate) {
+            chatThemeColors.statusPillBorder
+        } else {
+            activityColor
+        },
+        animationSpec = tween(durationMillis = com.example.ui.theme.THEME_COLOR_TRANSITION_MS),
+        label = "sync_pill_theme_border"
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -422,15 +438,19 @@ fun DraggableSyncStatusBarPill(
     ) {
         Surface(
             shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+            color = pillContainerColor,
             border = BorderStroke(
-                width = if (isDragging) 1.8.dp else 1.1.dp,
-                color = activityColor.copy(alpha = if (isDragging) 0.95f else 0.72f)
+                width = if (isDragging) 1.8.dp else 1.2.dp,
+                color = pillBorderAccent.copy(alpha = if (isDragging) 0.95f else 0.80f)
             ),
             shadowElevation = if (isDragging) 10.dp else 4.dp,
             modifier = Modifier
                 .offset { clampedOffset }
                 .onSizeChanged { pillSize = it }
+                .gemiLightBorder(
+                    surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.STATUS_PILLS,
+                    cornerRadius = 999.dp
+                )
                 .testTag("persistent_draggable_sync_status_pill")
         ) {
             Row(

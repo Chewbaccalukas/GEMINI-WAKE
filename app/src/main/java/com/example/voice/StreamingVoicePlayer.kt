@@ -261,9 +261,13 @@ class StreamingVoicePlayer(
 
     /**
      * Plays a short cached sample of the Orion voice acknowledging a test ping.
-     * Uses a multi-harmonic formant synthesized waveform matching Orion's 24kHz profile.
+     * Uses a multi-harmonic formant synthesized waveform matching Orion's 24kHz profile,
+     * scaled by [pitch] (`0.50f`..`2.00f`).
      */
-    fun playOrionTestSample(context: Context? = null) {
+    fun playOrionTestSample(
+        context: Context? = null,
+        pitch: Float = com.example.util.AppSettingsManager.ttsSpeechPitch.value
+    ) {
         stop()
         if (context != null) {
             runCatching {
@@ -274,27 +278,31 @@ class StreamingVoicePlayer(
                 }
             }
         }
+        val clampedPitch = pitch.coerceIn(
+            com.example.util.AppSettingsManager.MIN_TTS_SPEECH_PITCH,
+            com.example.util.AppSettingsManager.MAX_TTS_SPEECH_PITCH
+        )
         _lastVoiceSamplePlayedTime.value = System.currentTimeMillis()
         _isPlaying.value = true
 
         scope.launch(Dispatchers.Default) {
-            val samplePcm = generateOrionSamplePcm(sampleRate)
+            val samplePcm = generateOrionSamplePcm(sampleRate, clampedPitch)
             feedPcmChunk(samplePcm)
         }
     }
 
     /**
      * Generates a 24kHz / 16-bit PCM multi-frequency formant acoustic burst
-     * representing Orion's signature voice acknowledgment ("Ping received, Orion voice online").
+     * representing Orion's signature voice acknowledgment scaled by [pitch].
      */
-    private fun generateOrionSamplePcm(rate: Int): ByteArray {
+    private fun generateOrionSamplePcm(rate: Int, pitch: Float = 1.0f): ByteArray {
         val durationSeconds = 1.2
         val totalSamples = (rate * durationSeconds).toInt()
         val byteBuffer = ByteBuffer.allocate(totalSamples * 2).order(ByteOrder.LITTLE_ENDIAN)
 
         // Musical and formant frequencies simulating a rich neural voice chime (F3, C4, G4, A4)
         val noteDurations = listOf(0.25, 0.25, 0.35, 0.35)
-        val noteFreqs = listOf(174.61, 261.63, 392.00, 440.00) // Orion harmonic chord
+        val noteFreqs = listOf(174.61, 261.63, 392.00, 440.00).map { it * pitch.toDouble() }
         var currentSample = 0
 
         for (i in noteFreqs.indices) {

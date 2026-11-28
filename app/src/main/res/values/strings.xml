@@ -768,6 +768,46 @@
     <string name="nexus_batch_rename_preview_label">Preview Renamed Files</string>
     <string name="nexus_batch_rename_apply_button">Apply Rename</string>
     <string name="nexus_batch_rename_cancel_button">Cancel</string>
+
+    <!-- Custom Wake Word & Conversation History Association Settings -->
+    <string name="wake_assoc_card_title">Custom Wake Command &amp; Chat Target</string>
+    <string name="wake_assoc_card_subtitle">Enter a custom wake word and bind it to a specific conversation from your history</string>
+    <string name="wake_assoc_phrase_label">Custom wake word phrase</string>
+    <string name="wake_assoc_phrase_placeholder">e.g., Hey Nebula, Focus Brief, Study Coach</string>
+    <string name="wake_assoc_phrase_clear_cd">Clear custom wake word phrase</string>
+    <string name="wake_assoc_suggestions_label">Quick phrase presets:</string>
+    <string name="wake_assoc_chat_label">Associated conversation from history</string>
+    <string name="wake_assoc_chat_picker_title">Select Conversation from History</string>
+    <string name="wake_assoc_chat_search_placeholder">Search conversations or wake phrases…</string>
+    <string name="wake_assoc_chat_search_clear_cd">Clear conversation search</string>
+    <string name="wake_assoc_no_chats_empty">No conversations in history yet. Start a chat first to associate a wake command.</string>
+    <string name="wake_assoc_no_search_matches">No conversations match \"%1$s\"</string>
+    <string name="wake_assoc_save_button">Save Wake Command</string>
+    <string name="wake_assoc_reset_button">Reset</string>
+    <string name="wake_assoc_close_picker_button">Close</string>
+    <string name="wake_assoc_error_short_phrase">Enter a wake word phrase with at least 2 characters.</string>
+    <string name="wake_assoc_error_no_chat">Select a conversation from your history before saving.</string>
+    <string name="wake_assoc_saved_banner">Saved \"%1$s\" → \"%2$s\" in local storage</string>
+    <string name="wake_assoc_reset_banner">Reset to default \"%1$s\" in local storage</string>
+    <string name="wake_assoc_browse_all_chats">Browse All (%1$d)</string>
+
+    <!-- Dedicated Haptic & Light Feedback Manager & General Haptic Elements -->
+    <string name="settings_haptic_manager_gateway_title">Haptic &amp; Light Manager</string>
+    <string name="settings_haptic_manager_gateway_subtitle">Customize dual-layer vibrations, light borders, Vivid cycling, fading intensity/brightness sliders, and wake-word pattern sync</string>
+    <string name="settings_haptic_manager_gateway_button">Open Haptic &amp; Light Manager</string>
+    <string name="haptic_manager_title">Haptic &amp; Light Manager</string>
+    <string name="haptic_manager_subtitle">Live tactile waveforms, light colors, Vivid mode &amp; wake sync</string>
+    <string name="haptic_manager_back_cd">Back from Haptic Manager</string>
+    <string name="haptic_vivid_mode_title">Vivid Auto-Cycle Mode</string>
+    <string name="haptic_vivid_mode_subtitle">Automatically cycle randomized colors and vibration patterns on each voice and UI trigger</string>
+    <string name="haptic_wake_set_chooser_title">Wake Word Pattern Set &amp; Auto-Sync</string>
+    <string name="haptic_wake_set_chooser_subtitle">Choose a predefined feedback set to auto-sync wake words in real time with per-word override support</string>
+    <string name="haptic_general_elements_card_title">General Haptic Elements &amp; Light Borders</string>
+    <string name="haptic_general_elements_card_subtitle">Toggle individual voice/UI cues and customize non-intrusive Light Borders across Home, Chat, Status Pills, and Menus</string>
+    <string name="haptic_general_elements_open_button">Manage General Elements &amp; Light Borders</string>
+    <string name="general_haptic_elements_title">General Haptic Elements</string>
+    <string name="general_haptic_elements_subtitle">Light Borders, voice transitions, theme switch &amp; UI links</string>
+    <string name="general_haptic_elements_back_cd">Back to Haptic Manager</string>
 </resources>
 
 

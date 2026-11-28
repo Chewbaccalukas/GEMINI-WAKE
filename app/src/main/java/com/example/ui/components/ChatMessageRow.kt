@@ -82,10 +82,14 @@ fun ChatMessageRow(
     val isPinned = message.id > 0L && message.id in pinnedMessageIds
     var isSavingImage by remember { mutableStateOf(false) }
 
-    val slateAccent = Color(0xFF64748B)
-    val slateLabelColor = Color(0xFF94A3B8)
-    val barColor = if (isUser) slateAccent else accentColor
-    val labelColor = if (isUser) slateLabelColor else accentColor
+    val chatThemeColors = com.example.ui.theme.LocalChatThemeColors.current
+    val effectiveAssistantAccent = if (accentColor == Color(0xFF38BDF8)) {
+        chatThemeColors.primaryAccent
+    } else {
+        accentColor
+    }
+    val barColor = if (isUser) chatThemeColors.userBubbleBorder else effectiveAssistantAccent
+    val labelColor = if (isUser) chatThemeColors.secondaryAccent else effectiveAssistantAccent
 
     val formattedTime = remember(message.timestamp) {
         val sdf = SimpleDateFormat("h:mm a", Locale.getDefault())
@@ -95,11 +99,15 @@ fun ChatMessageRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .then(
+            .gemiLightBorder(
+                surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.CHAT_BUBBLES,
+                cornerRadius = 8.dp
+            )
+            .background(
                 if (isUser) {
-                    Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f))
+                    chatThemeColors.userBubbleColor.copy(alpha = 0.38f)
                 } else {
-                    Modifier
+                    chatThemeColors.assistantBubbleColor.copy(alpha = 0.30f)
                 }
             )
             .drawBehind {
@@ -150,7 +158,7 @@ fun ChatMessageRow(
                     Text(
                         text = formattedTime,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                        color = chatThemeColors.timestampColor
                     )
                     if (!isUser && message.content.isNotBlank()) {
                         ChatMessageSentimentHapticPill(

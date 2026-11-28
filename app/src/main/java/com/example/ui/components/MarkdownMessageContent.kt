@@ -708,9 +708,15 @@ fun resolveChatBackgroundPreset(backgroundStyle: String?): ChatBackgroundPresetO
 @Composable
 fun ChatCustomizableBackgroundLayer(
     backgroundStyle: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    scrimOpacity: Float = com.example.ui.theme.ThemeCustomizationState.DEFAULT_SCRIM_OPACITY
 ) {
     val context = LocalContext.current
+    val chatThemeColors = com.example.ui.theme.LocalChatThemeColors.current
+    val clampedScrim = scrimOpacity.coerceIn(
+        com.example.ui.theme.ThemeCustomizationState.MIN_SCRIM_OPACITY,
+        com.example.ui.theme.ThemeCustomizationState.MAX_SCRIM_OPACITY
+    )
     if (backgroundStyle.startsWith("custom:", ignoreCase = true)) {
         val uriStr = backgroundStyle.removePrefix("custom:").trim()
         val decodedBitmap = remember(uriStr) {
@@ -729,22 +735,33 @@ fun ChatCustomizableBackgroundLayer(
                     bitmap = decodedBitmap,
                     contentDescription = "Custom chat background",
                     contentScale = ContentScale.Crop,
-                    alpha = 0.22f,
+                    alpha = 0.28f,
                     modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xFF04070D).copy(alpha = (clampedScrim * 0.90f).coerceIn(0.20f, 0.90f)),
+                                    Color(0xFF04070D).copy(alpha = clampedScrim),
+                                    Color(0xFF04070D).copy(alpha = (clampedScrim * 1.06f).coerceIn(0.25f, 0.92f))
+                                )
+                            )
+                        )
                 )
             }
             return
         }
     }
 
-    val preset = remember(backgroundStyle) { resolveChatBackgroundPreset(backgroundStyle) }
-    if (preset.gradientColors.isNotEmpty()) {
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(preset.gradientColors))
-        )
-    }
+    ProceduralChatWallpaper(
+        preset = com.example.ui.theme.ChatWallpaperPreset.fromId(backgroundStyle),
+        palette = chatThemeColors.palette,
+        scrimOpacity = clampedScrim,
+        modifier = modifier.fillMaxSize()
+    )
 }
 
 /**

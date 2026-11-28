@@ -130,6 +130,7 @@ fun SettingsDiagnosticsTabContent(
     onSaveBackupToDevice: (BackupExportFormat) -> Unit = {},
     onShareBackupFile: (BackupExportFormat) -> Unit = {},
     onOpenVoiceHistoryTab: () -> Unit = {},
+    onRetriggerVoiceCommand: (com.example.analytics.CommandHistoryRecord) -> Unit = {},
     onSimulateWakeWordFlow: (() -> Unit)? = null,
     activeSimulationReport: WakeWordSimulationDiagnosticReport? = null,
     globalSearchQuery: String = "",
@@ -321,10 +322,17 @@ fun SettingsDiagnosticsTabContent(
         query = globalSearchQuery,
         selectedCategory = selectedCategory
     )
+    val showCommandHistory20Card = SettingsSearchMatcher.matchesDiagnosticsCard(
+        cardTitleAndKeywords = "command history last 20 voice commands retrigger export json md txt doc pdf",
+        cardCategories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
+        query = globalSearchQuery,
+        selectedCategory = selectedCategory
+    )
     val anyDiagnosticsCardVisible = showBridge60mDashboardCard ||
         showPacketFlowCard ||
         showPlayStoreCard ||
         showVoicePackSyncCard ||
+        showCommandHistory20Card ||
         showCrashlyticsCard ||
         showSilentHudCard ||
         showUiRoutingScannerCard ||
@@ -372,6 +380,13 @@ fun SettingsDiagnosticsTabContent(
             QuickCommandReferenceCard(
                 modifier = Modifier.testTag("settings_quick_command_reference_card")
             )
+        }
+        if (showCommandHistory20Card) {
+            item(key = "diagnostics_command_history_20_card") {
+                DiagnosticsCommandHistory20Card(
+                    onRetriggerCommand = onRetriggerVoiceCommand
+                )
+            }
         }
 
         if (!anyDiagnosticsCardVisible) {

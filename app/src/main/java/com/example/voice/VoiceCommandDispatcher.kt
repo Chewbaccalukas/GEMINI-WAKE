@@ -17,7 +17,11 @@ enum class VoiceScreenDestination(
     STUDIO("studio", "Wake Word Studio"),
     DIAGNOSTICS("diagnostics", "Diagnostic Log"),
     REDDIT_STUDIO("reddit_studio", "Reddit Post Studio"),
-    REDDIT_WATCHER("reddit_watcher", "Reddit Reply Watcher")
+    REDDIT_WATCHER("reddit_watcher", "Reddit Reply Watcher"),
+    ANALYTICS_DASHBOARD("analytics_dashboard", "Analytics Dashboard"),
+    HAPTIC_MANAGER("settings/haptic_manager", "Haptic Manager"),
+    WAKE_WORD_SETTINGS("settings/wake_word", "Wake Word Settings"),
+    NEURAL_VOICES("settings/neural_voices", "Neural Voices")
 }
 
 sealed interface VoiceCommandAction {
@@ -478,6 +482,45 @@ class VoiceCommandDispatcher(
                 )
             ) {
                 return VoiceScreenDestination.REDDIT_WATCHER
+            }
+
+            if (normalized in setOf(
+                    "open analytics",
+                    "show analytics",
+                    "go to analytics",
+                    "analytics dashboard",
+                    "open analytics dashboard",
+                    "voice analytics",
+                    "wake word analytics",
+                    "command analytics",
+                    "show charts",
+                    "open metrics"
+                )
+            ) {
+                return VoiceScreenDestination.ANALYTICS_DASHBOARD
+            }
+
+            if (normalized in setOf(
+                    "open haptics",
+                    "haptic manager",
+                    "open haptic manager",
+                    "haptics settings",
+                    "light borders",
+                    "open light settings"
+                )
+            ) {
+                return VoiceScreenDestination.HAPTIC_MANAGER
+            }
+
+            if (normalized in setOf(
+                    "open neural voices",
+                    "neural voices",
+                    "tts voices",
+                    "voice packs",
+                    "open voice packs"
+                )
+            ) {
+                return VoiceScreenDestination.NEURAL_VOICES
             }
 
             return null

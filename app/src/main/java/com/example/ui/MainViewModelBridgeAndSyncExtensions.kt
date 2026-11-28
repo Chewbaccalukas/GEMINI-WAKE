@@ -32,6 +32,7 @@ fun MainViewModel.onAuthStateChanged(user: com.google.firebase.auth.FirebaseUser
     if (uid.isNullOrBlank()) {
         cloudSyncJob?.cancel()
         cloudSyncJob = null
+        com.example.voice.WakeAndKeywordCloudSyncEngine.stopLiveObservers()
         _cloudBackupChats.value = emptyList()
         _cloudBackupMessages.value = emptyList()
         _cloudBackupWakeWords.value = emptyList()
@@ -127,28 +128,15 @@ fun MainViewModel.openCloudBackupVault(
 }
 
 fun MainViewModel.navigateBackFromCloudBackupVault(): com.example.Screen {
-    val target = previousScreenBeforeCloudVault?.takeIf { it !is com.example.Screen.CloudBackupVault }
-        ?: _currentChatId.value?.takeIf { it > 0L }?.let { com.example.Screen.Chat(it) }
-        ?: com.example.Screen.Home
-    previousScreenBeforeCloudVault = null
-    navigateToScreen(target)
-    return target
+    return popBackStack(com.example.Screen.Home)
 }
 
 fun MainViewModel.openTasksWindow() {
-    com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer()
-    com.example.ui.components.GlobalDrawerController.closeRightQuickActionDrawer()
-    _isChatOptionsDrawerOpen.value = false
     navigateToScreen(com.example.Screen.TasksWindow)
 }
 
 fun MainViewModel.navigateBackFromTasksWindow(): com.example.Screen {
-    val target = previousScreenBeforeTasksWindow?.takeIf { it !is com.example.Screen.TasksWindow }
-        ?: _currentChatId.value?.takeIf { it > 0L }?.let { com.example.Screen.Chat(it) }
-        ?: com.example.Screen.Home
-    previousScreenBeforeTasksWindow = null
-    navigateToScreen(target)
-    return target
+    return popBackStack(com.example.Screen.Home)
 }
 
 fun MainViewModel.triggerManualCloudSync() {
@@ -201,6 +189,17 @@ internal fun MainViewModel.startHybridCloudSync(userId: String) {
                         val docId = syncRepo.upsertMessage(userId, msg)
                         messageRepository.markMessageSynced(msg.id, docId, userId)
                     }
+                }
+            }
+            // Bidirectional timestamp-merge sync for custom wake words and keyword dictionary rules (#8)
+            launch {
+                runCatching {
+                    com.example.voice.WakeAndKeywordCloudSyncEngine.syncAllForUser(
+                        context = getApplication(),
+                        userId = userId,
+                        wakeWordRepository = wakeWordRepository,
+                        triggerReason = "sign_in"
+                    )
                 }
             }
             _cloudSyncStatus.value = "Synced with Cloud Firestore"
@@ -654,6 +653,29 @@ internal fun MainViewModel.syncWakeWordToCloudIfSignedIn(wakeWordId: Long) {
             val docId = syncRepo.upsertWakeWord(uid, wakeWord)
             wakeWordRepository.markWakeWordSynced(wakeWord.id, docId, uid)
         }
+        com.example.voice.WakeAndKeywordCloudSyncEngine.scheduleSyncAfterLocalEdit(
+            context = getApplication(),
+            wakeWordRepository = wakeWordRepository,
+            reason = "wake_word_edit"
+        )
+    }
+}
+
+fun MainViewModel.triggerWakeAndKeywordCloudSyncNow() {
+    val hydrated = rehydrateAuthSessionNonDestructively()
+    val uid = hydrated?.uid ?: _currentUserUid.value
+    if (uid.isNullOrBlank()) {
+        showMainThreadToast("Sign in with Google to sync wake words & keyword dictionary")
+        return
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+        val status = com.example.voice.WakeAndKeywordCloudSyncEngine.syncAllForUser(
+            context = getApplication(),
+            userId = uid,
+            wakeWordRepository = wakeWordRepository,
+            triggerReason = "manual_sync"
+        )
+        showMainThreadToast(status.lastSyncSummary)
     }
 }
 

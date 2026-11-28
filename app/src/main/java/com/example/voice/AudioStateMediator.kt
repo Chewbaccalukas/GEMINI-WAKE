@@ -1,12 +1,21 @@
 package com.example.voice
 
 import android.content.Context
+import android.media.AudioManager
+import android.media.ToneGenerator
 import com.example.util.AppSettingsManager
 import com.example.util.NotificationDeliveryMode
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -63,13 +72,103 @@ enum class VoiceActivityState(val displayLabel: String) {
 }
 
 /**
+ * Deferred audible cue entry stored inside [DeferredAudibleQueue] while [AudioStateMediator]
+ * is not in [VoiceActivityState.IDLE].
+ */
+data class DeferredAudibleAlert(
+    val id: Long,
+    val category: String,
+    val summary: String,
+    val enqueuedAtMs: Long,
+    val chimeAction: (() -> Unit)? = null
+)
+
+/**
+ * Thread-safe bounded queue holding suppressed audible chimes/alerts with a 60-second TTL.
+ */
+class DeferredAudibleQueue(
+    private val ttlMs: Long = DEFAULT_TTL_MS,
+    private val maxCapacity: Int = DEFAULT_MAX_CAPACITY
+) {
+    private val lock = Any()
+    private val entries = ArrayDeque<DeferredAudibleAlert>()
+
+    fun enqueue(alert: DeferredAudibleAlert, nowMs: Long = alert.enqueuedAtMs): Int {
+        synchronized(lock) {
+            val expiredCount = pruneExpiredLocked(nowMs)
+            while (entries.size >= maxCapacity) {
+                entries.removeFirst()
+            }
+            entries.addLast(alert)
+            return expiredCount
+        }
+    }
+
+    fun pruneExpired(nowMs: Long): Int {
+        synchronized(lock) {
+            return pruneExpiredLocked(nowMs)
+        }
+    }
+
+    /**
+     * Atomically removes expired alerts (`nowMs - enqueuedAtMs > ttlMs`), drains all remaining
+     * valid alerts, and clears the queue.
+     *
+     * @return Pair of `(validAlerts, expiredCount)`.
+     */
+    fun drainValidWithStats(nowMs: Long): Pair<List<DeferredAudibleAlert>, Int> {
+        synchronized(lock) {
+            val expiredCount = pruneExpiredLocked(nowMs)
+            if (entries.isEmpty()) {
+                return emptyList<DeferredAudibleAlert>() to expiredCount
+            }
+            val valid = entries.toList()
+            entries.clear()
+            return valid to expiredCount
+        }
+    }
+
+    fun size(): Int = synchronized(lock) { entries.size }
+
+    fun snapshot(): List<DeferredAudibleAlert> = synchronized(lock) { entries.toList() }
+
+    fun clear() {
+        synchronized(lock) {
+            entries.clear()
+        }
+    }
+
+    private fun pruneExpiredLocked(nowMs: Long): Int {
+        if (entries.isEmpty()) return 0
+        var removed = 0
+        val iterator = entries.iterator()
+        while (iterator.hasNext()) {
+            val item = iterator.next()
+            if (nowMs - item.enqueuedAtMs > ttlMs) {
+                iterator.remove()
+                removed++
+            }
+        }
+        return removed
+    }
+
+    companion object {
+        const val DEFAULT_TTL_MS = 60_000L
+        const val DEFAULT_MAX_CAPACITY = 64
+    }
+}
+
+/**
  * Snapshot of [AudioStateMediator]'s live audio-focus discipline, suppression counts,
- * playback lease state, and isolated modal registry.
+ * deferred queue depth, playback lease state, and isolated modal registry.
  */
 data class AudioDisciplineState(
     val voiceActivityState: VoiceActivityState = VoiceActivityState.IDLE,
     val isVisualHapticOnlyMode: Boolean = false,
     val suppressedAudibleCount: Int = 0,
+    val deferredAudibleCount: Int = 0,
+    val consolidatedChimeCount: Int = 0,
+    val expiredDeferredCount: Int = 0,
     val suppressedAlertCategories: List<String> = emptyList(),
     val lastSuppressedAlertSummary: String? = null,
     val isHandsFreePausedForUserPlayback: Boolean = false,
@@ -98,26 +197,52 @@ interface UserPlaybackLeaseCoordinator {
 }
 
 /**
- * Centralized AudioStateMediator & Voice-State Dispatcher.
+ * Centralized AudioStateMediator & Voice-State Dispatcher (Upgrade #2).
  *
  * Responsibilities:
- * 1. Global Audio-State Gating:
+ * 1. Global Audio-State Gating & Deferred Audible Consolidation:
  *    - Monitors unified [VoiceActivityState] (`LISTENING`, `DICTATING`, `PROCESSING`, `RECONNECTING`, `IDLE`).
- *    - When `voiceActivityState != IDLE`, enforces visual/haptic-only dispatches across
- *      Snackbars, Dialogs, In-App Banners, ToneGenerator/SoundPool cues, and Notifications.
- *    - Skips delayed audible chimes when returning to `IDLE` (visual/haptic only; zero stale chimes).
+ *    - When `voiceActivityState != IDLE` (or Non-Auditory Navigation Gate is locked), suppresses
+ *      audible chimes/tones immediately, keeps alerts visual/haptic & non-blocking, and enqueues
+ *      them into a thread-safe [DeferredAudibleQueue] with a 60-second TTL.
+ *    - Once returning to `IDLE`, starts a `POST_TTS_SETTLE_BUFFER_MS` (`300L` ms) settle timer.
+ *      If `IDLE` is sustained for `>= 300ms`, expired alerts (`> 60s`) are discarded and all valid
+ *      pending alerts coalesce into exactly ONE single consolidated soft chime.
+ *      If voice activity resumes before `300ms` completes, the pending flush is cancelled cleanly.
  * 2. User-Initiated Playback Handoff:
  *    - Pauses passive Hands-Free mic capture under a tokenized lease before user-initiated
  *      MediaPlayer / AudioTrack / ExoPlayer playback begins, and reliably resumes Hands-Free
  *      via [releaseUserPlaybackSession] across completion, error, stop, and `try/finally` paths.
  * 3. Isolated Modal Registry:
- *    - Tracks active modal prompts/dialogs so transcripts are gated by [CommandUtteranceFilter].
+ *    - Tracks active modal prompts/dialogs so transcripts are gated by [UtteranceShapeFilter] and
+ *      [CommandUtteranceFilter].
  */
 object AudioStateMediator : UserPlaybackLeaseCoordinator {
+
+    const val DEFERRED_ALERT_TTL_MS = DeferredAudibleQueue.DEFAULT_TTL_MS
+    const val POST_TTS_SETTLE_BUFFER_MS = WakeWordManager.POST_TTS_SETTLE_BUFFER_MS
 
     private val alertIdSeq = AtomicLong(0L)
     private val leaseTokenSeq = AtomicLong(0L)
     private val playbackLock = Any()
+    private val settleLock = Any()
+
+    private val deferredQueue = DeferredAudibleQueue(ttlMs = DEFERRED_ALERT_TTL_MS)
+
+    @Volatile
+    private var clockMsProvider: () -> Long = { System.currentTimeMillis() }
+
+    @Volatile
+    private var settleDispatcher: CoroutineDispatcher = Dispatchers.Default
+
+    @Volatile
+    private var settleScope: CoroutineScope = CoroutineScope(SupervisorJob() + settleDispatcher)
+
+    @Volatile
+    private var idleSettleFlushJob: Job? = null
+
+    @Volatile
+    private var consolidatedChimeOverride: ((List<DeferredAudibleAlert>) -> Unit)? = null
 
     private val _voiceActivityState = MutableStateFlow(VoiceActivityState.IDLE)
     val voiceActivityState: StateFlow<VoiceActivityState> = _voiceActivityState.asStateFlow()
@@ -143,6 +268,21 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
     @Volatile
     private var resumeHandsFreeAfterPlaybackHook: ((String) -> Unit)? = null
 
+    fun configureForTest(
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
+        clockMs: () -> Long = { System.currentTimeMillis() },
+        onConsolidatedChime: ((List<DeferredAudibleAlert>) -> Unit)? = null
+    ) {
+        synchronized(settleLock) {
+            idleSettleFlushJob?.cancel()
+            idleSettleFlushJob = null
+            settleDispatcher = dispatcher
+            settleScope = CoroutineScope(SupervisorJob() + dispatcher)
+            clockMsProvider = clockMs
+            consolidatedChimeOverride = onConsolidatedChime
+        }
+    }
+
     fun registerHandsFreePlaybackHooks(
         isHandsFreeActive: () -> Boolean,
         onPauseForPlayback: (String) -> Unit,
@@ -159,32 +299,53 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
         newState: VoiceActivityState,
         @Suppress("UNUSED_PARAMETER") source: String = ""
     ) {
-        val previous = _voiceActivityState.value
-        _voiceActivityState.value = newState
-        _disciplineState.update { current ->
-            // Returning to IDLE intentionally keeps prior alerts visual/haptic only and skips delayed chimes.
-            current.copy(
-                voiceActivityState = newState,
-                isVisualHapticOnlyMode = newState.isAudioGated,
-                updatedAtMs = System.currentTimeMillis()
-            )
+        val nowMs = clockMsProvider()
+        val previousState: VoiceActivityState
+        synchronized(settleLock) {
+            previousState = _voiceActivityState.value
+            _voiceActivityState.value = newState
+            val gateLocked = _disciplineState.value.isNonAuditoryNavigationGateActive
+            _disciplineState.update { current ->
+                current.copy(
+                    voiceActivityState = newState,
+                    isVisualHapticOnlyMode = newState.isAudioGated || gateLocked,
+                    deferredAudibleCount = deferredQueue.size(),
+                    updatedAtMs = nowMs
+                )
+            }
+            if (newState != VoiceActivityState.IDLE || gateLocked) {
+                idleSettleFlushJob?.cancel()
+                idleSettleFlushJob = null
+            } else {
+                scheduleIdleSettleFlushLocked()
+            }
         }
-        if (previous != VoiceActivityState.IDLE && newState == VoiceActivityState.IDLE) {
-            // Ensure no delayed chime queue exists; visual/haptic events already delivered remain non-audible.
-            _disciplineState.update { it.copy(isVisualHapticOnlyMode = false) }
+        if (previousState != newState) {
+            com.example.haptics.HapticFeedbackManager.onVoiceActivityTransition(
+                oldState = previousState,
+                newState = newState
+            )
         }
     }
 
     fun setNonAuditoryNavigationGateActive(active: Boolean) {
-        _disciplineState.update { current ->
-            if (current.isNonAuditoryNavigationGateActive == active) {
-                current
-            } else {
-                current.copy(
-                    isNonAuditoryNavigationGateActive = active,
-                    isVisualHapticOnlyMode = current.voiceActivityState.isAudioGated || active,
-                    updatedAtMs = System.currentTimeMillis()
-                )
+        val nowMs = clockMsProvider()
+        synchronized(settleLock) {
+            val current = _disciplineState.value
+            if (current.isNonAuditoryNavigationGateActive != active) {
+                _disciplineState.update { state ->
+                    state.copy(
+                        isNonAuditoryNavigationGateActive = active,
+                        isVisualHapticOnlyMode = state.voiceActivityState.isAudioGated || active,
+                        updatedAtMs = nowMs
+                    )
+                }
+            }
+            if (active || _voiceActivityState.value != VoiceActivityState.IDLE) {
+                idleSettleFlushJob?.cancel()
+                idleSettleFlushJob = null
+            } else if (deferredQueue.size() > 0) {
+                scheduleIdleSettleFlushLocked()
             }
         }
     }
@@ -196,6 +357,8 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
         val state = overrideState ?: _voiceActivityState.value
         return state.isAudioGated || _disciplineState.value.isNonAuditoryNavigationGateActive
     }
+
+    fun getDeferredQueueSnapshot(): List<DeferredAudibleAlert> = deferredQueue.snapshot()
 
     /**
      * Enforces visual/haptic-only notification delivery whenever [VoiceActivityState] != [VoiceActivityState.IDLE].
@@ -217,13 +380,14 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
     /**
      * Dispatches a system cue (ToneGenerator / SoundPool / chime).
      *
-     * When `voiceActivityState != IDLE`:
-     * - Suppresses [audibleAction] completely to prevent AUDIOFOCUS_LOSS_TRANSIENT interrupts.
+     * When `voiceActivityState != IDLE` (or navigation gate is active):
+     * - Suppresses [audibleAction] immediately to prevent `AUDIOFOCUS_LOSS_TRANSIENT` interrupts.
+     * - Enqueues the alert into [DeferredAudibleQueue] with a 60-second TTL for consolidated
+     *   replay after `IDLE` settles for `>= 300ms`.
      * - Triggers subtle haptic feedback (if [context] and [hapticPattern] are provided) and emits
-     *   a visual alert event.
-     * - Skips any delayed chime replay upon returning to IDLE.
+     *   a non-blocking visual alert event when [emitVisualBanner] is true.
      *
-     * @return `true` if [audibleAction] executed (`IDLE`), or `false` if suppressed (`!= IDLE`).
+     * @return `true` if [audibleAction] executed immediately (`IDLE`), or `false` if suppressed & deferred.
      */
     fun dispatchSystemCue(
         context: Context? = null,
@@ -235,7 +399,16 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
     ): Boolean {
         val gated = shouldSuppressAudibleFeedback()
         if (gated) {
-            recordSuppressedAudibleCue(category, summary)
+            val nowMs = clockMsProvider()
+            val alert = DeferredAudibleAlert(
+                id = alertIdSeq.incrementAndGet(),
+                category = category,
+                summary = summary,
+                enqueuedAtMs = nowMs,
+                chimeAction = audibleAction
+            )
+            val prunedOnEnqueue = deferredQueue.enqueue(alert, nowMs)
+            recordSuppressedAudibleCue(category, summary, nowMs, prunedOnEnqueue)
             if (context != null && hapticPattern != null) {
                 runCatching {
                     AudioCommandSanitizer.triggerHapticFeedback(
@@ -273,7 +446,8 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
 
     /**
      * Dispatches an in-app alert (for Snackbars, Banners, or Dialog notices) enforcing
-     * visual/haptic-only presentation whenever `voiceActivityState != IDLE`.
+     * non-blocking visual/haptic-only presentation and deferring [audibleChime] whenever
+     * `voiceActivityState != IDLE`.
      */
     fun dispatchInAppAlert(
         context: Context? = null,
@@ -285,6 +459,7 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
         audibleChime: (() -> Unit)? = null
     ): InAppVisualAlertEvent {
         val gated = shouldSuppressAudibleFeedback()
+        val nowMs = clockMsProvider()
         if (context != null && hapticPattern != null) {
             runCatching {
                 val quietMode = runCatching { AppSettingsManager.isQuietModeEnabled(context) }.getOrDefault(false)
@@ -301,7 +476,15 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
 
         if (audibleChime != null) {
             if (gated) {
-                recordSuppressedAudibleCue(category, "$title: $message")
+                val alert = DeferredAudibleAlert(
+                    id = alertIdSeq.incrementAndGet(),
+                    category = category,
+                    summary = "$title: $message",
+                    enqueuedAtMs = nowMs,
+                    chimeAction = audibleChime
+                )
+                val prunedOnEnqueue = deferredQueue.enqueue(alert, nowMs)
+                recordSuppressedAudibleCue(category, "$title: $message", nowMs, prunedOnEnqueue)
             } else {
                 runCatching { audibleChime() }
             }
@@ -312,7 +495,8 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
             title = title,
             message = message,
             category = category,
-            visualHapticOnly = gated
+            visualHapticOnly = gated,
+            timestampMs = nowMs
         )
         if (emitGlobalBanner) {
             _inAppVisualAlert.value = event
@@ -337,20 +521,98 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
             title = title,
             message = message,
             category = category,
-            visualHapticOnly = visualHapticOnly
+            visualHapticOnly = visualHapticOnly,
+            timestampMs = clockMsProvider()
         )
         _inAppVisualAlert.value = event
         return event
     }
 
-    private fun recordSuppressedAudibleCue(category: String, summary: String) {
+    private fun scheduleIdleSettleFlushLocked() {
+        idleSettleFlushJob?.cancel()
+        if (deferredQueue.size() <= 0) {
+            idleSettleFlushJob = null
+            return
+        }
+        lateinit var launchedJob: Job
+        launchedJob = settleScope.launch {
+            delay(POST_TTS_SETTLE_BUFFER_MS)
+            val validAlerts: List<DeferredAudibleAlert>
+            val expiredCount: Int
+            val chimeOverride: ((List<DeferredAudibleAlert>) -> Unit)?
+            synchronized(settleLock) {
+                if (idleSettleFlushJob !== launchedJob) {
+                    return@launch
+                }
+                if (_voiceActivityState.value != VoiceActivityState.IDLE ||
+                    _disciplineState.value.isNonAuditoryNavigationGateActive
+                ) {
+                    return@launch
+                }
+                idleSettleFlushJob = null
+                val nowMs = clockMsProvider()
+                val drained = deferredQueue.drainValidWithStats(nowMs)
+                validAlerts = drained.first
+                expiredCount = drained.second
+                chimeOverride = consolidatedChimeOverride
+                _disciplineState.update { current ->
+                    current.copy(
+                        deferredAudibleCount = deferredQueue.size(),
+                        expiredDeferredCount = current.expiredDeferredCount + expiredCount,
+                        consolidatedChimeCount = if (validAlerts.isNotEmpty()) {
+                            current.consolidatedChimeCount + 1
+                        } else {
+                            current.consolidatedChimeCount
+                        },
+                        updatedAtMs = nowMs
+                    )
+                }
+            }
+            if (validAlerts.isNotEmpty()) {
+                playSingleConsolidatedSoftChime(validAlerts, chimeOverride)
+            }
+        }
+        idleSettleFlushJob = launchedJob
+    }
+
+    private fun playSingleConsolidatedSoftChime(
+        validAlerts: List<DeferredAudibleAlert>,
+        overridePlayer: ((List<DeferredAudibleAlert>) -> Unit)?
+    ) {
+        if (overridePlayer != null) {
+            runCatching { overridePlayer(validAlerts) }
+            return
+        }
+        val latestAction = validAlerts.lastOrNull { it.chimeAction != null }?.chimeAction
+        if (latestAction != null) {
+            runCatching { latestAction() }
+            return
+        }
+        runCatching {
+            val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 42)
+            try {
+                toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
+            } finally {
+                toneGen.release()
+            }
+        }
+    }
+
+    private fun recordSuppressedAudibleCue(
+        category: String,
+        summary: String,
+        nowMs: Long = clockMsProvider(),
+        expiredPrunedCount: Int = 0
+    ) {
         _disciplineState.update { current ->
             val updatedCategories = (current.suppressedAlertCategories + category).takeLast(12)
             current.copy(
                 suppressedAudibleCount = current.suppressedAudibleCount + 1,
+                deferredAudibleCount = deferredQueue.size(),
+                expiredDeferredCount = current.expiredDeferredCount + expiredPrunedCount,
                 suppressedAlertCategories = updatedCategories,
                 lastSuppressedAlertSummary = "$category: $summary",
-                updatedAtMs = System.currentTimeMillis()
+                updatedAtMs = nowMs
             )
         }
     }
@@ -381,7 +643,7 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
                 current.copy(
                     isHandsFreePausedForUserPlayback = handsFreePausedByLease,
                     activePlaybackLeaseToken = token,
-                    updatedAtMs = System.currentTimeMillis()
+                    updatedAtMs = clockMsProvider()
                 )
             }
         }
@@ -412,7 +674,7 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
                 current.copy(
                     isHandsFreePausedForUserPlayback = false,
                     activePlaybackLeaseToken = null,
-                    updatedAtMs = System.currentTimeMillis()
+                    updatedAtMs = clockMsProvider()
                 )
             }
         }
@@ -436,7 +698,7 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
                     it.copy(
                         isHandsFreePausedForUserPlayback = false,
                         activePlaybackLeaseToken = null,
-                        updatedAtMs = System.currentTimeMillis()
+                        updatedAtMs = clockMsProvider()
                     )
                 }
             }
@@ -457,7 +719,7 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
             }
             current.copy(
                 activeIsolatedModalIds = nextSet,
-                updatedAtMs = System.currentTimeMillis()
+                updatedAtMs = clockMsProvider()
             )
         }
     }
@@ -465,6 +727,15 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
     fun isIsolatedModalActive(): Boolean = _disciplineState.value.activeIsolatedModalIds.isNotEmpty()
 
     fun resetForTest() {
+        synchronized(settleLock) {
+            idleSettleFlushJob?.cancel()
+            idleSettleFlushJob = null
+            deferredQueue.clear()
+            clockMsProvider = { System.currentTimeMillis() }
+            settleDispatcher = Dispatchers.Default
+            settleScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            consolidatedChimeOverride = null
+        }
         synchronized(playbackLock) {
             activeLeaseToken = null
             handsFreePausedByLease = false

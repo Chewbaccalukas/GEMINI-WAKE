@@ -311,10 +311,13 @@ object NeuralVoiceAudioConverter {
         // 3. Resilient Acoustic Safeguard: Valid 24kHz RIFF WAV speech-cadence harmonic envelope
         //    when running in headless/unprovisioned environments without a bound Android TTS service.
         if (finalSource == null || !wavFile.exists() || wavFile.length() <= 44L) {
+            val savedPitch = runCatching { AppSettingsManager.getTtsSpeechPitch(context) }
+                .getOrDefault(AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH)
             val fallbackWavBytes = buildOfflineAcousticSpeechWav(
                 text = sanitizedSpeechText,
                 voicePersona = resolvedPersona,
-                sampleRateHz = DEFAULT_CLOUD_SAMPLE_RATE_HZ
+                sampleRateHz = DEFAULT_CLOUD_SAMPLE_RATE_HZ,
+                pitchScale = savedPitch
             )
             wavFile.writeBytes(fallbackWavBytes)
             finalSource = NeuralAudioSource.ACOUSTIC_OFFLINE_FALLBACK
@@ -571,8 +574,13 @@ object NeuralVoiceAudioConverter {
     internal fun buildOfflineAcousticSpeechWav(
         text: String,
         voicePersona: String,
-        sampleRateHz: Int = DEFAULT_CLOUD_SAMPLE_RATE_HZ
+        sampleRateHz: Int = DEFAULT_CLOUD_SAMPLE_RATE_HZ,
+        pitchScale: Float = AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH
     ): ByteArray {
+        val clampedPitch = pitchScale.coerceIn(
+            AppSettingsManager.MIN_TTS_SPEECH_PITCH,
+            AppSettingsManager.MAX_TTS_SPEECH_PITCH
+        ).toDouble()
         val basePitchHz = when (voicePersona.lowercase(Locale.US)) {
             "charon" -> 118.0
             "fenrir" -> 136.0
@@ -580,7 +588,7 @@ object NeuralVoiceAudioConverter {
             "kore" -> 204.0
             "aoede" -> 220.0
             else -> 165.0
-        }
+        } * clampedPitch
         val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }.take(18)
         val syllableCount = words.size.coerceIn(3, 18)
         val syllableDurationSec = 0.14

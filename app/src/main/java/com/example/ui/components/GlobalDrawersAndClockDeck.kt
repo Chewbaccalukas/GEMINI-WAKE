@@ -77,6 +77,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Workspaces
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -110,6 +111,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -382,6 +384,10 @@ fun MainLeftNavigationSidePanel(
                     .padding(end = 44.dp)
                     .widthIn(max = 380.dp)
                     .fillMaxWidth()
+                    .gemiLightBorder(
+                        surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.DRAWERS_AND_MENUS,
+                        cornerRadius = 24.dp
+                    )
                     .testTag("main_left_side_panel"),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 8.dp,
@@ -433,6 +439,7 @@ fun MainLeftNavigationSidePanel(
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
+                        SidePanelSectionHeader(title = "Core")
                         SidePanelNavButton(
                             label = "Home Dashboard",
                             icon = Icons.Default.Home,
@@ -455,6 +462,18 @@ fun MainLeftNavigationSidePanel(
                                 }
                             )
                         }
+                        SidePanelNavButton(
+                            label = stringResource(R.string.side_nav_general_settings_label),
+                            icon = Icons.Default.Settings,
+                            selected = currentScreen is Screen.Settings,
+                            testTag = "side_nav_settings",
+                            onClick = {
+                                onDismiss()
+                                onNavigate(Screen.Settings)
+                            }
+                        )
+
+                        SidePanelSectionHeader(title = "Voice & Audio")
                         SidePanelNavButton(
                             label = stringResource(R.string.side_nav_wake_word_settings_label),
                             icon = Icons.Default.RecordVoiceOver,
@@ -486,13 +505,13 @@ fun MainLeftNavigationSidePanel(
                             }
                         )
                         SidePanelNavButton(
-                            label = stringResource(R.string.side_nav_general_settings_label),
-                            icon = Icons.Default.Settings,
-                            selected = currentScreen is Screen.Settings,
-                            testTag = "side_nav_settings",
+                            label = "Haptic & Light Manager",
+                            icon = Icons.Default.Vibration,
+                            selected = currentScreen is Screen.HapticManager || currentScreen is Screen.GeneralHapticElements,
+                            testTag = "side_nav_haptic_manager",
                             onClick = {
                                 onDismiss()
-                                onNavigate(Screen.Settings)
+                                onNavigate(Screen.HapticManager)
                             }
                         )
                         SidePanelNavButton(
@@ -503,6 +522,18 @@ fun MainLeftNavigationSidePanel(
                             onClick = {
                                 onDismiss()
                                 onNavigate(Screen.WakeWordStudio)
+                            }
+                        )
+
+                        SidePanelSectionHeader(title = "Analytics & Logs")
+                        SidePanelNavButton(
+                            label = "Analytics Dashboard",
+                            icon = Icons.Default.Analytics,
+                            selected = currentScreen is Screen.AnalyticsDashboard,
+                            testTag = "side_nav_analytics",
+                            onClick = {
+                                onDismiss()
+                                onNavigate(Screen.AnalyticsDashboard)
                             }
                         )
                         SidePanelNavButton(
@@ -525,6 +556,8 @@ fun MainLeftNavigationSidePanel(
                                 onNavigate(Screen.DiagnosticLog)
                             }
                         )
+
+                        SidePanelSectionHeader(title = "Automation & Cloud")
                         SidePanelNavButton(
                             label = "Nexus Workspace",
                             icon = Icons.Default.Workspaces,
@@ -916,6 +949,21 @@ private fun SidePanelNavButton(
     }
 }
 
+@Composable
+private fun SidePanelSectionHeader(
+    title: String
+) {
+    Text(
+        text = title.uppercase(),
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp
+        ),
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 2.dp)
+    )
+}
+
 // =============================================================================
 // 2. Right Universal Quick-Action Drawer (GlobalWakeActionDrawer)
 //    Relocated ScreenClockCard inside ClockAndTrackerSwipeDeck + 6 Shortcuts
@@ -1062,6 +1110,10 @@ fun GlobalWakeActionDrawer(
                     .padding(start = 32.dp)
                     .widthIn(max = 388.dp)
                     .fillMaxWidth()
+                    .gemiLightBorder(
+                        surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.DRAWERS_AND_MENUS,
+                        cornerRadius = 24.dp
+                    )
                     .testTag("global_wake_action_drawer"),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 8.dp,
@@ -1873,7 +1925,11 @@ fun ClockAndTrackerSwipeDeck(
 
                                 DropdownMenu(
                                     expanded = showExportFormatMenu,
-                                    onDismissRequest = { onSetShowExportFormatMenu(false) }
+                                    onDismissRequest = { onSetShowExportFormatMenu(false) },
+                                    modifier = Modifier.gemiLightBorder(
+                                        surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.DRAWERS_AND_MENUS,
+                                        cornerRadius = 12.dp
+                                    )
                                 ) {
                                     TrackerDocumentFormat.entries.forEach { fmt ->
                                         DropdownMenuItem(
@@ -2094,6 +2150,7 @@ fun VoiceTrackerConfirmationBanner(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
+            .focusProperties { canFocus = false }
             .testTag("voice_tracker_confirmation_banner"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(

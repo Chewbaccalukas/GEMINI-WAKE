@@ -3,10 +3,12 @@ package com.example.data.repository
 import android.content.Context
 import com.example.R
 import com.example.data.firebase.FirestoreChatDoc
+import com.example.data.firebase.FirestoreKeywordDictionaryRuleDoc
 import com.example.data.firebase.FirestoreMessageDoc
 import com.example.data.firebase.FirestoreWakeWordDoc
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
+import com.example.voice.KeywordDictionaryRule
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
 import com.example.data.model.WakeWord
@@ -46,6 +48,7 @@ class FirebaseSyncRepository(
     private fun chatsPath(userId: String) = "users/$userId/chats"
     private fun messagesPath(userId: String) = "users/$userId/messages"
     private fun wakeWordsPath(userId: String) = "users/$userId/wake_words"
+    private fun keywordDictionaryPath(userId: String) = "users/$userId/keyword_dictionary"
 
     private suspend inline fun <T> trackFirestoreOp(
         operation: String,
@@ -458,6 +461,94 @@ class FirebaseSyncRepository(
         val path = "${wakeWordsPath(userId)}/$docId"
         try {
             firestore.document(path).delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw handleFirestoreError(e, OperationType.DELETE, path)
+        }
+    }
+
+    suspend fun fetchWakeWordsOnce(userId: String): List<FirestoreWakeWordDoc> {
+        val path = wakeWordsPath(userId)
+        return try {
+            trackFirestoreOp("FETCH_WAKE_WORDS", path, PacketFlowDirection.FIRESTORE_TO_BRIDGE) {
+                firestore.collection(path).get().await().toObjects<FirestoreWakeWordDoc>()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw handleFirestoreError(e, OperationType.LIST, path)
+        }
+    }
+
+    // =========================================================================
+    // Keyword Dictionary Rules (/users/{userId}/keyword_dictionary/{ruleId})
+    // =========================================================================
+
+    fun observeKeywordDictionaryRules(userId: String): Flow<List<FirestoreKeywordDictionaryRuleDoc>> {
+        val path = keywordDictionaryPath(userId)
+        return firestore.collection(path)
+            .orderBy("updatedAtMs", Query.Direction.DESCENDING)
+            .snapshots()
+            .map { snapshot -> snapshot.toObjects<FirestoreKeywordDictionaryRuleDoc>() }
+            .catch { e ->
+                if (e is Exception && e !is CancellationException) {
+                    throw handleFirestoreError(e, OperationType.LIST, path)
+                } else {
+                    throw e
+                }
+            }
+    }
+
+    suspend fun fetchKeywordDictionaryRulesOnce(userId: String): List<FirestoreKeywordDictionaryRuleDoc> {
+        val path = keywordDictionaryPath(userId)
+        return try {
+            trackFirestoreOp("FETCH_KEYWORD_DICTIONARY", path, PacketFlowDirection.FIRESTORE_TO_BRIDGE) {
+                firestore.collection(path).get().await().toObjects<FirestoreKeywordDictionaryRuleDoc>()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw handleFirestoreError(e, OperationType.LIST, path)
+        }
+    }
+
+    suspend fun upsertKeywordDictionaryRule(userId: String, rule: KeywordDictionaryRule): String {
+        val doc = FirestoreKeywordDictionaryRuleDoc.fromRule(userId, rule)
+        return saveKeywordDictionaryRuleDoc(userId, doc)
+    }
+
+    suspend fun saveKeywordDictionaryRuleDoc(
+        userId: String,
+        doc: FirestoreKeywordDictionaryRuleDoc
+    ): String {
+        val safeRuleId = FirestoreKeywordDictionaryRuleDoc.sanitizeRuleId(doc.ruleId.ifBlank { doc.id })
+        val path = "${keywordDictionaryPath(userId)}/$safeRuleId"
+        return try {
+            trackFirestoreOp("SAVE_KEYWORD_RULE", path) {
+                val docRef = firestore.document(path)
+                val existing = docRef.get().await()
+                if (existing.exists()) {
+                    docRef.update(doc.toUpdateMap()).await()
+                } else {
+                    docRef.set(doc.toCreateMap(safeRuleId, userId)).await()
+                }
+                safeRuleId
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw handleFirestoreError(e, OperationType.WRITE, path)
+        }
+    }
+
+    suspend fun deleteKeywordDictionaryRuleDoc(userId: String, ruleId: String) {
+        val safeRuleId = FirestoreKeywordDictionaryRuleDoc.sanitizeRuleId(ruleId)
+        val path = "${keywordDictionaryPath(userId)}/$safeRuleId"
+        try {
+            trackFirestoreOp("DELETE_KEYWORD_RULE", path) {
+                firestore.document(path).delete().await()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

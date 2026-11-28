@@ -243,6 +243,10 @@ fun ChatInputBar(
                 .wrapContentHeight()
                 .navigationBarsPadding()
                 .imePadding()
+                .gemiLightBorder(
+                    surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.CHAT_COMPOSER,
+                    cornerRadius = 16.dp
+                )
                 .testTag("chat_input_bar_surface"),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 3.dp,
@@ -611,6 +615,12 @@ fun ChatInputBar(
                 }
 
                 // Send Button (>= 48dp touch target)
+                val chatThemeColors = com.example.ui.theme.LocalChatThemeColors.current
+                val effectiveSendTint = if (accentColor == chatThemeColors.primaryAccent) {
+                    chatThemeColors.onPrimaryAccent
+                } else {
+                    MaterialTheme.colorScheme.onPrimary
+                }
                 val canSend = (inputText.text.isNotBlank() || attachedMediaUris.isNotEmpty()) && !isGenerating && !isSending
                 IconButton(
                     onClick = onSend,
@@ -632,7 +642,7 @@ fun ChatInputBar(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Send message",
-                            tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                            tint = if (canSend) effectiveSendTint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
                             modifier = Modifier.size(22.dp)
                         )
                     }

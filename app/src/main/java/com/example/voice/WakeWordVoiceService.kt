@@ -19,6 +19,8 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Binder
 import android.os.Build
 import android.os.Bundle
@@ -32,6 +34,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -785,7 +788,66 @@ class WakeWordVoiceService : Service() {
         } catch (e: Exception) {
             Log.w(TAG, "Unable to register AudioRecordingCallback: ${e.message}")
         }
+        initializeHardwareMediaSession()
         startObservingWakeWordRepository()
+    }
+
+    private var hardwareMediaSession: MediaSession? = null
+
+    private fun initializeHardwareMediaSession() {
+        runCatching {
+            val enabled = HardwareShortcutManager.getConfig(applicationContext).mediaButtonBackgroundEnabled
+            if (!enabled) {
+                hardwareMediaSession?.isActive = false
+                hardwareMediaSession?.release()
+                hardwareMediaSession = null
+                return
+            }
+            if (hardwareMediaSession != null) {
+                hardwareMediaSession?.isActive = true
+                return
+            }
+            val session = MediaSession(applicationContext, "GemiHardwareVoiceTrigger")
+            session.setCallback(object : MediaSession.Callback() {
+                override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                    val keyEvent: KeyEvent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                    }
+                    if (keyEvent?.action == KeyEvent.ACTION_DOWN) {
+                        when (keyEvent.keyCode) {
+                            KeyEvent.KEYCODE_HEADSETHOOK,
+                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                            KeyEvent.KEYCODE_VOICE_ASSIST -> {
+                                val label = HardwareShortcutManager.formatKeyLabel(keyEvent.keyCode)
+                                dispatchDiagnosticTrace("MEDIA_SESSION_HARDWARE_TRIGGER", "key=$label")
+                                com.example.analytics.WakeAndCommandAnalyticsManager.recordCommandExecution(
+                                    context = applicationContext,
+                                    commandText = "Hardware $label Trigger",
+                                    actionSummary = "Background voice capture armed",
+                                    routeOrTarget = (customWakeWordTargetChatId ?: -1L).takeIf { it > 0L }?.let { "chat/$it" } ?: "voice_capture",
+                                    matchedWakePhrase = "Hardware $label",
+                                    success = true
+                                )
+                                onHardwareShortcutVoiceCaptureRequested?.invoke("Media/Headset ($label)")
+                                return true
+                            }
+                        }
+                    }
+                    return super.onMediaButtonEvent(mediaButtonIntent)
+                }
+            }, mainHandler)
+            session.setPlaybackState(
+                PlaybackState.Builder()
+                    .setActions(PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY)
+                    .setState(PlaybackState.STATE_PAUSED, 0L, 1.0f)
+                    .build()
+            )
+            session.isActive = true
+            hardwareMediaSession = session
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -973,6 +1035,11 @@ class WakeWordVoiceService : Service() {
         try {
             audioManager?.unregisterAudioRecordingCallback(recordingCallback)
         } catch (_: Exception) {}
+        runCatching {
+            hardwareMediaSession?.isActive = false
+            hardwareMediaSession?.release()
+            hardwareMediaSession = null
+        }
         abandonExclusiveAudioFocus()
         if (activeInstance === this) {
             activeInstance = null
@@ -1091,6 +1158,7 @@ class WakeWordVoiceService : Service() {
                 ) == PackageManager.PERMISSION_GRANTED
 
                 var pcmByteBuffer: ByteArray? = null
+                var pcmFrameStrideCounter = 0L
                 if (hasRecordAudioPerm &&
                     !isAppRecordingActive &&
                     !_isExternalSpeechRecognizerActive.value &&
@@ -1213,21 +1281,60 @@ class WakeWordVoiceService : Service() {
                                         sampleCount++
                                         i += 2
                                     }
+                                    var currentRms = 0f
                                     if (sampleCount > 0) {
                                         val rmsFloat = sqrt(sumSq / sampleCount).toFloat()
+                                        currentRms = rmsFloat
                                         _serviceMicRms.value = rmsFloat
                                         if (rmsFloat > 0f) {
                                             sawNonZeroRmsInCurrentSrCycle = true
                                             consecutiveZeroRmsCycles = 0
                                         }
+                                        val effectiveSpeechBoostRms = resolveEffectiveSpeechEnergyBoostThresholdRms(
+                                            _adaptiveBackgroundSensitivityThreshold.value
+                                        )
+                                        if (rmsFloat >= effectiveSpeechBoostRms) {
+                                            lastSpeechEnergyBoostUntilMs = System.currentTimeMillis() + SPEECH_ENERGY_BOOST_WINDOW_MS
+                                        }
                                     }
-                                    LocalKeywordSpotterEngine.evaluatePcmAudioFrame(
-                                        pcmBytes = pcmChunk,
-                                        bytesRead = pcmChunk.size,
-                                        customWakePhrase = _customWakeWord.value,
-                                        sensitivityThreshold = customWakeWordSensitivity,
-                                        targetChatId = customWakeWordTargetChatId
+                                    val isPowerSave = runCatching {
+                                        (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
+                                    }.getOrDefault(false)
+                                    val effectiveSpeechBoostRms = resolveEffectiveSpeechEnergyBoostThresholdRms(
+                                        _adaptiveBackgroundSensitivityThreshold.value
                                     )
+                                    val speechEnergyDetected = currentRms >= effectiveSpeechBoostRms ||
+                                        System.currentTimeMillis() <= lastSpeechEnergyBoostUntilMs
+                                    val stride = resolveAdaptivePcmStride(
+                                        mode = _adaptiveSamplingMode.value,
+                                        isAppInBackground = _isAppInBackground.value,
+                                        isScreenInteractive = _isDeviceScreenInteractive.value,
+                                        batterySaverEnabled = _screenOffBatterySaverEnabled.value || isPowerSave,
+                                        recentSpeechEnergyDetected = speechEnergyDetected
+                                    )
+                                    _activePcmAnalysisStride.value = stride
+                                    val adaptiveBgPausedNow = _adaptiveBackgroundSamplingPaused.value &&
+                                        (_isAppInBackground.value || !_isDeviceScreenInteractive.value)
+                                    val shouldRunPcmSpotter = !adaptiveBgPausedNow && (
+                                        speechEnergyDetected ||
+                                            (stride != Int.MAX_VALUE && (pcmFrameStrideCounter % stride.coerceAtLeast(1)) == 0L)
+                                        )
+                                    pcmFrameStrideCounter++
+                                    if (shouldRunPcmSpotter) {
+                                        LocalKeywordSpotterEngine.evaluatePcmAudioFrame(
+                                            pcmBytes = pcmChunk,
+                                            bytesRead = pcmChunk.size,
+                                            customWakePhrase = _customWakeWord.value,
+                                            sensitivityThreshold = customWakeWordSensitivity,
+                                            targetChatId = customWakeWordTargetChatId
+                                        )
+                                    }
+                                    runCatching {
+                                        com.example.analytics.WakeSamplingBatteryAnalyticsManager.recordIntervalSample(
+                                            context = applicationContext,
+                                            forceRecord = false
+                                        )
+                                    }
                                 } else if (bytesRead < 0) {
                                     // Bluetooth SCO / headset handoff or dead AudioRecord object: release and re-init on next cycle
                                     dispatchDiagnosticTrace(
@@ -1267,7 +1374,10 @@ class WakeWordVoiceService : Service() {
                         releaseServiceMicrophoneRecord()
                     }
 
-                    val pollIntervalMs = resolveEffectivePollingIntervalMs()
+                    val isVadBoostActive = System.currentTimeMillis() <= lastSpeechEnergyBoostUntilMs
+                    val pollIntervalMs = resolveEffectivePollingIntervalMs(
+                        recentSpeechEnergyDetected = isVadBoostActive
+                    )
                     _activeWakeWordPollingIntervalMs.value = pollIntervalMs
                     delay(pollIntervalMs)
                 }
@@ -1738,6 +1848,17 @@ class WakeWordVoiceService : Service() {
         stopAndReleaseServiceAudioRecordSynchronously("wake_word_detected")
         val resolvedMatch = resolveWakeMatchTargetChat(match)
         AudioCommandSanitizer.playWakeWordHaptic(applicationContext, resolvedMatch.matchedPhrase)
+        runCatching {
+            com.example.analytics.WakeAndCommandAnalyticsManager.recordWakeAttempt(
+                context = applicationContext,
+                phrase = resolvedMatch.matchedPhrase,
+                success = true,
+                targetSummary = resolvedMatch.wakeWord.effectiveTargetChatId
+                    ?.takeIf { it > 0L }
+                    ?.let { "chat/$it" }
+                    ?: "default_wake_chat"
+            )
+        }
         _lastDetectedWakeWord.value = resolvedMatch
         _detectedWakeWordsFlow.tryEmit(resolvedMatch)
         _geminiAssistantTriggerFlow.tryEmit(resolvedMatch)
@@ -2635,6 +2756,33 @@ class WakeWordVoiceService : Service() {
         private val _isDeviceScreenInteractive = MutableStateFlow(true)
         val isDeviceScreenInteractive: StateFlow<Boolean> = _isDeviceScreenInteractive.asStateFlow()
 
+        private val _adaptiveSamplingMode = MutableStateFlow(com.example.util.AdaptiveSamplingMode.BALANCED_ADAPTIVE)
+        val adaptiveSamplingMode: StateFlow<com.example.util.AdaptiveSamplingMode> = _adaptiveSamplingMode.asStateFlow()
+
+        private val _adaptiveBackgroundSensitivityThreshold = MutableStateFlow(
+            com.example.util.AppSettingsManager.DEFAULT_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD
+        )
+        val adaptiveBackgroundSensitivityThreshold: StateFlow<Float> =
+            _adaptiveBackgroundSensitivityThreshold.asStateFlow()
+
+        private val _aggressiveBackgroundSamplingEnabled = MutableStateFlow(false)
+        val aggressiveBackgroundSamplingEnabled: StateFlow<Boolean> =
+            _aggressiveBackgroundSamplingEnabled.asStateFlow()
+
+        private val _adaptiveBackgroundSamplingPaused = MutableStateFlow(false)
+        val adaptiveBackgroundSamplingPaused: StateFlow<Boolean> =
+            _adaptiveBackgroundSamplingPaused.asStateFlow()
+
+        private val _smartBatterySaverActiveThrottle = MutableStateFlow(false)
+        val smartBatterySaverActiveThrottle: StateFlow<Boolean> =
+            _smartBatterySaverActiveThrottle.asStateFlow()
+
+        private val _isAppInBackground = MutableStateFlow(false)
+        val isAppInBackground: StateFlow<Boolean> = _isAppInBackground.asStateFlow()
+
+        private val _activePcmAnalysisStride = MutableStateFlow(1)
+        val activePcmAnalysisStride: StateFlow<Int> = _activePcmAnalysisStride.asStateFlow()
+
         private val _activeWakeWordPollingIntervalMs = MutableStateFlow(ACTIVE_SCREEN_POLLING_INTERVAL_MS)
         val activeWakeWordPollingIntervalMs: StateFlow<Long> = _activeWakeWordPollingIntervalMs.asStateFlow()
 
@@ -2642,12 +2790,12 @@ class WakeWordVoiceService : Service() {
         val geminiAssistantTriggerFlow: SharedFlow<WakeWordDetectionResult> = _geminiAssistantTriggerFlow.asSharedFlow()
 
         var onGeminiAssistantTriggeredCallback: ((WakeWordDetectionResult) -> Unit)? = null
+        var onHardwareShortcutVoiceCaptureRequested: ((String) -> Unit)? = null
 
-        /**
-         * Resolves the notification small icon resource ID: returns the subtle animated glowing
-         * wake-word icon (`R.drawable.ic_notification_wake_glowing`) when actively listening,
-         * and the standby icon (`R.drawable.ic_notification_wake_standby`) when idle or paused.
-         */
+        fun syncMediaSessionFromPreferences(context: Context? = null) {
+            activeInstance?.initializeHardwareMediaSession()
+        }
+
         fun resolveNotificationSmallIconRes(isActivelyListening: Boolean): Int {
             return if (isActivelyListening) {
                 com.example.R.drawable.ic_notification_wake_glowing
@@ -2656,15 +2804,149 @@ class WakeWordVoiceService : Service() {
             }
         }
 
-        /**
-         * Updates whether the Screen-Off Battery Saver mode is enabled. When enabled and the
-         * device screen is off (`!isDeviceScreenInteractive.value`), wake-word detection polling
-         * frequency is reduced from [ACTIVE_SCREEN_POLLING_INTERVAL_MS] (`60ms`) to
-         * [SCREEN_OFF_BATTERY_SAVER_POLLING_INTERVAL_MS] (`450ms`).
-         */
+        private const val WAKE_VAD_RESPONSIVENESS_RMS_THRESHOLD = 420f
+        private const val SPEECH_ENERGY_BOOST_WINDOW_MS = 2_200L
+        const val SMART_BATTERY_SAVER_STRIDE = 8
+        const val SMART_BATTERY_SAVER_POLLING_INTERVAL_MS = 750L
+        const val PAUSED_ADAPTIVE_BACKGROUND_POLLING_INTERVAL_MS = 2_000L
+
+        @Volatile
+        private var lastSpeechEnergyBoostUntilMs: Long = 0L
+
+        fun resolveEffectiveSpeechEnergyBoostThresholdRms(
+            sensitivityThreshold: Float = _adaptiveBackgroundSensitivityThreshold.value
+        ): Float {
+            val clamped = sensitivityThreshold.coerceIn(0.25f, 0.95f)
+            // 0.60 -> ~420f (default); 0.25 -> ~620f (battery bias); 0.95 -> ~240f (high responsiveness)
+            val deltaFromDefault = clamped - 0.60f
+            return (WAKE_VAD_RESPONSIVENESS_RMS_THRESHOLD - (deltaFromDefault * 540f)).coerceIn(220f, 650f)
+        }
+
+        fun setAdaptiveSamplingMode(
+            mode: com.example.util.AdaptiveSamplingMode,
+            context: Context? = null
+        ) {
+            _adaptiveSamplingMode.value = mode
+            recomputeAdaptiveSamplingState(context)
+            dispatchDiagnosticTrace(
+                "ADAPTIVE_SAMPLING_MODE_CHANGED",
+                "mode=${mode.name} background=${_isAppInBackground.value} stride=${_activePcmAnalysisStride.value} pollingMs=${_activeWakeWordPollingIntervalMs.value}"
+            )
+        }
+
+        fun setAdaptiveBackgroundSensitivityThreshold(
+            threshold: Float,
+            context: Context? = null
+        ) {
+            val clamped = threshold.coerceIn(
+                com.example.util.AppSettingsManager.MIN_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD,
+                com.example.util.AppSettingsManager.MAX_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD
+            )
+            _adaptiveBackgroundSensitivityThreshold.value = clamped
+            recomputeAdaptiveSamplingState(context)
+            dispatchDiagnosticTrace(
+                "ADAPTIVE_SENSITIVITY_THRESHOLD_CHANGED",
+                "threshold=$clamped rmsGate=${resolveEffectiveSpeechEnergyBoostThresholdRms(clamped)} stride=${_activePcmAnalysisStride.value} pollingMs=${_activeWakeWordPollingIntervalMs.value}"
+            )
+        }
+
+        fun setAggressiveBackgroundSamplingEnabled(
+            enabled: Boolean,
+            context: Context? = null
+        ) {
+            _aggressiveBackgroundSamplingEnabled.value = enabled
+            recomputeAdaptiveSamplingState(context)
+            dispatchDiagnosticTrace(
+                "AGGRESSIVE_BACKGROUND_SAMPLING_CHANGED",
+                "enabled=$enabled stride=${_activePcmAnalysisStride.value} pollingMs=${_activeWakeWordPollingIntervalMs.value}"
+            )
+        }
+
+        fun setAdaptiveBackgroundSamplingPaused(
+            paused: Boolean,
+            context: Context? = null
+        ) {
+            _adaptiveBackgroundSamplingPaused.value = paused
+            recomputeAdaptiveSamplingState(context)
+            dispatchDiagnosticTrace(
+                "ADAPTIVE_BACKGROUND_SAMPLING_PAUSED",
+                "paused=$paused stride=${_activePcmAnalysisStride.value} pollingMs=${_activeWakeWordPollingIntervalMs.value}"
+            )
+        }
+
+        fun setSmartBatterySaverThrottled(
+            throttled: Boolean,
+            context: Context? = null
+        ) {
+            _smartBatterySaverActiveThrottle.value = throttled
+            recomputeAdaptiveSamplingState(context)
+        }
+
+        private fun recomputeAdaptiveSamplingState(context: Context? = null) {
+            _activePcmAnalysisStride.value = resolveAdaptivePcmStride()
+            _activeWakeWordPollingIntervalMs.value = resolveEffectivePollingIntervalMs()
+            if (context != null) {
+                runCatching {
+                    com.example.analytics.WakeSamplingBatteryAnalyticsManager.refreshLiveSnapshot(
+                        context = context,
+                        evaluateNotifications = false
+                    )
+                }
+            }
+        }
+
+        fun setAppInBackground(inBackground: Boolean) {
+            _isAppInBackground.value = inBackground
+            _activePcmAnalysisStride.value = resolveAdaptivePcmStride(isAppInBackground = inBackground)
+            _activeWakeWordPollingIntervalMs.value = resolveEffectivePollingIntervalMs(isAppInBackground = inBackground)
+            dispatchDiagnosticTrace(
+                "APP_BACKGROUND_SAMPLING_UPDATED",
+                "inBackground=$inBackground mode=${_adaptiveSamplingMode.value.name} stride=${_activePcmAnalysisStride.value} pollingMs=${_activeWakeWordPollingIntervalMs.value}"
+            )
+        }
+
+        fun resolveAdaptivePcmStride(
+            mode: com.example.util.AdaptiveSamplingMode = _adaptiveSamplingMode.value,
+            isAppInBackground: Boolean = _isAppInBackground.value,
+            isScreenInteractive: Boolean = _isDeviceScreenInteractive.value,
+            batterySaverEnabled: Boolean = _screenOffBatterySaverEnabled.value,
+            recentSpeechEnergyDetected: Boolean = false,
+            aggressiveSampling: Boolean = _aggressiveBackgroundSamplingEnabled.value,
+            adaptivePaused: Boolean = _adaptiveBackgroundSamplingPaused.value,
+            smartBatterySaverThrottled: Boolean = _smartBatterySaverActiveThrottle.value,
+            sensitivityThreshold: Float = _adaptiveBackgroundSensitivityThreshold.value
+        ): Int {
+            val isBackgroundOrOff = isAppInBackground || !isScreenInteractive
+            if (adaptivePaused && isBackgroundOrOff) {
+                return Int.MAX_VALUE
+            }
+            if (recentSpeechEnergyDetected) {
+                return 1
+            }
+            if (aggressiveSampling && !smartBatterySaverThrottled) {
+                return 1
+            }
+            if (smartBatterySaverThrottled && isBackgroundOrOff) {
+                return SMART_BATTERY_SAVER_STRIDE
+            }
+            if (!isScreenInteractive && batterySaverEnabled) {
+                return com.example.util.AdaptiveSamplingMode.ULTRA_BATTERY_SAVER.backgroundStride
+            }
+            if (isBackgroundOrOff) {
+                val base = mode.backgroundStride
+                return when {
+                    sensitivityThreshold < 0.40f -> (base + 1).coerceAtMost(6)
+                    sensitivityThreshold > 0.80f -> (base - 1).coerceAtLeast(1)
+                    else -> base
+                }
+            }
+            return 1
+        }
+
         fun setScreenOffBatterySaverEnabled(enabled: Boolean, context: Context? = null) {
             _screenOffBatterySaverEnabled.value = enabled
-            _activeWakeWordPollingIntervalMs.value = resolveEffectivePollingIntervalMs()
+            _activePcmAnalysisStride.value = resolveAdaptivePcmStride(batterySaverEnabled = enabled)
+            _activeWakeWordPollingIntervalMs.value = resolveEffectivePollingIntervalMs(batterySaverEnabled = enabled)
             if (context != null) {
                 try {
                     val appCtx = context.applicationContext ?: context
@@ -2682,45 +2964,58 @@ class WakeWordVoiceService : Service() {
             activeInstance?.promoteToMicrophoneForeground(!isIntentionallyPaused)
             dispatchDiagnosticTrace(
                 "SCREEN_OFF_BATTERY_SAVER_CHANGED",
-                "enabled=$enabled screenInteractive=${_isDeviceScreenInteractive.value} effectivePollingMs=${_activeWakeWordPollingIntervalMs.value}"
+                "enabled=$enabled screenInteractive=${_isDeviceScreenInteractive.value} stride=${_activePcmAnalysisStride.value} effectivePollingMs=${_activeWakeWordPollingIntervalMs.value}"
             )
         }
 
-        /**
-         * Updates whether the device display is currently interactive (screen on) or non-interactive
-         * (screen off) and recalculates [activeWakeWordPollingIntervalMs].
-         */
         fun setDeviceScreenInteractiveState(interactive: Boolean) {
             _isDeviceScreenInteractive.value = interactive
-            _activeWakeWordPollingIntervalMs.value = resolveEffectivePollingIntervalMs()
+            _activePcmAnalysisStride.value = resolveAdaptivePcmStride(isScreenInteractive = interactive)
+            _activeWakeWordPollingIntervalMs.value = resolveEffectivePollingIntervalMs(isScreenInteractive = interactive)
             dispatchDiagnosticTrace(
                 "DEVICE_SCREEN_STATE_CHANGED",
-                "screenInteractive=$interactive batterySaver=${_screenOffBatterySaverEnabled.value} effectivePollingMs=${_activeWakeWordPollingIntervalMs.value}"
+                "screenInteractive=$interactive batterySaver=${_screenOffBatterySaverEnabled.value} stride=${_activePcmAnalysisStride.value} effectivePollingMs=${_activeWakeWordPollingIntervalMs.value}"
             )
         }
 
-        /**
-         * Computes the effective wake-word detection polling interval in milliseconds:
-         * - `450ms` ([SCREEN_OFF_BATTERY_SAVER_POLLING_INTERVAL_MS]) when [screenOffBatterySaverEnabled]
-         *   is `true` and the screen is off (`isScreenInteractive == false`).
-         * - `60ms` ([ACTIVE_SCREEN_POLLING_INTERVAL_MS]) otherwise.
-         */
         fun resolveEffectivePollingIntervalMs(
             batterySaverEnabled: Boolean = _screenOffBatterySaverEnabled.value,
-            isScreenInteractive: Boolean = _isDeviceScreenInteractive.value
+            isScreenInteractive: Boolean = _isDeviceScreenInteractive.value,
+            mode: com.example.util.AdaptiveSamplingMode = _adaptiveSamplingMode.value,
+            isAppInBackground: Boolean = _isAppInBackground.value,
+            recentSpeechEnergyDetected: Boolean = false,
+            aggressiveSampling: Boolean = _aggressiveBackgroundSamplingEnabled.value,
+            adaptivePaused: Boolean = _adaptiveBackgroundSamplingPaused.value,
+            smartBatterySaverThrottled: Boolean = _smartBatterySaverActiveThrottle.value,
+            sensitivityThreshold: Float = _adaptiveBackgroundSensitivityThreshold.value
         ): Long {
-            return if (batterySaverEnabled && !isScreenInteractive) {
-                SCREEN_OFF_BATTERY_SAVER_POLLING_INTERVAL_MS
-            } else {
-                ACTIVE_SCREEN_POLLING_INTERVAL_MS
+            val isBackgroundOrOff = isAppInBackground || !isScreenInteractive
+            if (adaptivePaused && isBackgroundOrOff) {
+                return PAUSED_ADAPTIVE_BACKGROUND_POLLING_INTERVAL_MS
             }
+            if (recentSpeechEnergyDetected) {
+                return ACTIVE_SCREEN_POLLING_INTERVAL_MS
+            }
+            if (aggressiveSampling && !smartBatterySaverThrottled) {
+                return ACTIVE_SCREEN_POLLING_INTERVAL_MS
+            }
+            if (smartBatterySaverThrottled && isBackgroundOrOff) {
+                return SMART_BATTERY_SAVER_POLLING_INTERVAL_MS
+            }
+            if (batterySaverEnabled && !isScreenInteractive) {
+                return SCREEN_OFF_BATTERY_SAVER_POLLING_INTERVAL_MS
+            }
+            if (isBackgroundOrOff) {
+                val baseMs = mode.backgroundPollingMs
+                return when {
+                    sensitivityThreshold < 0.40f -> (baseMs + 80L).coerceAtMost(550L)
+                    sensitivityThreshold > 0.80f -> (baseMs - 40L).coerceAtLeast(80L)
+                    else -> baseMs
+                }
+            }
+            return ACTIVE_SCREEN_POLLING_INTERVAL_MS
         }
 
-        /**
-         * Computes the effective background [SpeechRecognizer] restart delay in milliseconds,
-         * lengthening the polling cadence from `1500ms` to `4500ms` when Screen-Off Battery Saver
-         * is enabled and the screen is off.
-         */
         fun resolveEffectiveSpeechRecognizerRestartDelayMs(
             requestedDelayMs: Long = SPEECH_RECOGNIZER_RESTART_DELAY_MS,
             batterySaverEnabled: Boolean = _screenOffBatterySaverEnabled.value,
@@ -2834,7 +3129,22 @@ class WakeWordVoiceService : Service() {
                     prefs.getBoolean(PREF_KEY_SCREEN_OFF_BATTERY_SAVER, false)
                 }
                 _screenOffBatterySaverEnabled.value = savedScreenOffBatterySaver
-                _activeWakeWordPollingIntervalMs.value = resolveEffectivePollingIntervalMs()
+                _adaptiveBackgroundSensitivityThreshold.value = appSettingsPrefs.getFloat(
+                    com.example.util.AppSettingsManager.KEY_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD,
+                    com.example.util.AppSettingsManager.DEFAULT_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD
+                ).coerceIn(
+                    com.example.util.AppSettingsManager.MIN_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD,
+                    com.example.util.AppSettingsManager.MAX_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD
+                )
+                _aggressiveBackgroundSamplingEnabled.value = appSettingsPrefs.getBoolean(
+                    com.example.util.AppSettingsManager.KEY_AGGRESSIVE_BACKGROUND_SAMPLING_ENABLED,
+                    com.example.util.AppSettingsManager.DEFAULT_AGGRESSIVE_BACKGROUND_SAMPLING_ENABLED
+                )
+                _adaptiveBackgroundSamplingPaused.value = appSettingsPrefs.getBoolean(
+                    com.example.util.AppSettingsManager.KEY_ADAPTIVE_BACKGROUND_SAMPLING_PAUSED,
+                    com.example.util.AppSettingsManager.DEFAULT_ADAPTIVE_BACKGROUND_SAMPLING_PAUSED
+                )
+                recomputeAdaptiveSamplingState(appCtx)
             } catch (_: Throwable) {}
         }
 

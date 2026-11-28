@@ -497,6 +497,39 @@
         "quietSlotConfidence", "noisySlotConfidence", "blacklistedDeltaHashes",
         "updatedAtMs", "updatedAt"
       ]
+    },
+    "KeywordDictionaryRuleDoc": {
+      "title": "KeywordDictionaryRuleDoc",
+      "description": "Synchronized spoken keyword dictionary trigger rule mapped to a Gemini chat or app function",
+      "type": "object",
+      "properties": {
+        "ruleId": { "type": "string" },
+        "userId": { "type": "string" },
+        "keyword": { "type": "string" },
+        "aliases": { "type": "array", "items": { "type": "string" } },
+        "matchMode": { "type": "string", "enum": ["EXACT", "WHOLE_WORD", "CONTAINS", "FUZZY"] },
+        "targetType": { "type": "string", "enum": ["CHAT_ID", "APP_FUNCTION"] },
+        "targetChatId": { "type": "integer" },
+        "targetChatTitle": { "type": "string" },
+        "targetTurnId": { "type": "integer" },
+        "functionType": { "type": "string" },
+        "starterPrompt": { "type": "string" },
+        "requiresConfirmation": { "type": "boolean" },
+        "isEnabled": { "type": "boolean" },
+        "hitCount": { "type": "integer" },
+        "lastTriggeredAtMs": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "isDeleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ruleId", "userId", "keyword", "aliases", "matchMode", "targetType",
+        "functionType", "requiresConfirmation", "isEnabled", "hitCount",
+        "lastTriggeredAtMs", "createdAtMs", "updatedAtMs", "isDeleted",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -583,6 +616,12 @@
         "$ref": "#/entities/DeviceProfileDoc"
       },
       "description": "Per-user hardware-specific Last Known Good (LKG) device profiles."
+    },
+    "/users/{userId}/keyword_dictionary/{ruleId}": {
+      "schema": {
+        "$ref": "#/entities/KeywordDictionaryRuleDoc"
+      },
+      "description": "Per-user synchronized spoken keyword dictionary trigger rules with timestamp conflict resolution."
     }
   }
 }

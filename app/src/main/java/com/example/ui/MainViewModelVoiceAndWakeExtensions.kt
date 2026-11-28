@@ -397,6 +397,14 @@ internal fun MainViewModel.handleOneBreathWakeQueryDispatch(matchedWake: String,
             recognizedTranscript = cleanPrompt,
             chatTitle = spokenChatSwitchTarget.title
         )
+        runCatching {
+            com.example.analytics.WakeAndCommandAnalyticsManager.recordWakeAttempt(
+                context = getApplication(),
+                phrase = matchedWake,
+                success = true,
+                targetSummary = "chat/${spokenChatSwitchTarget.id}"
+            )
+        }
         return true
     }
 
@@ -1166,11 +1174,11 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
             }
             val targetChatId = routedTargetChat?.id ?: _currentChatId.value ?: -1L
             val wasAlreadyInTargetChat = currentlyOpenChat != null && currentlyOpenChat.id == targetChatId
-            if (targetChatId > 0L) {
+            if (targetChatId > 0L && !isWakeAutoNavigationBlockedOnCurrentScreen()) {
                 if (!wasAlreadyInTargetChat) {
                     openChat(targetChatId)
                 }
-                _currentScreen.value = com.example.Screen.ChatDetail(targetChatId)
+                navigateToScreen(com.example.Screen.ChatDetail(targetChatId))
                 savedStateHandle[MainViewModel.KEY_SAVED_ACTIVE_CHAT_ID] = targetChatId
             }
             val spotterTel = com.example.voice.LocalKeywordSpotterEngine.telemetryState.value
@@ -1194,6 +1202,15 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
                     "Matched general wake phrase \"${wakeMatch.matchedWakeWord}\" -> routed to fallback chat \"${routedTargetChat?.title ?: "Default"}\""
                 }
             )
+            runCatching {
+                com.example.analytics.WakeAndCommandAnalyticsManager.recordWakeAttempt(
+                    context = getApplication(),
+                    phrase = wakeMatch.matchedWakeWord,
+                    success = true,
+                    targetSummary = routedTargetChat?.id?.let { "chat/$it" } ?: "active_chat",
+                    confidence = spotterTel.combinedSpotterConfidence.takeIf { it > 0f } ?: 0.91f
+                )
+            }
             wakeWordManager.onKeywordHit(
                 keyword = wakeMatch.matchedWakeWord,
                 initialQuery = strippedFollowUp,
@@ -1680,13 +1697,18 @@ fun MainViewModel.saveCustomWakeWordToPrefs(
     )
     val effectiveTargetId = targetChatId?.takeIf { it > 0L }
         ?: com.example.util.WakeWordDataStoreManager.selectedWakeTargetChatIdState.value
+        ?: com.example.util.AppSettingsManager.getCustomWakeWordTargetChatId(getApplication())
         ?: allChats.value.firstOrNull { it.isDefaultWakeChat }?.id
         ?: _currentChatId.value
+    val resolvedTargetTitle = effectiveTargetId?.takeIf { it > 0L }?.let { id ->
+        allChats.value.firstOrNull { it.id == id }?.title
+    }
     val saved = com.example.util.AppSettingsManager.saveCustomWakeWordPhrase(
         context = getApplication(),
         phrase = resolvedPhrase,
         chatId = effectiveTargetId,
-        sensitivity = _wakeWordSensitivity.value
+        sensitivity = _wakeWordSensitivity.value,
+        chatTitle = resolvedTargetTitle
     )
     if (effectiveTargetId != null && effectiveTargetId > 0L) {
         com.example.voice.WakeWordVoiceService.customWakeWordTargetChatId = effectiveTargetId
@@ -1697,10 +1719,11 @@ fun MainViewModel.saveCustomWakeWordToPrefs(
             context = getApplication(),
             phrase = saved,
             chatId = effectiveTargetId,
-            sensitivity = _wakeWordSensitivity.value
+            sensitivity = _wakeWordSensitivity.value,
+            chatTitle = resolvedTargetTitle
         )
         if (effectiveTargetId != null && effectiveTargetId > 0L) {
-            val targetTitle = allChats.value.firstOrNull { it.id == effectiveTargetId }?.title ?: "Gemini Assistant"
+            val targetTitle = resolvedTargetTitle ?: "Gemini Assistant"
             com.example.util.WakeWordDataStoreManager.saveSelectedWakeTargetChat(
                 context = getApplication(),
                 localChatId = effectiveTargetId,
@@ -1709,11 +1732,34 @@ fun MainViewModel.saveCustomWakeWordToPrefs(
                 wakePhrase = saved,
                 sensitivity = _wakeWordSensitivity.value
             )
+            withContext(Dispatchers.IO) {
+                wakeWordRepository.addCustomChatWakeWord(
+                    chatId = effectiveTargetId,
+                    chatTitle = targetTitle,
+                    phrase = saved,
+                    sensitivity = _wakeWordSensitivity.value,
+                    metadata = targetTitle
+                )
+            }
         }
     }
-    wakeWordManager.setStatusMessage("Custom wake word saved: \"$saved\"")
+    wakeWordManager.setStatusMessage(
+        if (!resolvedTargetTitle.isNullOrBlank()) {
+            "Custom wake word saved: \"$saved\" → $resolvedTargetTitle"
+        } else {
+            "Custom wake word saved: \"$saved\""
+        }
+    )
     return saved
 }
+
+fun MainViewModel.saveCustomWakeWordAssociation(
+    phrase: String,
+    targetChatId: Long?
+): String = saveCustomWakeWordToPrefs(
+    phrase = phrase,
+    targetChatId = targetChatId
+)
 
 suspend fun MainViewModel.saveCustomWakeWordToDataStoreSuspend(
     phrase: String,
@@ -1726,17 +1772,22 @@ suspend fun MainViewModel.saveCustomWakeWordToDataStoreSuspend(
     )
     val effectiveTargetId = targetChatId?.takeIf { it > 0L }
         ?: com.example.util.WakeWordDataStoreManager.selectedWakeTargetChatIdState.value
+        ?: com.example.util.AppSettingsManager.getCustomWakeWordTargetChatId(getApplication())
         ?: allChats.value.firstOrNull { it.isDefaultWakeChat }?.id
         ?: _currentChatId.value
+    val resolvedTargetTitle = effectiveTargetId?.takeIf { it > 0L }?.let { id ->
+        allChats.value.firstOrNull { it.id == id }?.title
+    }
     val saved = com.example.util.WakeWordDataStoreManager.saveCustomWakeWord(
         context = getApplication(),
         phrase = resolvedPhrase,
         chatId = effectiveTargetId,
-        sensitivity = _wakeWordSensitivity.value
+        sensitivity = _wakeWordSensitivity.value,
+        chatTitle = resolvedTargetTitle
     )
     if (effectiveTargetId != null && effectiveTargetId > 0L) {
         com.example.voice.WakeWordVoiceService.customWakeWordTargetChatId = effectiveTargetId
-        val targetTitle = allChats.value.firstOrNull { it.id == effectiveTargetId }?.title ?: "Gemini Assistant"
+        val targetTitle = resolvedTargetTitle ?: "Gemini Assistant"
         com.example.util.WakeWordDataStoreManager.saveSelectedWakeTargetChat(
             context = getApplication(),
             localChatId = effectiveTargetId,
@@ -2877,6 +2928,11 @@ fun MainViewModel.removeWakeWord(wakeWord: WakeWord) {
         _currentUserUid.value?.let { uid ->
             runCatching { firebaseSyncRepository?.deleteWakeWord(uid, wakeWord.id) }
         }
+        com.example.voice.WakeAndKeywordCloudSyncEngine.scheduleSyncAfterLocalEdit(
+            context = getApplication(),
+            wakeWordRepository = wakeWordRepository,
+            reason = "wake_word_deleted"
+        )
     }
 }
 
@@ -2886,12 +2942,22 @@ fun MainViewModel.removeWakeWordById(id: Long) {
         _currentUserUid.value?.let { uid ->
             runCatching { firebaseSyncRepository?.deleteWakeWord(uid, id) }
         }
+        com.example.voice.WakeAndKeywordCloudSyncEngine.scheduleSyncAfterLocalEdit(
+            context = getApplication(),
+            wakeWordRepository = wakeWordRepository,
+            reason = "wake_word_deleted"
+        )
     }
 }
 
 fun MainViewModel.removeWakeWordByPhrase(phrase: String) {
     viewModelScope.launch(Dispatchers.IO) {
         wakeWordRepository.removeWakeWordByPhrase(phrase)
+        com.example.voice.WakeAndKeywordCloudSyncEngine.scheduleSyncAfterLocalEdit(
+            context = getApplication(),
+            wakeWordRepository = wakeWordRepository,
+            reason = "wake_word_deleted"
+        )
     }
 }
 
@@ -3049,6 +3115,11 @@ fun MainViewModel.deleteConfiguredWakeWord(id: Long) {
         _currentUserUid.value?.let { uid ->
             runCatching { firebaseSyncRepository?.deleteWakeWord(uid, id) }
         }
+        com.example.voice.WakeAndKeywordCloudSyncEngine.scheduleSyncAfterLocalEdit(
+            context = getApplication(),
+            wakeWordRepository = wakeWordRepository,
+            reason = "wake_word_deleted"
+        )
     }
 }
 
@@ -4330,11 +4401,27 @@ internal fun MainViewModel.executeKeywordDictionaryActionImmediate(
                 }
                 if (!validTarget) {
                     voiceSettingsRepository.refreshOrphanedStatus(AppSettingsManager.pinnedMessageIds.value)
+                    com.example.analytics.WakeAndCommandAnalyticsManager.recordKeywordUsage(
+                        context = getApplication(),
+                        keyword = rule.keyword,
+                        actionSummary = "Bookmark Missing (${rule.targetSummary()})",
+                        routeOrTarget = "chat/$chatId",
+                        spokenTranscript = spokenTranscript,
+                        success = false
+                    )
                     wakeWordManager.setStatusMessage(
                         "Bookmark \"${rule.keyword}\" target turn was unpinned or deleted"
                     )
                     return@launch
                 }
+                com.example.analytics.WakeAndCommandAnalyticsManager.recordKeywordUsage(
+                    context = getApplication(),
+                    keyword = rule.keyword,
+                    actionSummary = "Keyword -> ${rule.targetSummary()}",
+                    routeOrTarget = "chat/$chatId",
+                    spokenTranscript = spokenTranscript,
+                    success = true
+                )
                 dispatchVoiceNavigationCommand(
                     route = "chat/$chatId",
                     rawTranscript = spokenTranscript
@@ -4346,6 +4433,14 @@ internal fun MainViewModel.executeKeywordDictionaryActionImmediate(
             }
             return
         }
+        com.example.analytics.WakeAndCommandAnalyticsManager.recordKeywordUsage(
+            context = getApplication(),
+            keyword = rule.keyword,
+            actionSummary = "Keyword -> ${rule.targetSummary()}",
+            routeOrTarget = "chat/$chatId",
+            spokenTranscript = spokenTranscript,
+            success = true
+        )
         dispatchVoiceNavigationCommand(
             route = "chat/$chatId",
             rawTranscript = spokenTranscript
@@ -4355,6 +4450,20 @@ internal fun MainViewModel.executeKeywordDictionaryActionImmediate(
         }
         return
     }
+
+    val routeTarget = when (rule.functionType) {
+        com.example.voice.KeywordAppFunction.OPEN_CHAT ->
+            (rule.targetChatId ?: _currentChatId.value ?: allChats.value.firstOrNull()?.id)?.let { "chat/$it" } ?: "chat"
+        else -> rule.functionType.routeHint
+    }
+    com.example.analytics.WakeAndCommandAnalyticsManager.recordKeywordUsage(
+        context = getApplication(),
+        keyword = rule.keyword,
+        actionSummary = "Keyword -> ${rule.functionType.displayLabel}",
+        routeOrTarget = routeTarget,
+        spokenTranscript = spokenTranscript,
+        success = true
+    )
 
     when (rule.functionType) {
         com.example.voice.KeywordAppFunction.OPEN_CHAT -> {
@@ -4423,6 +4532,9 @@ internal fun MainViewModel.executeKeywordDictionaryActionImmediate(
         }
         com.example.voice.KeywordAppFunction.PAUSE_LISTENING -> {
             enterSleepMode(reason = "Paused via keyword \"${rule.keyword}\"")
+        }
+        com.example.voice.KeywordAppFunction.OPEN_ANALYTICS -> {
+            dispatchVoiceNavigationCommand("analytics_dashboard", spokenTranscript)
         }
     }
 }

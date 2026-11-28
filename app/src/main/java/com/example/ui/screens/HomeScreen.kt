@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.collectAsState
+import com.example.ui.components.gemiLightBorder
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -813,7 +814,11 @@ fun HomeScreen(
                             }
                             DropdownMenu(
                                 expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false }
+                                onDismissRequest = { showOverflowMenu = false },
+                                modifier = Modifier.gemiLightBorder(
+                                    surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.HOME_MENUS,
+                                    cornerRadius = 12.dp
+                                )
                             ) {
                                 DropdownMenuItem(
                                     text = { Text("Diagnostic Log") },
@@ -2234,6 +2239,9 @@ fun HomeScreen(
                     is com.example.Screen.TasksWindow -> onOpenTasksWindow()
                     is com.example.Screen.RedditPostStudio -> onOpenRedditStudio()
                     is com.example.Screen.RedditWatchedPosts -> onOpenRedditWatcher()
+                    is com.example.Screen.HapticManager -> onNavigateToSettings()
+                    is com.example.Screen.GeneralHapticElements -> onNavigateToSettings()
+                    is com.example.Screen.AnalyticsDashboard -> onNavigateToDiagnostics()
                     is com.example.Screen.Chat -> onSelectChat(targetScreen.chatId)
                 }
             },
@@ -2574,6 +2582,10 @@ fun ChatSessionCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .gemiLightBorder(
+                surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.HOME_CARDS,
+                cornerRadius = 16.dp
+            )
             .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onClick,
@@ -2863,7 +2875,11 @@ fun ChatSessionCard(
 
                     DropdownMenu(
                         expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
+                        onDismissRequest = { menuExpanded = false },
+                        modifier = Modifier.gemiLightBorder(
+                            surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.HOME_MENUS,
+                            cornerRadius = 12.dp
+                        )
                     ) {
                         DropdownMenuItem(
                             text = { Text("Open Chat") },

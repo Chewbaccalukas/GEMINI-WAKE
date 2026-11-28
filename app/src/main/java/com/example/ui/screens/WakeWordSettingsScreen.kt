@@ -222,7 +222,8 @@ fun WakeWordSettingsScreen(
     onToggleActivityListening: (() -> Unit)? = null,
     onCancelPendingActivityConfirmation: () -> Unit = {},
     onOpenKeywordDictionary: () -> Unit = {},
-    onOpenVoiceBookmarks: () -> Unit = {}
+    onOpenVoiceBookmarks: () -> Unit = {},
+    onSaveCustomWakeWordAssociation: ((phrase: String, targetChatId: Long?) -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -259,11 +260,16 @@ fun WakeWordSettingsScreen(
         ?: globalActivePollingIntervalMs
 
     val globalCustomWakeWord by AppSettingsManager.customWakeWordPhrase.collectAsState()
-    val dataStoreWakeWordFlow = remember(context) {
-        WakeWordDataStoreManager.observeCustomWakeWord(context)
+    val dataStoreWakeConfigFlow = remember(context) {
+        WakeWordDataStoreManager.observeCustomWakeWordConfig(context)
     }
-    val dataStoreCustomWakeWord by dataStoreWakeWordFlow.collectAsState(initial = globalCustomWakeWord)
+    val dataStoreWakeConfig by dataStoreWakeConfigFlow.collectAsState(
+        initial = WakeWordDataStoreManager.customWakeWordConfigState.value
+    )
+    val dataStoreCustomWakeWord = dataStoreWakeConfig.phrase
     val effectiveSavedCustomWakeWord = savedCustomWakeWordPhrase ?: dataStoreCustomWakeWord
+    val globalTargetChatId by AppSettingsManager.customWakeWordTargetChatId.collectAsState()
+    val persistedTargetChatId = dataStoreWakeConfig.targetChatId ?: globalTargetChatId
 
     val dataStoreSensitivityFlow = remember(context) {
         WakeWordDataStoreManager.observeWakeWordSensitivity(context)
@@ -341,8 +347,11 @@ fun WakeWordSettingsScreen(
     var newWakeActionType by rememberSaveable { mutableStateOf(WakeWordActionType.OPEN_CHAT) }
     var newWakeStarterPromptInput by rememberSaveable { mutableStateOf("") }
     var createNewChatForWakeWord by rememberSaveable(chats.isEmpty()) { mutableStateOf(chats.isEmpty()) }
-    val defaultChatId = remember(chats) {
-        chats.firstOrNull { it.isDefaultWakeChat }?.id ?: chats.firstOrNull()?.id ?: 0L
+    val defaultChatId = remember(chats, persistedTargetChatId) {
+        persistedTargetChatId?.takeIf { id -> id > 0L && chats.any { it.id == id } }
+            ?: chats.firstOrNull { it.isDefaultWakeChat }?.id
+            ?: chats.firstOrNull()?.id
+            ?: 0L
     }
     var selectedTargetChatId by rememberSaveable(defaultChatId) { mutableStateOf(defaultChatId) }
     var newWakeSensitivity by rememberSaveable { mutableFloatStateOf(clampedGlobalSensitivity) }
@@ -1165,22 +1174,28 @@ fun WakeWordSettingsScreen(
                                         inputPhrase = phraseToSave,
                                         preferredSuggestion = AppSettingsManager.DEFAULT_CUSTOM_WAKE_WORD_PHRASE
                                     )
+                                    val targetChatObj = chats.firstOrNull { it.id == selectedTargetChatId }
+                                    val resolvedChatId = selectedTargetChatId.takeIf { it > 0L }
                                     coroutineScope.launch {
                                         WakeWordDataStoreManager.saveCustomWakeWord(
                                             context = context,
                                             phrase = cleaned,
-                                            chatId = selectedTargetChatId.takeIf { it > 0L },
-                                            sensitivity = localGlobalSensitivity
+                                            chatId = resolvedChatId,
+                                            sensitivity = localGlobalSensitivity,
+                                            chatTitle = targetChatObj?.title
                                         )
                                     }
-                                    if (onSaveCustomWakeWordToPrefs != null) {
+                                    if (onSaveCustomWakeWordAssociation != null) {
+                                        onSaveCustomWakeWordAssociation(cleaned, resolvedChatId)
+                                    } else if (onSaveCustomWakeWordToPrefs != null) {
                                         onSaveCustomWakeWordToPrefs(cleaned)
                                     } else {
                                         AppSettingsManager.saveCustomWakeWordPhrase(
                                             context = context,
                                             phrase = cleaned,
-                                            chatId = selectedTargetChatId.takeIf { it > 0L },
-                                            sensitivity = localGlobalSensitivity
+                                            chatId = resolvedChatId,
+                                            sensitivity = localGlobalSensitivity,
+                                            chatTitle = targetChatObj?.title
                                         )
                                     }
                                 },
@@ -3145,11 +3160,31 @@ fun CustomWakeWordPreferencesCard(
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Pre-Selected Chat on Wake-Word Detection: ${activePreselectedChat.title}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        var showFullHistoryPicker by rememberSaveable { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Pre-Selected Chat on Wake-Word Detection: ${activePreselectedChat.title}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { showFullHistoryPicker = true },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_browse_all_wake_chats_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.wake_assoc_browse_all_chats, availableChats.size),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                            }
+                        }
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3173,6 +3208,17 @@ fun CustomWakeWordPreferencesCard(
                                         .testTag("settings_preselected_chat_chip_${chatItem.id}")
                                 )
                             }
+                        }
+                        if (showFullHistoryPicker) {
+                            com.example.ui.components.ConversationHistoryPickerDialog(
+                                chats = availableChats,
+                                selectedChatId = activePreselectedChat.id,
+                                onSelectChat = { chosen ->
+                                    onSelectPreselectedChat(chosen.id)
+                                    showFullHistoryPicker = false
+                                },
+                                onDismiss = { showFullHistoryPicker = false }
+                            )
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))

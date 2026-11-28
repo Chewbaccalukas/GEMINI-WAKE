@@ -47,6 +47,7 @@ enum class KeywordAppFunction(
     OPEN_VOICE_DIAGNOSTICS("Open Voice Diagnostics", "settings/diagnostics", true, false),
     OPEN_HISTORY("Open Chat History", "history", true, false),
     OPEN_TASKS("Open Tasks Window", "tasks", true, false),
+    OPEN_ANALYTICS("Open Voice Analytics", "analytics_dashboard", true, false),
     OPEN_WORKSPACE("Open Nexus Workspace", "workspace", true, false),
     CLEAR_CHAT_CONTEXT("Clear Active Chat History", "clear_chat", true, true),
     PAUSE_LISTENING("Pause Voice Listening", "pause_listening", false, false);
@@ -97,7 +98,9 @@ data class KeywordDictionaryRule(
     val isEnabled: Boolean = true,
     val hitCount: Int = 0,
     val lastTriggeredAtMs: Long = 0L,
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = createdAtMs,
+    val isDeleted: Boolean = false
 ) {
     fun targetSummary(): String {
         return when (targetType) {
@@ -276,8 +279,9 @@ object KeywordDictionaryEngine {
             )
         }
 
-        val enabledRules = rules.filter { it.isEnabled }
-        val disabledRules = rules.filter { !it.isEnabled }
+        val activeRules = rules.filter { !it.isDeleted }
+        val enabledRules = activeRules.filter { it.isEnabled }
+        val disabledRules = activeRules.filter { !it.isEnabled }
 
         val bestEnabledMatch = findBestCandidate(inputTokens, normalizedInput, enabledRules)
         if (bestEnabledMatch == null) {
@@ -617,6 +621,7 @@ object KeywordDictionaryEngine {
         val cleanQuery = searchQuery.trim().lowercase(Locale.US)
         val tokens = cleanQuery.split(Regex("\\s+")).filter { it.isNotBlank() }
         return rules.filter { rule ->
+            if (rule.isDeleted) return@filter false
             if (onlyEnabled && !rule.isEnabled) return@filter false
             if (targetFilter != null && rule.targetType != targetFilter) return@filter false
             if (tokens.isEmpty()) return@filter true
@@ -700,6 +705,8 @@ object KeywordDictionaryEngine {
             obj.put("hitCount", rule.hitCount)
             obj.put("lastTriggeredAtMs", rule.lastTriggeredAtMs)
             obj.put("createdAtMs", rule.createdAtMs)
+            obj.put("updatedAtMs", rule.updatedAtMs)
+            obj.put("isDeleted", rule.isDeleted)
             array.put(obj)
         }
         return array.toString()
@@ -729,6 +736,8 @@ object KeywordDictionaryEngine {
                     val targetTurnId = if (obj.has("targetTurnId") && !obj.isNull("targetTurnId")) {
                         obj.optLong("targetTurnId", -1L).takeIf { it > 0L }
                     } else null
+                    val createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()).coerceAtLeast(0L)
+                    val updatedAtMs = obj.optLong("updatedAtMs", createdAtMs).coerceAtLeast(0L)
                     add(
                         KeywordDictionaryRule(
                             id = obj.optString("id", UUID.randomUUID().toString()).ifBlank { UUID.randomUUID().toString() },
@@ -745,7 +754,9 @@ object KeywordDictionaryEngine {
                             isEnabled = obj.optBoolean("isEnabled", true),
                             hitCount = obj.optInt("hitCount", 0).coerceAtLeast(0),
                             lastTriggeredAtMs = obj.optLong("lastTriggeredAtMs", 0L).coerceAtLeast(0L),
-                            createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis())
+                            createdAtMs = createdAtMs,
+                            updatedAtMs = updatedAtMs,
+                            isDeleted = obj.optBoolean("isDeleted", false)
                         )
                     )
                 }

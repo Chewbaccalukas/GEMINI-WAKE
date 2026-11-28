@@ -35,6 +35,7 @@ data class CustomWakeWordDataStoreConfig(
     val phrase: String = WakeWordDataStoreManager.DEFAULT_CUSTOM_WAKE_WORD,
     val sensitivity: Float = WakeWordVoiceService.DEFAULT_CUSTOM_WAKE_SENSITIVITY,
     val targetChatId: Long? = null,
+    val targetChatTitle: String? = null,
     val screenOffBatterySaverEnabled: Boolean = false,
     val updatedAtEpochMs: Long = 0L
 )
@@ -55,6 +56,7 @@ object WakeWordDataStoreManager {
     val KEY_WAKE_WORD_DETECTION_SENSITIVITY = floatPreferencesKey("wake_word_detection_sensitivity")
     val KEY_SCREEN_OFF_BATTERY_SAVER_ENABLED = booleanPreferencesKey("screen_off_battery_saver_enabled")
     val KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID = longPreferencesKey("custom_wake_word_target_chat_id")
+    val KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_TITLE = stringPreferencesKey("custom_wake_word_target_chat_title")
     val KEY_SELECTED_FIRESTORE_WAKE_CHAT_DOC_ID = stringPreferencesKey("selected_firestore_wake_chat_doc_id")
     val KEY_SELECTED_FIRESTORE_WAKE_CHAT_TITLE = stringPreferencesKey("selected_firestore_wake_chat_title")
     val KEY_CUSTOM_WAKE_WORD_UPDATED_AT_MS = longPreferencesKey("custom_wake_word_updated_at_ms")
@@ -77,6 +79,9 @@ object WakeWordDataStoreManager {
 
     private val _selectedWakeTargetChatIdState = MutableStateFlow<Long?>(null)
     val selectedWakeTargetChatIdState: StateFlow<Long?> = _selectedWakeTargetChatIdState.asStateFlow()
+
+    private val _selectedWakeTargetChatTitleState = MutableStateFlow<String?>(null)
+    val selectedWakeTargetChatTitleState: StateFlow<String?> = _selectedWakeTargetChatTitleState.asStateFlow()
 
     private val _selectedWakeTargetDocIdState = MutableStateFlow<String?>(null)
     val selectedWakeTargetDocIdState: StateFlow<String?> = _selectedWakeTargetDocIdState.asStateFlow()
@@ -166,7 +171,13 @@ object WakeWordDataStoreManager {
                     ?: preferences[KEY_WAKE_WORD_DETECTION_SENSITIVITY]
                     ?: preferences[KEY_CUSTOM_WAKE_WORD_SENSITIVITY]
                     ?: AppSettingsManager.getCustomWakeWordSensitivity(appContext)).coerceIn(0.50f, 0.98f)
-                val targetChatId = preferences[KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID]?.takeIf { it > 0L }
+                val targetChatId = (preferences[KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID]?.takeIf { it > 0L }
+                    ?: if (preferences.contains(KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID)) null else AppSettingsManager.getCustomWakeWordTargetChatId(appContext))
+                val targetChatTitle = (preferences[KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_TITLE]
+                    ?: preferences[KEY_SELECTED_FIRESTORE_WAKE_CHAT_TITLE]
+                    ?: AppSettingsManager.getCustomWakeWordTargetChatTitle(appContext))
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
                 val screenOffSaver = preferences[KEY_SCREEN_OFF_BATTERY_SAVER_ENABLED]
                     ?: AppSettingsManager.isScreenOffBatterySaverEnabled(appContext)
                 val updatedAt = preferences[KEY_CUSTOM_WAKE_WORD_UPDATED_AT_MS] ?: 0L
@@ -174,11 +185,14 @@ object WakeWordDataStoreManager {
                     phrase = phrase,
                     sensitivity = sensitivity,
                     targetChatId = targetChatId,
+                    targetChatTitle = targetChatTitle,
                     screenOffBatterySaverEnabled = screenOffSaver,
                     updatedAtEpochMs = updatedAt
                 )
                 _customWakeWordState.value = phrase
                 _wakeWordSensitivityState.value = sensitivity
+                _selectedWakeTargetChatIdState.value = targetChatId
+                _selectedWakeTargetChatTitleState.value = targetChatTitle
                 _screenOffBatterySaverState.value = screenOffSaver
                 _customWakeWordConfigState.value = config
                 config
@@ -187,6 +201,7 @@ object WakeWordDataStoreManager {
                 old.phrase == new.phrase &&
                     old.sensitivity == new.sensitivity &&
                     old.targetChatId == new.targetChatId &&
+                    old.targetChatTitle == new.targetChatTitle &&
                     old.screenOffBatterySaverEnabled == new.screenOffBatterySaverEnabled
             }
     }
@@ -274,11 +289,14 @@ object WakeWordDataStoreManager {
         context: Context,
         phrase: String,
         chatId: Long? = null,
-        sensitivity: Float = _wakeWordSensitivityState.value
+        sensitivity: Float = _wakeWordSensitivityState.value,
+        chatTitle: String? = null
     ): String {
         val appContext = context.applicationContext ?: context
         val sanitized = phrase.trim().ifBlank { DEFAULT_CUSTOM_WAKE_WORD }
         val coercedSensitivity = sensitivity.coerceIn(0.50f, 0.98f)
+        val validChatId = chatId?.takeIf { it > 0L }
+        val cleanTitle = chatTitle?.trim()?.takeIf { it.isNotBlank() }
         val now = System.currentTimeMillis()
 
         runCatching {
@@ -288,7 +306,12 @@ object WakeWordDataStoreManager {
                     preferences[KEY_VOICE_SENSITIVITY] = coercedSensitivity
                     preferences[KEY_CUSTOM_WAKE_WORD_SENSITIVITY] = coercedSensitivity
                     preferences[KEY_WAKE_WORD_DETECTION_SENSITIVITY] = coercedSensitivity
-                    preferences[KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID] = chatId ?: -1L
+                    preferences[KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID] = validChatId ?: -1L
+                    if (cleanTitle != null) {
+                        preferences[KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_TITLE] = cleanTitle
+                    } else if (validChatId == null) {
+                        preferences.remove(KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_TITLE)
+                    }
                     preferences[KEY_CUSTOM_WAKE_WORD_UPDATED_AT_MS] = now
                 }
             }
@@ -296,10 +319,15 @@ object WakeWordDataStoreManager {
 
         _customWakeWordState.value = sanitized
         _wakeWordSensitivityState.value = coercedSensitivity
+        _selectedWakeTargetChatIdState.value = validChatId
+        if (cleanTitle != null || validChatId == null) {
+            _selectedWakeTargetChatTitleState.value = cleanTitle
+        }
         _customWakeWordConfigState.value = CustomWakeWordDataStoreConfig(
             phrase = sanitized,
             sensitivity = coercedSensitivity,
-            targetChatId = chatId?.takeIf { it > 0L },
+            targetChatId = validChatId,
+            targetChatTitle = cleanTitle ?: if (validChatId != null) _selectedWakeTargetChatTitleState.value else null,
             screenOffBatterySaverEnabled = _screenOffBatterySaverState.value,
             updatedAtEpochMs = now
         )
@@ -308,8 +336,9 @@ object WakeWordDataStoreManager {
         AppSettingsManager.saveCustomWakeWordPhrase(
             context = appContext,
             phrase = sanitized,
-            chatId = chatId,
-            sensitivity = coercedSensitivity
+            chatId = validChatId,
+            sensitivity = coercedSensitivity,
+            chatTitle = cleanTitle
         )
         return sanitized
     }
@@ -373,6 +402,23 @@ object WakeWordDataStoreManager {
     }
 
     /**
+     * Reads the full [CustomWakeWordDataStoreConfig] (phrase, sensitivity, associated chatId/title)
+     * from Jetpack [DataStore].
+     */
+    suspend fun getCustomWakeWordConfig(context: Context): CustomWakeWordDataStoreConfig {
+        return kotlinx.coroutines.withTimeoutOrNull(1500L) {
+            observeCustomWakeWordConfig(context).first()
+        } ?: _customWakeWordConfigState.value
+    }
+
+    /**
+     * Reads the associated conversation ID (`targetChatId`) from Jetpack [DataStore].
+     */
+    suspend fun getSelectedWakeTargetChatId(context: Context): Long? {
+        return getCustomWakeWordConfig(context).targetChatId
+    }
+
+    /**
      * Persists the selected Firestore Gemini chat session as the active wake-word target in Jetpack [DataStore]
      * and synchronizes it with [AppSettingsManager] and [WakeWordVoiceService].
      */
@@ -388,12 +434,16 @@ object WakeWordDataStoreManager {
         val resolvedPhrase = wakePhrase?.trim()?.takeIf { it.isNotBlank() }
             ?: _customWakeWordState.value.ifBlank { DEFAULT_CUSTOM_WAKE_WORD }
         val coercedSensitivity = sensitivity.coerceIn(0.50f, 0.98f)
+        val cleanTitle = chatTitle.trim().takeIf { it.isNotBlank() }
         val now = System.currentTimeMillis()
 
         runCatching {
             kotlinx.coroutines.withTimeoutOrNull(1500L) {
                 resolveDataStore(appContext).edit { preferences ->
                     preferences[KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_ID] = localChatId
+                    if (cleanTitle != null) {
+                        preferences[KEY_CUSTOM_WAKE_WORD_TARGET_CHAT_TITLE] = cleanTitle
+                    }
                     preferences[KEY_SELECTED_FIRESTORE_WAKE_CHAT_DOC_ID] = remoteDocId
                     preferences[KEY_SELECTED_FIRESTORE_WAKE_CHAT_TITLE] = chatTitle
                     preferences[KEY_CUSTOM_WAKE_WORD_PHRASE] = resolvedPhrase
@@ -406,6 +456,7 @@ object WakeWordDataStoreManager {
         }
 
         _selectedWakeTargetChatIdState.value = localChatId.takeIf { it > 0L }
+        _selectedWakeTargetChatTitleState.value = cleanTitle
         _selectedWakeTargetDocIdState.value = remoteDocId.takeIf { it.isNotBlank() }
         _customWakeWordState.value = resolvedPhrase
         _wakeWordSensitivityState.value = coercedSensitivity
@@ -413,6 +464,7 @@ object WakeWordDataStoreManager {
             phrase = resolvedPhrase,
             sensitivity = coercedSensitivity,
             targetChatId = localChatId.takeIf { it > 0L },
+            targetChatTitle = cleanTitle,
             screenOffBatterySaverEnabled = _screenOffBatterySaverState.value,
             updatedAtEpochMs = now
         )
@@ -421,7 +473,8 @@ object WakeWordDataStoreManager {
             context = appContext,
             phrase = resolvedPhrase,
             chatId = localChatId.takeIf { it > 0L },
-            sensitivity = coercedSensitivity
+            sensitivity = coercedSensitivity,
+            chatTitle = cleanTitle
         )
         com.example.voice.LocalKeywordSpotterEngine.syncConfiguration(
             customWakePhrase = resolvedPhrase,
@@ -436,12 +489,15 @@ object WakeWordDataStoreManager {
      * Resets the custom wake word in Jetpack [DataStore] back to [DEFAULT_CUSTOM_WAKE_WORD] ("Hey Gemini").
      */
     suspend fun resetCustomWakeWord(context: Context): String {
-        return saveCustomWakeWord(
+        val result = saveCustomWakeWord(
             context = context,
             phrase = DEFAULT_CUSTOM_WAKE_WORD,
             chatId = null,
-            sensitivity = DEFAULT_WAKE_WORD_SENSITIVITY
+            sensitivity = DEFAULT_WAKE_WORD_SENSITIVITY,
+            chatTitle = null
         )
+        AppSettingsManager.resetCustomWakeWordPhrase(context)
+        return result
     }
 }
 
