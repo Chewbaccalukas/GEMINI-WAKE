@@ -51,6 +51,8 @@ open class GoogleWorkspaceClient(
         private const val TAG = "GoogleWorkspaceClient"
         private const val APPLICATION_NAME = "Gemi"
         const val GOOGLE_DOC_MIME_TYPE = "application/vnd.google-apps.document"
+        const val GOOGLE_DRIVE_FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
+        const val GEMI_DEDICATED_FOLDER_NAME = "Gemi"
 
         @Volatile
         var testOverrideClient: GoogleWorkspaceClient? = null
@@ -408,6 +410,196 @@ open class GoogleWorkspaceClient(
             JSONObject()
                 .put("status", "error")
                 .put("error", e.localizedMessage ?: "Google Drive multipart upload failed.")
+        }
+    }
+
+    /**
+     * Resolves an existing dedicated `Gemi` folder in the user's Google Drive or creates it cleanly
+     * via Google Drive API v3 (`files().create`) so exported chats land in a dedicated folder.
+     */
+    open suspend fun ensureDedicatedGemiFolder(
+        folderName: String = GEMI_DEDICATED_FOLDER_NAME,
+        cachedFolderId: String? = null,
+        context: Context? = null
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val cleanFolderName = folderName.trim().ifBlank { GEMI_DEDICATED_FOLDER_NAME }
+        val token = runCatching {
+            val existing = accessTokenProvider(context)
+            if (!existing.isNullOrBlank()) existing
+            else if (context != null) {
+                GoogleAuthManager.requestDriveFileAuthorization(context)?.accessToken
+                    ?: GoogleAuthManager.requestWorkspaceReadWriteAuthorization(context)?.accessToken
+            } else {
+                null
+            }
+        }.getOrNull()
+
+        if (token.isNullOrBlank()) {
+            return@withContext JSONObject()
+                .put("status", "unauthorized")
+                .put("error", "Google Drive authorization (`drive.file`) is required to access your Gemi folder.")
+        }
+
+        suspend fun resolveOrCreateWithToken(activeToken: String): JSONObject {
+            val driveService = createDriveService(activeToken)
+            val cleanCachedId = cachedFolderId?.trim()?.takeIf { it.isNotBlank() }
+            if (cleanCachedId != null) {
+                val verified = runCatching {
+                    driveService.files().get(cleanCachedId)
+                        .setFields("id, name, mimeType, trashed")
+                        .execute()
+                }.getOrNull()
+                if (verified != null && verified.trashed != true &&
+                    verified.mimeType == GOOGLE_DRIVE_FOLDER_MIME_TYPE
+                ) {
+                    return JSONObject()
+                        .put("status", "ok")
+                        .put("folderId", verified.id.orEmpty())
+                        .put("folderName", verified.name ?: cleanFolderName)
+                        .put("createdNew", false)
+                }
+            }
+
+            val escapedName = cleanFolderName.replace("\\", "\\\\").replace("'", "\\'")
+            val query = "mimeType = '$GOOGLE_DRIVE_FOLDER_MIME_TYPE' and name = '$escapedName' and trashed = false"
+            val existingList = runCatching {
+                driveService.files().list()
+                    .setQ(query)
+                    .setPageSize(5)
+                    .setFields("files(id, name)")
+                    .setOrderBy("modifiedTime desc")
+                    .execute()
+            }.getOrNull()
+
+            val existingFolder = existingList?.files?.firstOrNull { !it.id.isNullOrBlank() }
+            if (existingFolder != null) {
+                return JSONObject()
+                    .put("status", "ok")
+                    .put("folderId", existingFolder.id.orEmpty())
+                    .put("folderName", existingFolder.name ?: cleanFolderName)
+                    .put("createdNew", false)
+            }
+
+            val folderMetadata = DriveFile().apply {
+                name = cleanFolderName
+                mimeType = GOOGLE_DRIVE_FOLDER_MIME_TYPE
+                description = "Dedicated backup folder for Gemi Nexus chat & document exports."
+            }
+            val created = driveService.files().create(folderMetadata)
+                .setFields("id, name, webViewLink")
+                .execute()
+
+            return JSONObject()
+                .put("status", "ok")
+                .put("folderId", created.id.orEmpty())
+                .put("folderName", created.name ?: cleanFolderName)
+                .put("webViewLink", created.webViewLink.orEmpty())
+                .put("createdNew", true)
+        }
+
+        try {
+            resolveOrCreateWithToken(token)
+        } catch (e: Exception) {
+            if (context != null && isUnauthorizedHttpException(e)) {
+                val refreshed = runCatching { GoogleAuthManager.refreshWorkspaceAccessTokenSilently(context) }.getOrNull()
+                if (!refreshed.isNullOrBlank()) {
+                    return@withContext runCatching {
+                        resolveOrCreateWithToken(refreshed)
+                    }.getOrElse { retryErr ->
+                        JSONObject()
+                            .put("status", "error")
+                            .put("error", retryErr.localizedMessage ?: "Failed to resolve Gemi Drive folder after token refresh.")
+                    }
+                }
+            }
+            Log.e(TAG, "ensureDedicatedGemiFolder failed", e)
+            JSONObject()
+                .put("status", "error")
+                .put("error", e.localizedMessage ?: "Failed to prepare Gemi Google Drive folder.")
+        }
+    }
+
+    /**
+     * Automatically uploads an exported PDF or plain text file directly into the dedicated
+     * `Gemi` Google Drive folder via Google Drive API v3 (`files().create` with `parents`).
+     */
+    open suspend fun uploadChatExportToGemiFolder(
+        fileName: String,
+        mimeType: String,
+        contentBytes: ByteArray,
+        folderName: String = GEMI_DEDICATED_FOLDER_NAME,
+        cachedFolderId: String? = null,
+        description: String? = null,
+        context: Context? = null
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val folderResult = ensureDedicatedGemiFolder(
+            folderName = folderName,
+            cachedFolderId = cachedFolderId,
+            context = context
+        )
+        val folderStatus = folderResult.optString("status")
+        if (folderStatus != "ok") {
+            return@withContext folderResult
+        }
+        val folderId = folderResult.optString("folderId").trim()
+        val resolvedFolderName = folderResult.optString("folderName", GEMI_DEDICATED_FOLDER_NAME)
+        if (folderId.isBlank()) {
+            return@withContext JSONObject()
+                .put("status", "error")
+                .put("error", "Unable to obtain target Gemi folder ID in Google Drive.")
+        }
+
+        val token = runCatching { accessTokenProvider(context) }.getOrNull()
+        if (token.isNullOrBlank()) {
+            return@withContext JSONObject()
+                .put("status", "unauthorized")
+                .put("error", "Google Drive authorization (`drive.file`) is not yet granted.")
+        }
+
+        suspend fun uploadWithToken(activeToken: String): JSONObject {
+            val driveService = createDriveService(activeToken)
+            val resolvedMime = mimeType.trim().ifBlank { "application/octet-stream" }
+            val metadata = DriveFile().apply {
+                name = fileName.trim().ifBlank { "gemi_chat_export.pdf" }
+                this.mimeType = resolvedMime
+                parents = listOf(folderId)
+                if (!description.isNullOrBlank()) {
+                    this.description = description.take(500)
+                }
+            }
+            val mediaContent = ByteArrayContent(resolvedMime, contentBytes)
+            val uploaded = driveService.files().create(metadata, mediaContent)
+                .setFields("id, name, mimeType, parents, webViewLink, modifiedTime")
+                .execute()
+
+            return JSONObject()
+                .put("status", "ok")
+                .put("driveFileId", uploaded.id.orEmpty())
+                .put("name", uploaded.name ?: fileName)
+                .put("folderId", folderId)
+                .put("folderName", resolvedFolderName)
+                .put("webViewLink", uploaded.webViewLink.orEmpty())
+        }
+
+        try {
+            uploadWithToken(token)
+        } catch (e: Exception) {
+            if (context != null && isUnauthorizedHttpException(e)) {
+                val refreshed = runCatching { GoogleAuthManager.refreshWorkspaceAccessTokenSilently(context) }.getOrNull()
+                if (!refreshed.isNullOrBlank()) {
+                    return@withContext runCatching {
+                        uploadWithToken(refreshed)
+                    }.getOrElse { retryErr ->
+                        JSONObject()
+                            .put("status", "error")
+                            .put("error", retryErr.localizedMessage ?: "Drive auto-upload failed after token refresh.")
+                    }
+                }
+            }
+            Log.e(TAG, "uploadChatExportToGemiFolder failed for '$fileName'", e)
+            JSONObject()
+                .put("status", "error")
+                .put("error", e.localizedMessage ?: "Google Drive auto-upload failed.")
         }
     }
 

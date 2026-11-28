@@ -137,6 +137,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -404,7 +405,8 @@ fun ChatDetailScreen(
     voiceActivityState: com.example.voice.VoiceActivityIndicatorState? = null,
     onToggleActivityListening: (() -> Unit)? = null,
     onCancelPendingActivityConfirmation: () -> Unit = { viewModel?.cancelPendingDictionaryConfirmation() },
-    onOpenVoiceDiagnostics: () -> Unit = {}
+    onOpenVoiceDiagnostics: () -> Unit = {},
+    onShareChatAsText: (() -> Unit)? = null
 ) {
 
 
@@ -443,6 +445,39 @@ fun ChatDetailScreen(
     }
 
     val context = LocalContext.current
+    val shareTxtScope = rememberCoroutineScope()
+    val shareChatAsPlainTextAction: () -> Unit = {
+        if (onShareChatAsText != null) {
+            onShareChatAsText.invoke()
+        } else {
+            val exportable = com.example.nexus.engine.ChatSessionTranscriptExporter.filterAndNormalizeMessages(messages)
+            if (exportable.isEmpty()) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.chat_share_txt_empty),
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                shareTxtScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val tempFile = com.example.nexus.engine.ChatSessionTranscriptExporter.writeTempChatExportFile(
+                        context = context,
+                        chat = chat,
+                        messages = messages,
+                        format = com.example.nexus.engine.ChatExportFormat.PLAIN_TEXT
+                    )
+                    val shareIntent = com.example.nexus.engine.ChatSessionTranscriptExporter.createShareChatExportIntent(
+                        context = context,
+                        exportedFile = tempFile,
+                        format = com.example.nexus.engine.ChatExportFormat.PLAIN_TEXT,
+                        chatTitle = chat.title
+                    )
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        context.startActivity(shareIntent)
+                    }
+                }
+            }
+        }
+    }
     var inputText by remember(chat.id) { mutableStateOf(TextFieldValue("")) }
     var isSending by remember { mutableStateOf(false) }
     var showPromptsBar by remember(chat.id) { mutableStateOf(false) }
@@ -636,10 +671,10 @@ fun ChatDetailScreen(
         isSending = false
         closeChatOptionsDrawer()
         showPromptsBar = false
-        if (isolatedMessages.isNotEmpty()) {
+        if (isolatedMessages.isNotEmpty() && highlightedMessageId == null) {
             val headerOffset = if (hasMoreOlderMessages) 1 else 0
             listState.scrollToItem((headerOffset + isolatedMessages.size - 1).coerceAtLeast(0))
-        } else {
+        } else if (isolatedMessages.isEmpty()) {
             listState.scrollToItem(0)
         }
     }
@@ -655,6 +690,28 @@ fun ChatDetailScreen(
                 )
             }
         }
+    }
+
+    LaunchedEffect(chat.id, inputText) {
+        viewModel?.syncActivePromptInputState(
+            text = inputText.text,
+            selectionStart = inputText.selection.start,
+            selectionEnd = inputText.selection.end
+        )
+    }
+
+    val restoredBufferEvent = viewModel?.restoredPromptBufferEvent?.collectAsState()?.value
+    LaunchedEffect(chat.id, restoredBufferEvent?.eventId) {
+        val event = restoredBufferEvent ?: return@LaunchedEffect
+        val maxLen = event.text.length
+        inputText = TextFieldValue(
+            text = event.text,
+            selection = androidx.compose.ui.text.TextRange(
+                start = event.selectionStart.coerceIn(0, maxLen),
+                end = event.selectionEnd.coerceIn(0, maxLen)
+            )
+        )
+        viewModel.consumeRestoredPromptBufferEvent()
     }
 
     // Voice recognition is decoupled from the bottom text input box:
@@ -678,7 +735,7 @@ fun ChatDetailScreen(
             val liveTranscript = vmDictationPreviewText.trim()
                 .ifBlank { lastHeardText.trim() }
                 .ifBlank { draftSpokenText.trim() }
-            if (liveTranscript.isNotBlank() && inputText.text != liveTranscript) {
+            if (liveTranscript.isNotBlank() && inputText.text.trim() != liveTranscript) {
                 inputText = TextFieldValue(
                     text = liveTranscript,
                     selection = androidx.compose.ui.text.TextRange(liveTranscript.length)
@@ -732,15 +789,35 @@ fun ChatDetailScreen(
         }
     }
 
-    LaunchedEffect(chat.id, highlightedMessageId, isolatedMessages, hasMoreOlderMessages) {
+    LaunchedEffect(chat.id, highlightedMessageId) {
         val targetId = highlightedMessageId ?: return@LaunchedEffect
-        val idx = isolatedMessages.indexOfFirst { it.id == targetId }
+        val (currentMessages, hasOlder, layoutCount) = androidx.compose.runtime.snapshotFlow {
+            Triple(isolatedMessages, hasMoreOlderMessages, listState.layoutInfo.totalItemsCount)
+        }.first { (msgs, _, _) -> msgs.any { it.id == targetId } }
+
+        val idx = currentMessages.indexOfFirst { it.id == targetId }
         if (idx >= 0) {
-            val headerOffset = if (hasMoreOlderMessages) 1 else 0
+            val headerOffset = if (hasOlder) 1 else 0
+            val fallbackTotal = headerOffset + currentMessages.size
+            val effectiveTotal = if (layoutCount > 0) layoutCount else fallbackTotal
             // Yield so LazyColumn completes measurement/layout after older-page hydration before animating scroll
             kotlinx.coroutines.yield()
-            runCatching {
-                listState.animateScrollToItem((headerOffset + idx).coerceAtLeast(0))
+            val refreshedCount = listState.layoutInfo.totalItemsCount
+            val maxBound = ((if (refreshedCount > 0) refreshedCount else effectiveTotal) - 1).coerceAtLeast(0)
+            val boundedTargetIndex = (headerOffset + idx).coerceIn(0, maxBound)
+            try {
+                val currentTop = listState.firstVisibleItemIndex
+                if (kotlin.math.abs(currentTop - boundedTargetIndex) > 16) {
+                    val prePosition = if (currentTop > boundedTargetIndex) {
+                        (boundedTargetIndex + 3).coerceIn(0, maxBound)
+                    } else {
+                        (boundedTargetIndex - 3).coerceIn(0, maxBound)
+                    }
+                    listState.scrollToItem(prePosition)
+                }
+                listState.animateScrollToItem(boundedTargetIndex)
+            } catch (e: IndexOutOfBoundsException) {
+                android.util.Log.e("ChatDetailScreen", "Swallowed bounded jump scroll exception", e)
             }
             pulsingJumpMessageId = targetId
             delay(1400L)
@@ -750,7 +827,7 @@ fun ChatDetailScreen(
     }
 
     LaunchedEffect(messages.size) {
-        if (highlightedMessageId == null && messages.isNotEmpty()) {
+        if (highlightedMessageId == null && pulsingJumpMessageId == null && messages.isNotEmpty()) {
             try {
                 listState.animateScrollToItem(messages.size - 1)
             } catch (e: IndexOutOfBoundsException) {
@@ -764,7 +841,7 @@ fun ChatDetailScreen(
         if (!importProgressState.isImporting && importProgressState.importedCount > 0 &&
             (importProgressState.completedChatId == null || importProgressState.completedChatId == chat.id)
         ) {
-            if (isolatedMessages.isNotEmpty()) {
+            if (isolatedMessages.isNotEmpty() && highlightedMessageId == null && pulsingJumpMessageId == null) {
                 try {
                     listState.animateScrollToItem(isolatedMessages.size - 1)
                 } catch (e: IndexOutOfBoundsException) {
@@ -776,7 +853,7 @@ fun ChatDetailScreen(
 
     // Automatically scroll to the bottom whenever a new turn is added at the end of the conversation
     // (especially after a wake-word trigger), during streaming responses, or when the keyboard opens,
-    // without jumping to the bottom when older messages are prepended at the top via keyset pagination.
+    // without jumping to the bottom when older messages are prepended or a bookmark jump is active.
     LaunchedEffect(
         latestMessage?.id,
         latestMessage?.timestamp,
@@ -786,7 +863,9 @@ fun ChatDetailScreen(
         isImeOpen,
         isolatedMessages.size
     ) {
-        if (isolatedMessages.isNotEmpty() || streamingText != null) {
+        if (highlightedMessageId == null && pulsingJumpMessageId == null &&
+            (isolatedMessages.isNotEmpty() || streamingText != null)
+        ) {
             val headerCount = if (hasMoreOlderMessages) 1 else 0
             val streamingCount = if (streamingText != null) 1 else 0
             val totalItems = headerCount + isolatedMessages.size + streamingCount
@@ -1376,6 +1455,20 @@ fun ChatDetailScreen(
                                 }
                             )
                         }
+                    }
+
+                    IconButton(
+                        onClick = shareChatAsPlainTextAction,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("chat_header_share_txt_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = stringResource(R.string.chat_share_txt_cd),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
 
                     // Header Toggle to Expand / Collapse Conversation Summary & Sync Drawer (collapsed by default)
@@ -2824,6 +2917,7 @@ fun ChatDetailScreen(
             onClearHistory = onClearHistory,
             onPowerExit = onPowerExit,
             onUpdateChatTheme = onUpdateChatTheme,
+            onShareChatAsText = shareChatAsPlainTextAction,
             isCloudSyncFlushing = isCloudSyncFlushing,
             onFlushToCloud = onFlushToCloud
         )

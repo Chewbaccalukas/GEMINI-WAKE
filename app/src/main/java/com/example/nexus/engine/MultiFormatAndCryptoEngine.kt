@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import com.example.nexus.data.DiagnosticLogEntity
 import com.example.nexus.data.NexusWorkspaceRepository
@@ -21,6 +22,7 @@ import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -401,75 +403,92 @@ object MultiFormatAndCryptoEngine {
 
     fun renderTextToPaginatedA4PdfBytes(
         title: String,
-        bodyText: String
+        bodyText: String,
+        fontStyle: PdfFontStyle = PdfFontStyle.SANS_SERIF,
+        author: String? = null,
+        subject: String? = null,
+        exportedAtMs: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
     ): ByteArray {
-        val document = PdfDocument()
         val marginPt = 42f
         val usableWidth = A4_WIDTH_PT - (marginPt * 2f)
         val lineHeight = 15f
-        val maxCharsPerLine = 78
+        val maxCharsPerLine = if (fontStyle == PdfFontStyle.MONOSPACE) 74 else 78
 
         val wrappedLines = wrapLinesForA4(bodyText, maxCharsPerLine)
         val linesPerPage = ((A4_HEIGHT_PT - 120f) / lineHeight).toInt().coerceAtLeast(10)
         val chunks = if (wrappedLines.isEmpty()) listOf(listOf("")) else wrappedLines.chunked(linesPerPage)
+        val metadata = PdfMetadataEngine.buildWorkspacePdfMetadata(
+            title = title,
+            bodyText = bodyText,
+            fontStyle = fontStyle,
+            exportedAtMs = exportedAtMs,
+            timeZone = timeZone,
+            authorOverride = author,
+            subjectOverride = subject
+        )
 
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(15, 23, 42)
-            textSize = 14f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(30, 41, 59)
-            textSize = 10.5f
-            typeface = Typeface.MONOSPACE
-        }
-        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(100, 116, 139)
-            textSize = 9f
-        }
+        if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            val document = PdfDocument()
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(15, 23, 42)
+                textSize = 14f
+                typeface = Typeface.create(fontStyle.androidTypefaceFamily, Typeface.BOLD)
+            }
+            val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(30, 41, 59)
+                textSize = 10.5f
+                typeface = Typeface.create(fontStyle.androidTypefaceFamily, Typeface.NORMAL)
+            }
+            val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(100, 116, 139)
+                textSize = 9f
+                typeface = Typeface.create(fontStyle.androidTypefaceFamily, Typeface.NORMAL)
+            }
 
-        try {
-            chunks.forEachIndexed { pageIndex, pageLines ->
-                val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH_PT, A4_HEIGHT_PT, pageIndex + 1).create()
-                val page = document.startPage(pageInfo)
-                val canvas: Canvas = page.canvas
-                canvas.drawColor(Color.WHITE)
+            try {
+                chunks.forEachIndexed { pageIndex, pageLines ->
+                    val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH_PT, A4_HEIGHT_PT, pageIndex + 1).create()
+                    val page = document.startPage(pageInfo)
+                    val canvas: Canvas = page.canvas
+                    canvas.drawColor(Color.WHITE)
 
-                canvas.drawText(
-                    title.take(64),
-                    marginPt,
-                    marginPt + 8f,
-                    titlePaint
-                )
+                    canvas.drawText(
+                        title.take(64),
+                        marginPt,
+                        marginPt + 8f,
+                        titlePaint
+                    )
 
-                var y = marginPt + 34f
-                for (line in pageLines) {
-                    if (y > usableWidth + 240f && y > A4_HEIGHT_PT - 48f) break
-                    canvas.drawText(line, marginPt, y, bodyPaint)
-                    y += lineHeight
+                    var y = marginPt + 34f
+                    for (line in pageLines) {
+                        if (y > usableWidth + 240f && y > A4_HEIGHT_PT - 48f) break
+                        canvas.drawText(line, marginPt, y, bodyPaint)
+                        y += lineHeight
+                    }
+
+                    canvas.drawText(
+                        "Gemi v26.0 Nexus Workspace • Page ${pageIndex + 1} of ${chunks.size}",
+                        marginPt,
+                        A4_HEIGHT_PT - 24f,
+                        footerPaint
+                    )
+                    document.finishPage(page)
                 }
 
-                canvas.drawText(
-                    "Gemi v26.0 Nexus Workspace • Page ${pageIndex + 1} of ${chunks.size}",
-                    marginPt,
-                    A4_HEIGHT_PT - 24f,
-                    footerPaint
-                )
-                document.finishPage(page)
+                val out = ByteArrayOutputStream()
+                document.writeTo(out)
+                val rendered = out.toByteArray()
+                if (rendered.isNotEmpty()) {
+                    return PdfMetadataEngine.injectInfoMetadataIfClassicPdf(rendered, metadata)
+                }
+            } catch (_: Throwable) {
+                // Fall through to pure-Kotlin A4 PDF 1.4 writer when native libpdfium is unavailable.
+            } finally {
+                runCatching { document.close() }
             }
-
-            val out = ByteArrayOutputStream()
-            document.writeTo(out)
-            val rendered = out.toByteArray()
-            if (rendered.isNotEmpty()) {
-                return rendered
-            }
-        } catch (_: Throwable) {
-            // Native libpdfium is unavailable on JVM/Robolectric unit test hosts; fall through to pure-Kotlin A4 PDF 1.4 writer.
-        } finally {
-            runCatching { document.close() }
         }
-        return buildMinimalStandardPdfFallback(title, chunks)
+        return buildMinimalStandardPdfFallback(title, chunks, fontStyle, metadata)
     }
 
     private fun wrapLinesForA4(text: String, maxCharsPerLine: Int): List<String> {
@@ -489,39 +508,75 @@ object MultiFormatAndCryptoEngine {
         return result
     }
 
-    private fun buildMinimalStandardPdfFallback(title: String, chunks: List<List<String>>): ByteArray {
-        val escapedTitle = title.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        val fontObjId = 3
-        val firstPageObjId = 4
+    private fun buildMinimalStandardPdfFallback(
+        title: String,
+        chunks: List<List<String>>,
+        fontStyle: PdfFontStyle,
+        metadata: PdfDocumentMetadata
+    ): ByteArray {
+        val escapedTitle = PdfMetadataEngine.escapePdfString(title)
+        val regularFontObjId = 3
+        val boldFontObjId = 4
+        val infoObjId = 5
+        val firstPageObjId = 6
         val pageIds = chunks.indices.map { idx -> firstPageObjId + (idx * 2) }
         val kidsRefs = pageIds.joinToString(" ") { "$it 0 R" }
 
         val sb = StringBuilder()
+        val offsets = linkedMapOf<Int, Int>()
+        fun appendObject(id: Int, body: String) {
+            offsets[id] = sb.length
+            sb.append(body)
+        }
+
         sb.append("%PDF-1.4\n")
-        sb.append("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
-        sb.append("2 0 obj << /Type /Pages /Kids [$kidsRefs] /Count ${chunks.size} >> endobj\n")
-        sb.append("$fontObjId 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n")
+        appendObject(1, "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
+        appendObject(2, "2 0 obj << /Type /Pages /Kids [$kidsRefs] /Count ${chunks.size} >> endobj\n")
+        appendObject(regularFontObjId, "$regularFontObjId 0 obj << /Type /Font /Subtype /Type1 /BaseFont /${fontStyle.pdfRegularBaseFont} >> endobj\n")
+        appendObject(boldFontObjId, "$boldFontObjId 0 obj << /Type /Font /Subtype /Type1 /BaseFont /${fontStyle.pdfBoldBaseFont} >> endobj\n")
+        appendObject(infoObjId, "$infoObjId 0 obj ${metadata.toInfoDictionaryContent()} endobj\n")
 
         chunks.forEachIndexed { idx, pageLines ->
             val pageObjId = firstPageObjId + (idx * 2)
             val contentObjId = pageObjId + 1
             val contentOps = buildString {
-                append("BT /F1 12 Tf 42 798 Td ($escapedTitle) Tj ET\n")
+                append("BT /F2 12 Tf 42 798 Td ($escapedTitle) Tj ET\n")
                 var y = 774
                 for (line in pageLines) {
-                    val safe = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+                    val safe = PdfMetadataEngine.escapePdfString(line)
                     append("BT /F1 10 Tf 42 $y Td ($safe) Tj ET\n")
                     y -= 15
                     if (y < 48) break
                 }
                 append("BT /F1 9 Tf 42 24 Td (Gemi v26.0 Nexus Workspace - Page ${idx + 1} of ${chunks.size}) Tj ET\n")
             }
-            sb.append("$pageObjId 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 $A4_WIDTH_PT $A4_HEIGHT_PT] /Contents $contentObjId 0 R /Resources << /Font << /F1 $fontObjId 0 R >> >> >> endobj\n")
-            sb.append("$contentObjId 0 obj << /Length ${contentOps.length} >> stream\n")
-            sb.append(contentOps)
-            sb.append("endstream endobj\n")
+            val contentLength = contentOps.toByteArray(StandardCharsets.US_ASCII).size
+            appendObject(
+                pageObjId,
+                "$pageObjId 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 $A4_WIDTH_PT $A4_HEIGHT_PT] " +
+                    "/Contents $contentObjId 0 R /Resources << /Font << /F1 $regularFontObjId 0 R /F2 $boldFontObjId 0 R >> >> >> endobj\n"
+            )
+            appendObject(
+                contentObjId,
+                "$contentObjId 0 obj << /Length $contentLength >> stream\n" +
+                    contentOps +
+                    "endstream endobj\n"
+            )
         }
-        sb.append("trailer << /Root 1 0 R >>\n%%EOF\n")
+        val maxObjId = offsets.keys.maxOrNull() ?: infoObjId
+        val totalSize = maxObjId + 1
+        val xrefOffset = sb.length
+        sb.append("xref\n")
+        sb.append("0 $totalSize\n")
+        sb.append("0000000000 65535 f \n")
+        for (id in 1..maxObjId) {
+            val offset = offsets[id] ?: 0
+            sb.append(String.format(Locale.US, "%010d 00000 n \n", offset))
+        }
+        sb.append("trailer << /Size $totalSize /Root 1 0 R /Info $infoObjId 0 R >>\n")
+        sb.append("startxref\n")
+        sb.append("$xrefOffset\n")
+        sb.append("%%EOF\n")
         return sb.toString().toByteArray(StandardCharsets.US_ASCII)
     }
 

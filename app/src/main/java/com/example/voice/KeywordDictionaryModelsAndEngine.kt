@@ -34,27 +34,53 @@ enum class KeywordTargetType(val displayLabel: String) {
 enum class KeywordAppFunction(
     val displayLabel: String,
     val routeHint: String,
-    val isNavigationalOrDestructive: Boolean
+    val isNavigationalOrDestructive: Boolean,
+    val isDestructive: Boolean = false
 ) {
-    OPEN_CHAT("Open Linked Gemini Chat", "chat", true),
-    START_NEW_CHAT("Start New Gemini Chat", "new_chat", true),
-    SUMMARIZE_RECENT("Summarize Recent Messages", "summarize", false),
-    OPEN_SEARCH("Open Cross-Chat Search", "history", true),
-    TOGGLE_QUIET_MODE("Toggle Quiet Mode", "quiet_mode", false),
-    OPEN_SETTINGS("Open App Settings", "settings", true),
-    OPEN_WAKE_SETTINGS("Open Wake Word Settings", "wake_word_settings", true),
-    OPEN_VOICE_DIAGNOSTICS("Open Voice Diagnostics", "settings/diagnostics", true),
-    OPEN_HISTORY("Open Chat History", "history", true),
-    OPEN_TASKS("Open Tasks Window", "tasks", true),
-    OPEN_WORKSPACE("Open Nexus Workspace", "workspace", true),
-    CLEAR_CHAT_CONTEXT("Clear Active Chat History", "clear_chat", true),
-    PAUSE_LISTENING("Pause Voice Listening", "pause_listening", false);
+    OPEN_CHAT("Open Linked Gemini Chat", "chat", true, false),
+    START_NEW_CHAT("Start New Gemini Chat", "new_chat", true, false),
+    SUMMARIZE_RECENT("Summarize Recent Messages", "summarize", false, false),
+    OPEN_SEARCH("Open Cross-Chat Search", "history", true, false),
+    TOGGLE_QUIET_MODE("Toggle Quiet Mode", "quiet_mode", false, false),
+    OPEN_SETTINGS("Open App Settings", "settings", true, false),
+    OPEN_WAKE_SETTINGS("Open Wake Word Settings", "wake_word_settings", true, false),
+    OPEN_VOICE_DIAGNOSTICS("Open Voice Diagnostics", "settings/diagnostics", true, false),
+    OPEN_HISTORY("Open Chat History", "history", true, false),
+    OPEN_TASKS("Open Tasks Window", "tasks", true, false),
+    OPEN_WORKSPACE("Open Nexus Workspace", "workspace", true, false),
+    CLEAR_CHAT_CONTEXT("Clear Active Chat History", "clear_chat", true, true),
+    PAUSE_LISTENING("Pause Voice Listening", "pause_listening", false, false);
 
     companion object {
         fun fromName(raw: String?): KeywordAppFunction =
             entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: OPEN_CHAT
     }
 }
+
+enum class TranscriptStabilizationSource {
+    FINAL_PACKET,
+    SILENCE_BOUNDARY_250MS,
+    SPECULATIVE_PARTIAL
+}
+
+enum class NavigationGateTimeoutPolicy {
+    AUTO_EXECUTE_ON_TIMEOUT,
+    REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT
+}
+
+enum class GateControlIntentType {
+    NONE,
+    CANCEL,
+    CONFIRM
+}
+
+data class GateControlEvaluation(
+    val intent: GateControlIntentType,
+    val matchedToken: String? = null,
+    val normalizedTranscript: String = "",
+    val wordCount: Int = 0,
+    val ignoredSpeculativePartial: Boolean = false
+)
 
 data class KeywordDictionaryRule(
     val id: String = UUID.randomUUID().toString(),
@@ -64,6 +90,7 @@ data class KeywordDictionaryRule(
     val targetType: KeywordTargetType = KeywordTargetType.CHAT_ID,
     val targetChatId: Long? = null,
     val targetChatTitle: String? = null,
+    val targetTurnId: Long? = null,
     val functionType: KeywordAppFunction = KeywordAppFunction.OPEN_CHAT,
     val starterPrompt: String? = null,
     val requiresConfirmation: Boolean = false,
@@ -77,7 +104,8 @@ data class KeywordDictionaryRule(
             KeywordTargetType.CHAT_ID -> {
                 val idLabel = targetChatId?.let { "#$it" } ?: "#unassigned"
                 val titleLabel = targetChatTitle?.takeIf { it.isNotBlank() } ?: "Gemini Chat"
-                "$titleLabel ($idLabel)"
+                val turnSuffix = targetTurnId?.takeIf { it > 0L }?.let { " • Turn #$it" }.orEmpty()
+                "$titleLabel ($idLabel$turnSuffix)"
             }
             KeywordTargetType.APP_FUNCTION -> functionType.displayLabel
         }
@@ -126,12 +154,18 @@ data class KeywordDictionaryEvaluationResult(
     val matchedTerm: String? = null,
     val trailingPrompt: String? = null,
     val requiresCancellableConfirmation: Boolean = false,
+    val timeoutPolicy: NavigationGateTimeoutPolicy = NavigationGateTimeoutPolicy.AUTO_EXECUTE_ON_TIMEOUT,
+    val stabilizationSource: TranscriptStabilizationSource = TranscriptStabilizationSource.FINAL_PACKET,
+    val ignoredSpeculativePartial: Boolean = false,
+    val triggerFingerprint: String = "",
     val confidenceScore: Float = 0f,
     val wordCount: Int = 0,
     val matchPositionTokenIndex: Int = -1,
     val utteranceShapePassed: Boolean = true,
     val logEntry: KeywordDictionaryLogEntry
 )
+
+// UtteranceShapeFilter moved to com.example.voice.UtteranceShapeFilter.kt
 
 /**
  * Pure parsing, Utterance Shape Filter (Guard 1), search, and JSON serialization engine
@@ -140,10 +174,10 @@ data class KeywordDictionaryEvaluationResult(
 object KeywordDictionaryEngine {
 
     /** Guard 1: Utterances with <= 6 words are eligible regardless of keyword position. */
-    const val MAX_SHORT_COMMAND_WORDS = 6
+    const val MAX_SHORT_COMMAND_WORDS = UtteranceShapeFilter.MAX_SHORT_COMMAND_WORDS
 
     /** Guard 1: Longer utterances must match within tokens 1..3 (0-indexed 0..2). */
-    const val INITIAL_BOUNDARY_MAX_TOKEN_INDEX = 2
+    const val INITIAL_BOUNDARY_MAX_TOKEN_INDEX = UtteranceShapeFilter.INITIAL_BOUNDARY_MAX_TOKEN_INDEX
 
     private data class CandidateMatch(
         val rule: KeywordDictionaryRule,
@@ -169,7 +203,9 @@ object KeywordDictionaryEngine {
     }
 
     /**
-     * Evaluates [spokenTranscript] against [rules], enforcing Guard 1 (Utterance Shape Filter):
+     * Evaluates [spokenTranscript] against [rules], enforcing [UtteranceShapeFilter]:
+     * - Ignores speculative partial transcripts ([TranscriptStabilizationSource.SPECULATIVE_PARTIAL]).
+     * - Evaluates only upon speech boundary detection (`250ms` silence pause or final speech packet).
      * - Actionable command only triggers if `wordCount <= 6` OR `matchPositionTokenIndex in 0..2`.
      * - Longer mid-sentence matches produce `IGNORED_CONVERSATIONAL_CONTEXT` so dictation continues uninterrupted.
      */
@@ -178,12 +214,41 @@ object KeywordDictionaryEngine {
         rules: List<KeywordDictionaryRule>,
         activeChatId: Long? = null,
         availableChatIds: Set<Long>? = null,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        stabilizationSource: TranscriptStabilizationSource = TranscriptStabilizationSource.FINAL_PACKET
     ): KeywordDictionaryEvaluationResult {
         val startNano = System.nanoTime()
         val normalizedInput = normalizeText(spokenTranscript)
         val inputTokens = tokenize(normalizedInput)
         val wordCount = inputTokens.size
+        val fingerprint = inputTokens.joinToString(" ")
+
+        if (!UtteranceShapeFilter.isStabilizedSource(stabilizationSource)) {
+            val elapsedMs = (System.nanoTime() - startNano) / 1_000_000.0
+            val entry = KeywordDictionaryLogEntry(
+                timestampMs = nowMs,
+                spokenTranscript = spokenTranscript,
+                normalizedInput = normalizedInput,
+                wordCount = wordCount,
+                matchPositionTokenIndex = -1,
+                outcome = KeywordEvaluationOutcome.NO_MATCH,
+                confidenceScore = 0f,
+                parseDurationMs = elapsedMs,
+                resolvedTargetSummary = "Ignored speculative partial",
+                utteranceShapePassed = false,
+                debugTrace = "Ignored SPECULATIVE_PARTIAL (awaiting 250ms silence boundary or final packet)"
+            )
+            return KeywordDictionaryEvaluationResult(
+                outcome = KeywordEvaluationOutcome.NO_MATCH,
+                stabilizationSource = stabilizationSource,
+                ignoredSpeculativePartial = true,
+                triggerFingerprint = fingerprint,
+                wordCount = wordCount,
+                matchPositionTokenIndex = -1,
+                utteranceShapePassed = false,
+                logEntry = entry
+            )
+        }
 
         if (normalizedInput.isBlank() || inputTokens.isEmpty()) {
             val elapsedMs = (System.nanoTime() - startNano) / 1_000_000.0
@@ -202,6 +267,8 @@ object KeywordDictionaryEngine {
             )
             return KeywordDictionaryEvaluationResult(
                 outcome = KeywordEvaluationOutcome.NO_MATCH,
+                stabilizationSource = stabilizationSource,
+                triggerFingerprint = fingerprint,
                 wordCount = 0,
                 matchPositionTokenIndex = -1,
                 utteranceShapePassed = false,
@@ -287,7 +354,7 @@ object KeywordDictionaryEngine {
             )
             return KeywordDictionaryEvaluationResult(
                 outcome = KeywordEvaluationOutcome.IGNORED_CONVERSATIONAL_CONTEXT,
-                matchedRule = bestEnabledMatch.rule,
+                matchedRule = null,
                 matchedTerm = bestEnabledMatch.term,
                 wordCount = wordCount,
                 matchPositionTokenIndex = bestEnabledMatch.startTokenIndex,
@@ -338,8 +405,16 @@ object KeywordDictionaryEngine {
         }
 
         val requiresCancelWindow = rule.requiresConfirmation ||
-            (rule.targetType == KeywordTargetType.CHAT_ID && activeChatId != null && rule.targetChatId != activeChatId) ||
+            (rule.targetType == KeywordTargetType.CHAT_ID && (rule.targetChatId != activeChatId || rule.targetTurnId != null)) ||
             (rule.targetType == KeywordTargetType.APP_FUNCTION && rule.functionType.isNavigationalOrDestructive)
+
+        val timeoutPolicy = if (
+            rule.targetType == KeywordTargetType.APP_FUNCTION && rule.functionType.isDestructive
+        ) {
+            NavigationGateTimeoutPolicy.REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT
+        } else {
+            NavigationGateTimeoutPolicy.AUTO_EXECUTE_ON_TIMEOUT
+        }
 
         val elapsedMs = (System.nanoTime() - startNano) / 1_000_000.0
         val matchedEntry = KeywordDictionaryLogEntry(
@@ -355,7 +430,7 @@ object KeywordDictionaryEngine {
             parseDurationMs = elapsedMs,
             resolvedTargetSummary = rule.targetSummary(),
             utteranceShapePassed = true,
-            debugTrace = "Matched '${bestEnabledMatch.term}' [${rule.matchMode.name}] at token=${bestEnabledMatch.startTokenIndex + 1}/$wordCount -> ${rule.targetSummary()} (confirmWindow=$requiresCancelWindow)"
+            debugTrace = "Matched '${bestEnabledMatch.term}' [${rule.matchMode.name}] via ${stabilizationSource.name} at token=${bestEnabledMatch.startTokenIndex + 1}/$wordCount -> ${rule.targetSummary()} (confirmWindow=$requiresCancelWindow, policy=${timeoutPolicy.name})"
         )
         return KeywordDictionaryEvaluationResult(
             outcome = outcome,
@@ -363,6 +438,9 @@ object KeywordDictionaryEngine {
             matchedTerm = bestEnabledMatch.term,
             trailingPrompt = bestEnabledMatch.trailingPrompt,
             requiresCancellableConfirmation = requiresCancelWindow,
+            timeoutPolicy = timeoutPolicy,
+            stabilizationSource = stabilizationSource,
+            triggerFingerprint = fingerprint,
             confidenceScore = bestEnabledMatch.confidence,
             wordCount = wordCount,
             matchPositionTokenIndex = bestEnabledMatch.startTokenIndex,
@@ -371,10 +449,8 @@ object KeywordDictionaryEngine {
         )
     }
 
-    fun passesUtteranceShapeFilter(wordCount: Int, startTokenIndex: Int): Boolean {
-        if (wordCount <= 0 || startTokenIndex < 0) return false
-        return wordCount <= MAX_SHORT_COMMAND_WORDS || startTokenIndex <= INITIAL_BOUNDARY_MAX_TOKEN_INDEX
-    }
+    fun passesUtteranceShapeFilter(wordCount: Int, startTokenIndex: Int): Boolean =
+        UtteranceShapeFilter.passesShape(wordCount, startTokenIndex)
 
     private fun findBestCandidate(
         inputTokens: List<String>,
@@ -612,6 +688,9 @@ object KeywordDictionaryEngine {
             if (!rule.targetChatTitle.isNullOrBlank()) {
                 obj.put("targetChatTitle", rule.targetChatTitle)
             }
+            if (rule.targetTurnId != null && rule.targetTurnId > 0L) {
+                obj.put("targetTurnId", rule.targetTurnId)
+            }
             obj.put("functionType", rule.functionType.name)
             if (!rule.starterPrompt.isNullOrBlank()) {
                 obj.put("starterPrompt", rule.starterPrompt)
@@ -647,6 +726,9 @@ object KeywordDictionaryEngine {
                     val targetChatId = if (obj.has("targetChatId") && !obj.isNull("targetChatId")) {
                         obj.optLong("targetChatId", -1L).takeIf { it > 0L }
                     } else null
+                    val targetTurnId = if (obj.has("targetTurnId") && !obj.isNull("targetTurnId")) {
+                        obj.optLong("targetTurnId", -1L).takeIf { it > 0L }
+                    } else null
                     add(
                         KeywordDictionaryRule(
                             id = obj.optString("id", UUID.randomUUID().toString()).ifBlank { UUID.randomUUID().toString() },
@@ -656,6 +738,7 @@ object KeywordDictionaryEngine {
                             targetType = KeywordTargetType.fromName(obj.optString("targetType")),
                             targetChatId = targetChatId,
                             targetChatTitle = obj.optString("targetChatTitle", "").takeIf { it.isNotBlank() },
+                            targetTurnId = targetTurnId,
                             functionType = KeywordAppFunction.fromName(obj.optString("functionType")),
                             starterPrompt = obj.optString("starterPrompt", "").takeIf { it.isNotBlank() },
                             requiresConfirmation = obj.optBoolean("requiresConfirmation", false),

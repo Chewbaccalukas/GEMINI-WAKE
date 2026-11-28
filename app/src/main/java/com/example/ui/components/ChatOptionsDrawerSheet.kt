@@ -258,6 +258,7 @@ fun ChatOptionsDrawerOverlay(
     onClearHistory: () -> Unit,
     onPowerExit: () -> Unit,
     onUpdateChatTheme: (AppTheme) -> Unit,
+    onShareChatAsText: () -> Unit = {},
     isCloudSyncFlushing: Boolean = false,
     onFlushToCloud: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -561,6 +562,16 @@ fun ChatOptionsDrawerOverlay(
                             onClick = {
                                 onDismiss()
                                 onToggleFavoriteChat()
+                            }
+                        )
+                        ChatOptionsDrawerActionRow(
+                            label = stringResource(R.string.chat_share_txt_label),
+                            icon = Icons.Default.Share,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            testTag = "chat_drawer_share_txt_button",
+                            onClick = {
+                                onDismiss()
+                                onShareChatAsText()
                             }
                         )
                         ChatOptionsDrawerActionRow(

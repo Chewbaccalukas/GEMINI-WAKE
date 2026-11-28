@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -85,7 +86,9 @@ import com.example.coupler.ChromeBridgeState
 import com.example.util.AppSettingsManager
 import com.example.util.BridgeAndSyncTelemetrySnapshot
 import com.example.util.BridgeAndSyncTelemetryTracker
+import androidx.compose.foundation.layout.height
 import com.example.util.WebSocketHealthStatus
+import com.example.voice.NavigationGateTimeoutPolicy
 import kotlin.math.roundToInt
 
 /**
@@ -211,6 +214,7 @@ fun DraggableSyncStatusBarPill(
     onToggleSyncMode: () -> Unit,
     visible: Boolean = true,
     activityState: com.example.voice.VoiceActivityIndicatorState = com.example.voice.VoiceActivityIndicatorState(),
+    gateState: com.example.navigation.GateState? = null,
     onToggleActivityListening: (() -> Unit)? = null,
     onCancelPendingConfirmation: (() -> Unit)? = null,
     onOpenVoiceDiagnostics: (() -> Unit)? = null,
@@ -313,7 +317,12 @@ fun DraggableSyncStatusBarPill(
         label = "sync_status_pill_color"
     )
 
-    val activityVisual = resolveVoiceActivityVisualSpec(activityState)
+    val visualActivityInput = if (gateState?.isActive == true && activityState.pendingConfirmation == null) {
+        activityState.copy(phase = com.example.voice.VoiceActivityPhase.PROCESSING)
+    } else {
+        activityState
+    }
+    val activityVisual = resolveVoiceActivityVisualSpec(visualActivityInput)
     val activityColor by animateColorAsState(
         targetValue = activityVisual.color,
         animationSpec = tween(durationMillis = 250),
@@ -355,8 +364,10 @@ fun DraggableSyncStatusBarPill(
         stringResource(R.string.sync_pill_online_sub)
     }
 
+    val activeGateState = gateState?.takeIf { it.isActive }
     val pendingConfirmation = activityState.pendingConfirmation
-    val latestHasPendingConfirm by rememberUpdatedState(pendingConfirmation != null)
+    val hasActiveGate = activeGateState != null || pendingConfirmation != null
+    val latestHasPendingConfirm by rememberUpdatedState(hasActiveGate)
     val latestOnCancelConfirm by rememberUpdatedState(onCancelPendingConfirmation)
     val latestOnToggleActivity by rememberUpdatedState(onToggleActivityListening)
     val latestOnOpenDiagnostics by rememberUpdatedState(onOpenVoiceDiagnostics)
@@ -369,21 +380,37 @@ fun DraggableSyncStatusBarPill(
         }
     }
 
+    val isDestructivePending = activeGateState?.isDestructive
+        ?: (pendingConfirmation?.timeoutPolicy == NavigationGateTimeoutPolicy.REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT)
+    val effectiveRemainingMs = activeGateState?.remainingMs ?: pendingConfirmation?.remainingMs
+    val effectiveTargetLabel = activeGateState?.targetLabel?.takeIf { it.isNotBlank() }
+        ?: pendingConfirmation?.targetLabel.orEmpty()
+    val effectiveProgress = activeGateState?.progress?.coerceIn(0.0f, 1.0f)
+        ?: pendingConfirmation?.progressFraction
+        ?: 0.0f
+    val remainingSecsText = effectiveRemainingMs?.let {
+        String.format(java.util.Locale.US, "%.1fs", (it.coerceAtLeast(0L) / 1000f))
+    }.orEmpty()
     val activityLabel = when {
-        pendingConfirmation != null -> "Cancel"
+        hasActiveGate && isDestructivePending ->
+            stringResource(R.string.activity_pill_confirm_cancel_label, remainingSecsText)
+        hasActiveGate ->
+            stringResource(R.string.activity_pill_cancel_label, remainingSecsText)
         activityState.phase == com.example.voice.VoiceActivityPhase.LISTENING -> stringResource(R.string.activity_pill_listening)
         activityState.phase == com.example.voice.VoiceActivityPhase.PAUSED -> stringResource(R.string.activity_pill_paused)
         activityState.phase == com.example.voice.VoiceActivityPhase.PROCESSING -> stringResource(R.string.activity_pill_processing)
         activityState.phase == com.example.voice.VoiceActivityPhase.RECONNECTING -> stringResource(R.string.activity_pill_reconnecting)
         else -> stringResource(R.string.activity_pill_error_offline)
     }
-    val activitySub = if (pendingConfirmation != null) {
-        pendingConfirmation.targetLabel
+    val activitySub = if (hasActiveGate) {
+        effectiveTargetLabel
     } else {
         activityState.statusDetail.ifBlank { activityState.phase.description }
     }
-    val activityCd = if (pendingConfirmation != null) {
-        stringResource(R.string.activity_pill_cancel_confirm_cd, pendingConfirmation.targetLabel)
+    val activityCd = if (hasActiveGate) {
+        val cancelCd = stringResource(R.string.activity_pill_cancel_confirm_cd, effectiveTargetLabel)
+        val countdownCd = stringResource(R.string.activity_pill_countdown_cd, remainingSecsText)
+        "$cancelCd. $countdownCd"
     } else {
         stringResource(R.string.activity_pill_tap_cd, activityState.phase.label)
     }
@@ -490,8 +517,21 @@ fun DraggableSyncStatusBarPill(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 96.dp)
+                                modifier = Modifier.widthIn(max = 112.dp)
                             )
+                            if (hasActiveGate) {
+                                LinearProgressIndicator(
+                                    progress = { effectiveProgress },
+                                    color = activityColor,
+                                    trackColor = activityColor.copy(alpha = 0.22f),
+                                    modifier = Modifier
+                                        .width(96.dp)
+                                        .padding(top = 3.dp)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .testTag("voice_activity_pill_countdown_progress")
+                                )
+                            }
                         }
                     }
                 }

@@ -174,6 +174,7 @@ class StreamingVoicePlayer(
      * Feeds raw 24kHz 16-bit PCM byte chunk from Gemini model responses for immediate streaming playback.
      */
     fun feedPcmChunk(pcmData: ByteArray, presentationTimestampMs: Long = System.currentTimeMillis()) {
+        if (AudioStateMediator.isNonAuditoryNavigationGateLocked()) return
         if (pcmData.isEmpty() || WakeWordManager.isPcmByteBufferSilent(pcmData, pcmData.size)) return
         _lastChunkPresentationTimestampMs.value = WakeWordManager.resolvePresentationTimestamp(presentationTimestampMs)
         _isPlaying.value = true

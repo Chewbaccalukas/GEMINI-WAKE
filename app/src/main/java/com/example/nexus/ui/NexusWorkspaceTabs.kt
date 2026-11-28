@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
@@ -47,6 +48,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -109,6 +112,7 @@ fun NexusFilesEditorTabContent(
         activeRoute == AudioRouteTarget.NEXUS_FILE_EDITOR
     val waveform by (speechCoordinator?.waveformHistory?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(emptyList()) })
+    val isWorkspacePdfExportInProgress by nexusViewModel.isWorkspacePdfExportInProgress.collectAsStateWithLifecycle()
     var showVersions by remember { mutableStateOf(false) }
 
     Column(
@@ -263,15 +267,41 @@ fun NexusFilesEditorTabContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            FilledTonalButton(
+                onClick = { nexusViewModel.openChatExportDialog() },
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("nexus_files_export_chat_button")
+            ) {
+                Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.nexus_export_chat_button))
+            }
             OutlinedButton(
                 onClick = {
-                    val suggested = nexusViewModel.stageExportCurrentFileAsPdf()
-                    onLaunchSafCreateDocument("application/pdf", suggested)
+                    nexusViewModel.stageExportCurrentFileAsPdfAsync { suggested ->
+                        onLaunchSafCreateDocument("application/pdf", suggested)
+                    }
                 },
-                modifier = Modifier.testTag("nexus_export_pdf_button")
+                enabled = !isWorkspacePdfExportInProgress,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("nexus_export_pdf_button")
             ) {
+                if (isWorkspacePdfExportInProgress) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .testTag("nexus_export_pdf_button_spinner"),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 Text("Export A4 PDF")
             }
             OutlinedButton(

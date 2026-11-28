@@ -1365,10 +1365,20 @@ fun MainViewModel.setChatInitialPrompt(chatId: Long, initialPrompt: String?) {
 fun MainViewModel.openChatAtMessage(chatId: Long, messageId: Long) {
     if (chatId <= 0L) return
     selectChat(chatId)
-    _highlightedSearchMessageId.value = messageId
+    _highlightedSearchMessageId.value = messageId.takeIf { it > 0L }
     _currentScreen.value = com.example.Screen.ChatDetail(chatId)
     if (messageId > 0L) {
         viewModelScope.launch(Dispatchers.IO) {
+            val targetMsg = runCatching { messageRepository.getMessageByIdSync(messageId) }.getOrNull()
+                ?.takeIf { !it.isDeleted && it.chatId == chatId && it.hasPersistableContent }
+            if (targetMsg == null) {
+                withContext(Dispatchers.Main.immediate) {
+                    _highlightedSearchMessageId.value = null
+                    voiceSettingsRepository.refreshOrphanedStatus(AppSettingsManager.pinnedMessageIds.value)
+                    wakeWordManager.setStatusMessage("Bookmarked turn is no longer available in this conversation")
+                }
+                return@launch
+            }
             val hydrated = repository.getMessagesHydratedThroughMessage(chatId, messageId)
             if (hydrated.isNotEmpty()) {
                 bufferManager.injectHydratedMessagesForJump(chatId, hydrated)
@@ -1697,6 +1707,7 @@ fun MainViewModel.isWakeAutoNavigationBlockedOnCurrentScreen(): Boolean {
         current is com.example.Screen.WakeWordCalibration ||
         current is com.example.Screen.NeuralVoicesSettings ||
         current is com.example.Screen.CustomDictationSettings ||
+        current is com.example.Screen.VoiceBookmarksSettings ||
         current is com.example.Screen.WakeWordStudio
 }
 
@@ -1736,13 +1747,15 @@ fun MainViewModel.navigateToScreen(screen: com.example.Screen) {
         previous !is com.example.Screen.WakeWordSettings &&
         previous !is com.example.Screen.WakeWordCalibration &&
         previous !is com.example.Screen.NeuralVoicesSettings &&
-        previous !is com.example.Screen.CustomDictationSettings
+        previous !is com.example.Screen.CustomDictationSettings &&
+        previous !is com.example.Screen.VoiceBookmarksSettings
     ) {
         previousScreenBeforeSettings = previous
         _triggerBanner.value = null
     } else if (screen is com.example.Screen.WakeWordSettings &&
         previous !is com.example.Screen.WakeWordSettings &&
-        previous !is com.example.Screen.WakeWordCalibration
+        previous !is com.example.Screen.WakeWordCalibration &&
+        previous !is com.example.Screen.VoiceBookmarksSettings
     ) {
         previousScreenBeforeWakeWordSettings = previous
         _triggerBanner.value = null
@@ -1765,6 +1778,11 @@ fun MainViewModel.navigateToScreen(screen: com.example.Screen) {
         previous !is com.example.Screen.CustomDictationSettings
     ) {
         previousScreenBeforeCustomDictationSettings = previous
+        _triggerBanner.value = null
+    } else if (screen is com.example.Screen.VoiceBookmarksSettings &&
+        previous !is com.example.Screen.VoiceBookmarksSettings
+    ) {
+        previousScreenBeforeVoiceBookmarksSettings = previous
         _triggerBanner.value = null
     } else if (screen is com.example.Screen.CloudBackupVault &&
         previous !is com.example.Screen.CloudBackupVault
@@ -1913,6 +1931,18 @@ fun MainViewModel.navigateBackFromCustomDictationSettings(): com.example.Screen 
         com.example.Screen.Settings
     } else {
         resolveFallbackChatOrHomeScreen(savedPrev)
+    }
+    navigateToScreen(targetScreen)
+    return targetScreen
+}
+
+fun MainViewModel.navigateBackFromVoiceBookmarksSettings(): com.example.Screen {
+    val savedPrev = previousScreenBeforeVoiceBookmarksSettings
+    previousScreenBeforeVoiceBookmarksSettings = null
+    val targetScreen = when (savedPrev) {
+        is com.example.Screen.Settings -> com.example.Screen.Settings
+        is com.example.Screen.WakeWordSettings -> com.example.Screen.WakeWordSettings
+        else -> resolveFallbackChatOrHomeScreen(savedPrev)
     }
     navigateToScreen(targetScreen)
     return targetScreen

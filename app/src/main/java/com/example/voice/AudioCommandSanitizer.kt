@@ -104,6 +104,12 @@ enum class HapticPatternType(
         timingsMs = longArrayOf(0L, 30L, 38L, 50L),
         amplitudes = intArrayOf(0, 155, 0, 215),
         fallbackDurationMs = 50L
+    ),
+    NAVIGATION_GATE_START_TICK(
+        displayName = "Non-Auditory Navigation Gate Start Tick",
+        timingsMs = longArrayOf(0L, 26L),
+        amplitudes = intArrayOf(0, 88),
+        fallbackDurationMs = 24L
     )
 }
 
@@ -595,6 +601,70 @@ object AudioCommandSanitizer {
             reason = "Heartbeat ping confirmation",
             bypassDebounce = true
         )
+    }
+
+    /**
+     * Triggers a single subtle haptic tick when the 1.5s non-auditory navigation gate begins,
+     * preferring API 30+ `PRIMITIVE_LOW_TICK` and safely returning `false` on vibrator-less tablets
+     * or when Quiet Mode is active. Never emits audio chimes or requests audio focus.
+     */
+    fun playNavigationGateStartTickHaptic(context: Context): Boolean {
+        val quietMode = runCatching { com.example.util.AppSettingsManager.isQuietModeEnabled(context) }.getOrDefault(false)
+        if (quietMode) return false
+        return try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator == null || !vibrator.hasVibrator()) {
+                return false
+            }
+
+            var invoked = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val supportsLowTick = runCatching {
+                    vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
+                }.getOrDefault(false)
+                if (supportsLowTick) {
+                    val composition = VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.35f)
+                        .compose()
+                    vibrator.vibrate(composition)
+                    invoked = true
+                }
+            }
+            if (!invoked) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val effect = if (vibrator.hasAmplitudeControl()) {
+                        VibrationEffect.createOneShot(26L, 88)
+                    } else {
+                        VibrationEffect.createOneShot(24L, VibrationEffect.DEFAULT_AMPLITUDE)
+                    }
+                    vibrator.vibrate(effect)
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(24L)
+                }
+            }
+
+            val now = System.currentTimeMillis()
+            lastHapticPattern = HapticPatternType.NAVIGATION_GATE_START_TICK
+            lastHapticTimestampMs = now
+            hapticTriggerCount += 1
+            val timeFormatted = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+                .format(java.util.Date(now))
+            recentHapticEvents.addFirst("[$timeFormatted] NAVIGATION_GATE_START_TICK: 1.5s non-auditory gate")
+            while (recentHapticEvents.size > 30) {
+                recentHapticEvents.pollLast()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w("AudioCommandSanitizer", "Could not trigger navigation gate haptic: ${e.message}")
+            false
+        }
     }
 
     /**

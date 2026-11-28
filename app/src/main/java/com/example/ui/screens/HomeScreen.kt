@@ -2222,6 +2222,7 @@ fun HomeScreen(
                     is com.example.Screen.Settings -> onNavigateToSettings()
                     is com.example.Screen.WakeWordSettings -> onOpenWakeSettings()
                     is com.example.Screen.WakeWordCalibration -> onOpenWakeSettings()
+                    is com.example.Screen.VoiceBookmarksSettings -> onOpenWakeSettings()
                     is com.example.Screen.NeuralVoicesSettings -> onOpenNeuralVoicesSettings()
                     is com.example.Screen.CustomDictationSettings -> onOpenCustomDictationSettings()
                     is com.example.Screen.WakeWordStudio -> onNavigateToWakeWordStudio()

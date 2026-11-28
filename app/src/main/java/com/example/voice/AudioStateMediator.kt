@@ -75,6 +75,7 @@ data class AudioDisciplineState(
     val isHandsFreePausedForUserPlayback: Boolean = false,
     val activePlaybackLeaseToken: Long? = null,
     val activeIsolatedModalIds: Set<String> = emptySet(),
+    val isNonAuditoryNavigationGateActive: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -174,9 +175,26 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
         }
     }
 
+    fun setNonAuditoryNavigationGateActive(active: Boolean) {
+        _disciplineState.update { current ->
+            if (current.isNonAuditoryNavigationGateActive == active) {
+                current
+            } else {
+                current.copy(
+                    isNonAuditoryNavigationGateActive = active,
+                    isVisualHapticOnlyMode = current.voiceActivityState.isAudioGated || active,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+        }
+    }
+
+    fun isNonAuditoryNavigationGateLocked(): Boolean =
+        _disciplineState.value.isNonAuditoryNavigationGateActive
+
     fun shouldSuppressAudibleFeedback(overrideState: VoiceActivityState? = null): Boolean {
         val state = overrideState ?: _voiceActivityState.value
-        return state.isAudioGated
+        return state.isAudioGated || _disciplineState.value.isNonAuditoryNavigationGateActive
     }
 
     /**

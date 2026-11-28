@@ -88,6 +88,13 @@ data class RestoredChatSnackbarEvent(
     val chatTitle: String
 )
 
+data class RestoredPromptBuffer(
+    val eventId: Long = System.nanoTime(),
+    val text: String,
+    val selectionStart: Int,
+    val selectionEnd: Int
+)
+
 data class AttachmentPayload(
     val uri: Uri,
     val fileName: String,
@@ -643,7 +650,14 @@ class MainViewModel(
     val pendingDictionaryConfirmation: StateFlow<com.example.voice.PendingDictionaryConfirmation?> =
         _pendingDictionaryConfirmation.asStateFlow()
 
+    val nonAuditoryNavigationGate: com.example.navigation.NonAuditoryNavigationGate by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.example.navigation.NonAuditoryNavigationGate()
+    }
+    val navigationGateState: StateFlow<com.example.navigation.GateState>
+        get() = nonAuditoryNavigationGate.gateState
+
     internal var dictionaryConfirmationJob: Job? = null
+    internal var dictionaryGateSequenceEpoch: Long = 0L
 
     val keywordDictionaryRules: StateFlow<List<com.example.voice.KeywordDictionaryRule>> =
         AppSettingsManager.keywordDictionaryRules
@@ -651,6 +665,14 @@ class MainViewModel(
         com.example.util.KeywordDictionaryLogManager.logEntries
     val keywordDictionaryStats: StateFlow<com.example.util.KeywordDictionaryStatsSnapshot> =
         com.example.util.KeywordDictionaryLogManager.statsSnapshot
+
+    val voiceSettingsRepository: com.example.data.repository.VoiceSettingsRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.example.data.repository.VoiceSettingsRepository.getInstance(getApplication())
+    }
+    val voiceBookmarkTriggers: StateFlow<List<com.example.voice.CustomWakeTriggerEntity>>
+        get() = voiceSettingsRepository.triggers
+    val pinnedTurnOptions: StateFlow<List<com.example.voice.PinnedTurnOption>>
+        get() = voiceSettingsRepository.pinnedTurnOptions
 
     @Volatile
     internal var isActivityResumed: Boolean = false
@@ -840,6 +862,13 @@ class MainViewModel(
                         }
                     )
                 }
+            },
+            onKeywordBoundaryTranscript = { candidates, isDictationSegment, stabilizationSource ->
+                handleStabilizedKeywordBoundaryTranscript(
+                    candidates = candidates,
+                    isDictationSegment = isDictationSegment,
+                    stabilizationSource = stabilizationSource
+                )
             }
         )
     }
@@ -1095,6 +1124,24 @@ class MainViewModel(
     internal val _currentDraftText = MutableStateFlow("")
     val currentDraftText: StateFlow<String> = _currentDraftText.asStateFlow()
 
+    internal val _activePromptTextSnapshot = MutableStateFlow("")
+    internal val _selectionRangeSnapshotStart = MutableStateFlow(0)
+    internal val _selectionRangeSnapshotEnd = MutableStateFlow(0)
+    internal val _restoredPromptBufferEvent = MutableStateFlow<RestoredPromptBuffer?>(null)
+    val restoredPromptBufferEvent: StateFlow<RestoredPromptBuffer?> = _restoredPromptBufferEvent.asStateFlow()
+
+    fun syncActivePromptInputState(text: String, selectionStart: Int, selectionEnd: Int) {
+        if (_pendingDictionaryConfirmation.value != null) return
+        _activePromptTextSnapshot.value = text
+        val len = text.length
+        _selectionRangeSnapshotStart.value = selectionStart.coerceIn(0, len)
+        _selectionRangeSnapshotEnd.value = selectionEnd.coerceIn(0, len)
+    }
+
+    fun consumeRestoredPromptBufferEvent() {
+        _restoredPromptBufferEvent.value = null
+    }
+
     val wakeWordStorageManager: WakeWordStorageManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         WakeWordStorageManager(getApplication())
     }
@@ -1312,6 +1359,7 @@ class MainViewModel(
     internal var previousScreenBeforeWakeWordCalibration: com.example.Screen? = null
     internal var previousScreenBeforeNeuralVoicesSettings: com.example.Screen? = null
     internal var previousScreenBeforeCustomDictationSettings: com.example.Screen? = null
+    internal var previousScreenBeforeVoiceBookmarksSettings: com.example.Screen? = null
     internal var previousScreenBeforeCloudVault: com.example.Screen? = null
     internal var previousScreenBeforeTasksWindow: com.example.Screen? = null
     internal var previousScreenBeforeRedditStudio: com.example.Screen? = null
@@ -1875,6 +1923,13 @@ class MainViewModel(
                 delay(15_000L)
             }
         }
+        voiceSettingsRepository.startBackgroundOrphanSync(
+            pinnedIdsFlow = AppSettingsManager.pinnedMessageIds,
+            chatsFlow = allChats,
+            messagesChangeSignalFlow = messageRepository.allMessages,
+            loadMessagesForChat = { chatId -> messageRepository.getMessagesForChatSync(chatId) },
+            resolveChatIdForMessage = { messageId -> messageRepository.getMessageByIdSync(messageId)?.chatId }
+        )
     }
 
     override fun onCleared() {
@@ -1891,6 +1946,8 @@ class MainViewModel(
         wakeHandoffAutoHideJob?.cancel()
         wakeHandoffWatchdogJob?.cancel()
         dictionaryConfirmationJob?.cancel()
+        nonAuditoryNavigationGate.dispose()
+        com.example.voice.AudioStateMediator.setNonAuditoryNavigationGateActive(false)
         audioSleepTimerJob?.cancel()
         progressJob?.cancel()
         cloudSyncJob?.cancel()

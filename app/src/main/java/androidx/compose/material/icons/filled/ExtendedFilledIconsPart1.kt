@@ -26,6 +26,8 @@ val Icons.Filled.Bolt: ImageVector
     get() = cachedExtendedIcon("Filled.Bolt", false, "M 11 21 h -1 l 1 -7 H 7.5 c -0.58 0 -0.57 -0.32 -0.38 -0.66 c 0.19 -0.34 0.05 -0.08 0.07 -0.12 C 8.48 10.94 10.42 7.54 13 3 h 1 l -1 7 h 3.5 c 0.49 0 0.56 0.33 0.47 0.51 l -0.07 0.15 C 12.96 17.55 11 21 11 21 Z")
 val Icons.Filled.Book: ImageVector
     get() = cachedExtendedIcon("Filled.Book", false, "M 18 2 H 6 c -1.1 0 -2 0.9 -2 2 v 16 c 0 1.1 0.9 2 2 2 h 12 c 1.1 0 2 -0.9 2 -2 V 4 c 0 -1.1 -0.9 -2 -2 -2 Z M 6 4 h 5 v 8 l -2.5 -1.5 L 6 12 V 4 Z")
+val Icons.Filled.Bookmark: ImageVector
+    get() = cachedExtendedIcon("Filled.Bookmark", false, "M 17 3 H 7 c -1.1 0 -2 0.9 -2 2 v 16 l 7 -3 l 7 3 V 5 c 0 -1.1 -0.9 -2 -2 -2 Z")
 val Icons.Filled.BugReport: ImageVector
     get() = cachedExtendedIcon("Filled.BugReport", false, "M 20 8 h -2.81 c -0.45 -0.78 -1.07 -1.45 -1.82 -1.96 L 17 4.41 L 15.59 3 l -2.17 2.17 C 12.96 5.06 12.49 5 12 5 c -0.49 0 -0.96 0.06 -1.41 0.17 L 8.41 3 L 7 4.41 l 1.62 1.63 C 7.88 6.55 7.26 7.22 6.81 8 L 4 8 v 2 h 2.09 c -0.05 0.33 -0.09 0.66 -0.09 1 v 1 L 4 12 v 2 h 2 v 1 c 0 0.34 0.04 0.67 0.09 1 L 4 16 v 2 h 2.81 c 1.04 1.79 2.97 3 5.19 3 s 4.15 -1.21 5.19 -3 L 20 18 v -2 h -2.09 c 0.05 -0.33 0.09 -0.66 0.09 -1 v -1 h 2 v -2 h -2 v -1 c 0 -0.34 -0.04 -0.67 -0.09 -1 L 20 10 L 20 8 Z M 14 16 h -4 v -2 h 4 v 2 Z M 14 12 h -4 v -2 h 4 v 2 Z")
 val Icons.Filled.CalendarMonth: ImageVector

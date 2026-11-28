@@ -47,11 +47,23 @@ data class PendingDictionaryConfirmation(
     val matchedKeyword: String,
     val targetLabel: String,
     val targetChatId: Long? = null,
+    val targetTurnId: Long? = null,
     val functionType: KeywordAppFunction? = null,
     val starterPrompt: String? = null,
     val spokenTranscript: String = "",
     val remainingMs: Long = DEFAULT_CONFIRMATION_WINDOW_MS,
-    val totalDurationMs: Long = DEFAULT_CONFIRMATION_WINDOW_MS
+    val totalDurationMs: Long = DEFAULT_CONFIRMATION_WINDOW_MS,
+    val timeoutPolicy: NavigationGateTimeoutPolicy = NavigationGateTimeoutPolicy.AUTO_EXECUTE_ON_TIMEOUT,
+    val triggerSequenceEpoch: Long = 0L,
+    val triggerFingerprint: String = "",
+    val wasDictatingBeforeGate: Boolean = false,
+    val preGateDraftSnapshot: String = "",
+    val preGatePreviewSnapshot: String = "",
+    val preGateAccumulatedSegmentsSnapshot: List<String> = emptyList(),
+    val activePromptTextSnapshot: String = "",
+    val selectionRangeSnapshotStart: Int = 0,
+    val selectionRangeSnapshotEnd: Int = 0,
+    val dictationSegmentBufferSnapshot: List<String> = emptyList()
 ) {
     companion object {
         const val DEFAULT_CONFIRMATION_WINDOW_MS = 1500L
@@ -149,7 +161,11 @@ object VoiceActivityStateResolver {
                     "%.1fs",
                     (pendingConfirmation.remainingMs.coerceAtLeast(0L) / 1000f)
                 )
-                "Tap to cancel: ${pendingConfirmation.targetLabel} ($secs)"
+                if (pendingConfirmation.timeoutPolicy == NavigationGateTimeoutPolicy.REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT) {
+                    "Confirm \"${pendingConfirmation.targetLabel}\" or tap Cancel ($secs)"
+                } else {
+                    "Tap to cancel: ${pendingConfirmation.targetLabel} ($secs)"
+                }
             }
             phase == VoiceActivityPhase.ERROR_OFFLINE && !isConnected -> "Network disconnected"
             phase == VoiceActivityPhase.ERROR_OFFLINE && !recentErrorLabel.isNullOrBlank() -> recentErrorLabel

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
@@ -147,6 +148,8 @@ fun SettingsScreen(
     onResetTriggersToDefaults: () -> Unit = {},
     onOpenWakeWordStudio: () -> Unit = {},
     onOpenWakeWordSettings: () -> Unit = {},
+    onOpenVoiceBookmarks: () -> Unit = {},
+    voiceBookmarkCount: Int? = null,
     onOpenNeuralVoicesSettings: () -> Unit = {},
     onOpenCustomDictationSettings: () -> Unit = {},
     onOpenDiagnosticLog: () -> Unit = {},
@@ -872,6 +875,7 @@ fun SettingsScreen(
                             },
                             onOpenWakeWordSettings = onOpenWakeWordSettings,
                             onOpenChat = onOpenChat,
+                            onOpenVoiceBookmarks = onOpenVoiceBookmarks,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -1134,6 +1138,88 @@ fun SettingsScreen(
                                             Text(
                                                 text = "Manage Keyword Dictionary & Export Logs",
                                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Dedicated Voice Bookmarks & Custom Triggers Gateway Card
+                        if (matchesGeneral("voice_bookmarks_gateway", "")) {
+                            item(key = "settings_voice_bookmarks_gateway_item") {
+                                val fallbackBookmarkTriggers by remember(context) {
+                                    com.example.data.repository.VoiceSettingsRepository.getInstance(context).triggers
+                                }.collectAsState()
+                                val effectiveBookmarkCount = voiceBookmarkCount ?: fallbackBookmarkTriggers.count { it.isEnabled && !it.isOrphaned }
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_voice_bookmarks_gateway_card"),
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.28f)
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.42f))
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = stringResource(R.string.voice_bookmarks_screen_title),
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.voice_bookmarks_gateway_subtitle),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = MaterialTheme.colorScheme.tertiaryContainer
+                                            ) {
+                                                Text(
+                                                    text = "$effectiveBookmarkCount active",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = onOpenVoiceBookmarks,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("settings_open_voice_bookmarks_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Bookmark,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = stringResource(R.string.voice_bookmarks_gateway_button),
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
                                             )
                                         }
                                     }

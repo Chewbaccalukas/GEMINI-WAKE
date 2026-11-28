@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Mic
@@ -220,7 +221,8 @@ fun WakeWordSettingsScreen(
     voiceActivityState: com.example.voice.VoiceActivityIndicatorState? = null,
     onToggleActivityListening: (() -> Unit)? = null,
     onCancelPendingActivityConfirmation: () -> Unit = {},
-    onOpenKeywordDictionary: () -> Unit = {}
+    onOpenKeywordDictionary: () -> Unit = {},
+    onOpenVoiceBookmarks: () -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -649,6 +651,57 @@ fun WakeWordSettingsScreen(
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (matchesWakeFilter("voice bookmarks custom triggers pinned message turn jump scroll")) {
+                        item(key = "wake_settings_voice_bookmarks_link") {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("wake_settings_open_voice_bookmarks_card"),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.28f)
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.voice_bookmarks_screen_title),
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.voice_bookmarks_gateway_subtitle),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    FilledTonalButton(
+                                        onClick = onOpenVoiceBookmarks,
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("wake_settings_open_voice_bookmarks_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Bookmark,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Bookmarks")
                                     }
                                 }
                             }

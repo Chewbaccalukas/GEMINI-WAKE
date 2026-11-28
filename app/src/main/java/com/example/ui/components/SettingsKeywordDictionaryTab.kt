@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
@@ -126,6 +127,7 @@ fun SettingsKeywordDictionaryTabContent(
     onClearLogs: () -> Unit,
     onOpenWakeWordSettings: () -> Unit,
     onOpenChat: (Long) -> Unit,
+    onOpenVoiceBookmarks: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -319,6 +321,18 @@ fun SettingsKeywordDictionaryTabContent(
                                 Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Wake Word Settings")
+                            }
+
+                            OutlinedButton(
+                                onClick = onOpenVoiceBookmarks,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("keyword_dict_open_voice_bookmarks_button")
+                            ) {
+                                Icon(Icons.Default.Bookmark, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.voice_bookmarks_screen_title))
                             }
                         }
                     }

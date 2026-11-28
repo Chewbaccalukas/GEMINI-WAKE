@@ -92,7 +92,8 @@ class SpeechRecognitionCoordinator(
     private val ambientNoiseFloorOffsetDbProvider: () -> Float = { com.example.util.AppSettingsManager.ambientNoiseFloorOffsetDbState.value },
     private val isTtsSpeakingProvider: () -> Boolean = { false },
     private val onDiagnosticTrace: (stage: String, details: String) -> Unit = { _, _ -> },
-    private val onNonSilenceRecognitionError: (errorCode: Int, errorLabel: String, isDictating: Boolean) -> Unit = { _, _, _ -> }
+    private val onNonSilenceRecognitionError: (errorCode: Int, errorLabel: String, isDictating: Boolean) -> Unit = { _, _, _ -> },
+    private val onKeywordBoundaryTranscript: (candidates: List<String>, isDictationSegment: Boolean, stabilizationSource: TranscriptStabilizationSource) -> Boolean = { _, _, _ -> false }
 ) {
 
     fun isTtsOrStreamingPlaying(): Boolean =
@@ -362,6 +363,7 @@ class SpeechRecognitionCoordinator(
     private var scoDisconnectDebounceJob: Job? = null
     private var dictationSilencePromptJob: Job? = null
     private var midSpeechStallWatchdogJob: Job? = null
+    private var speechBoundary250msJob: Job? = null
     @Volatile
     var scoDisconnectDebounceCount: Int = 0
         private set
@@ -636,6 +638,8 @@ class SpeechRecognitionCoordinator(
         isWakeHandoffLatched = false
         trailingSilenceDebounceJob?.cancel()
         trailingSilenceDebounceJob = null
+        speechBoundary250msJob?.cancel()
+        speechBoundary250msJob = null
         dictationSilenceTimerJob?.cancel()
         dictationSilenceTimerJob = null
         clearDictationSilencePromptInternal(notifyCallback = true)
@@ -879,6 +883,54 @@ class SpeechRecognitionCoordinator(
         accumulatedDictationSegments.toList()
     }
 
+    fun snapshotAccumulatedDictationSegments(): List<String> = synchronized(accumulatedDictationSegments) {
+        accumulatedDictationSegments.toList()
+    }
+
+    fun restoreAccumulatedDictationSegments(snapshot: List<String>) {
+        synchronized(accumulatedDictationSegments) {
+            accumulatedDictationSegments.clear()
+            accumulatedDictationSegments.addAll(snapshot.filter { it.isNotBlank() })
+        }
+        lastPartialCandidates = emptyList()
+    }
+
+    fun pauseDictationFinalizeTimersForGate() {
+        dictationSilenceTimerJob?.cancel()
+        dictationSilenceTimerJob = null
+        trailingSilenceDebounceJob?.cancel()
+        trailingSilenceDebounceJob = null
+    }
+
+    fun resumeContinuousDictationAfterGateCancel(
+        snapshot: List<String>,
+        reason: String = "navigation_gate_cancelled_resume"
+    ) {
+        restoreAccumulatedDictationSegments(snapshot)
+        if (isDestroyedInstance || manualStopLatched.get() || isAsleep || isProcessing) return
+        setInChatDictationMode(true, forceClearWakeLatch = false)
+        isIntentionallyPaused = false
+        lastDictationSpeechActivityEpochMs = clockMs()
+        resetDictationSilenceActivityOnSpeechOrInput(rearmTimer = true)
+        armOrResetMidSpeechStallWatchdog(reason)
+        val configuredSilenceThresholdMs = clampRuntimeDictationSilenceThresholdMs(
+            runCatching { dictationSilenceThresholdMsProvider() }.getOrDefault(0L).coerceAtLeast(0L)
+        )
+        if (!isManualHoldActive && configuredSilenceThresholdMs > 0L) {
+            scheduleDictationTrueSilenceFinalize(resolveEffectiveDictationSilenceFinalizeMs())
+        }
+        if (!_isListening.value && !isTransientFocusLoss && !isTransientAudioFocusLoss) {
+            scheduleRestart(
+                delayMs = if (isManualHoldActive) 0L else SILENCE_TIMEOUT_ROLLOVER_DELAY_MS,
+                reason = REASON_DICTATION_PHRASE_CONTINUATION
+            )
+        }
+        recordTrace(
+            "DICTATION_RESUMED_AFTER_GATE_CANCEL",
+            "reason=$reason restoredSegments=${snapshot.size} listening=${_isListening.value}"
+        )
+    }
+
     private fun clearAccumulatedDictationState() {
         dictationSilenceTimerJob?.cancel()
         dictationSilenceTimerJob = null
@@ -982,6 +1034,10 @@ class SpeechRecognitionCoordinator(
         val safeTimeoutMs = if (timeoutMs > 0L) timeoutMs else resolveEffectiveDictationSilenceFinalizeMs()
         dictationSilenceTimerJob = scope.launch(mainDispatcher) {
             delay(safeTimeoutMs)
+            if (AudioStateMediator.isNonAuditoryNavigationGateLocked()) {
+                recordTrace("DICTATION_SILENCE_FINALIZE_DEFERRED_FOR_GATE", "gateActive=true")
+                return@launch
+            }
             if (isInChatDictationMode && !isManualHoldActive) {
                 finalizeAccumulatedDictation(reason = "dictation_true_silence_${safeTimeoutMs}ms")
             }
@@ -3728,6 +3784,8 @@ class SpeechRecognitionCoordinator(
         }
         trailingSilenceDebounceJob?.cancel()
         trailingSilenceDebounceJob = null
+        speechBoundary250msJob?.cancel()
+        speechBoundary250msJob = null
         dictationSilenceTimerJob?.cancel()
         dictationSilenceTimerJob = null
         lastPartialCandidates = emptyList()
@@ -4398,6 +4456,22 @@ class SpeechRecognitionCoordinator(
                             return
                         }
 
+                        // If a 1.5s non-auditory navigation gate is active, never flush or clear the
+                        // dictation buffer on silence timeout; keep listening cleanly for cancel/confirm.
+                        if (AudioStateMediator.isNonAuditoryNavigationGateLocked()) {
+                            recordTrace(
+                                "DICTATION_SILENCE_ERROR_PRESERVED_FOR_GATE",
+                                "error=$errorLabel segments=${getAccumulatedDictationSegments().size}"
+                            )
+                            if (!shouldAbortListening() && !isAsleep && !isIntentionallyPaused) {
+                                scheduleRestart(
+                                    delayMs = SILENCE_TIMEOUT_ROLLOVER_DELAY_MS,
+                                    reason = REASON_SILENCE_TIMEOUT_LOOP
+                                )
+                            }
+                            return
+                        }
+
                         // Exit dictation once the full silence window completes and automatically submit the combined message if non-empty
                         dictationSilenceTimerJob?.cancel()
                         dictationSilenceTimerJob = null
@@ -4930,6 +5004,8 @@ class SpeechRecognitionCoordinator(
             }
             trailingSilenceDebounceJob?.cancel()
             trailingSilenceDebounceJob = null
+            speechBoundary250msJob?.cancel()
+            speechBoundary250msJob = null
             lastEndOfSpeechEpochMs = 0L
             lastPartialCandidates = emptyList()
             isRecognizerSessionActive = false
@@ -5011,50 +5087,90 @@ class SpeechRecognitionCoordinator(
                             }
                             handledTerminalAction = true
                         } else {
-                            // Do not cut off mid-sentence on early recognizer pause: append this spoken phrase
-                            // into the rolling dictation buffer, update live preview, and re-arm SpeechRecognizer.
-                            appendDictationSegment(effectiveDictationSegment)
-                            val combinedSoFar = buildCombinedDictationTranscript()
-                            if (combinedSoFar.isNotBlank()) {
-                                val routedTarget = _activeAudioRouteTarget.value
-                                if (routedTarget != AudioRouteTarget.MAIN_CHAT && routedPartialCallback != null) {
-                                    runCatching { routedPartialCallback?.invoke(routedTarget, combinedSoFar) }
-                                } else {
-                                    runCatching { onPartialTranscripts(listOf(combinedSoFar)) }
-                                }
-                            }
-                            recordTrace(
-                                "DICTATION_PHRASE_APPENDED",
-                                "segments=${getAccumulatedDictationSegments().size} combinedLen=${combinedSoFar.length} silenceThresholdMs=$configuredSilenceThresholdMs"
-                            )
-                            if (!isManualHoldActive && configuredSilenceThresholdMs > 0L) {
-                                val effectiveSilenceFinalizeMs = resolveEffectiveDictationSilenceFinalizeMs()
-                                val elapsedSilenceMs = if (lastDictationSpeechActivityEpochMs > 0L) {
-                                    (clockMs() - lastDictationSpeechActivityEpochMs).coerceAtLeast(0L)
-                                } else {
-                                    0L
-                                }
-                                val remainingSilenceMs = (effectiveSilenceFinalizeMs - elapsedSilenceMs).coerceAtLeast(100L)
-                                scheduleDictationTrueSilenceFinalize(remainingSilenceMs)
-                            }
-                            if (!isAsleep && !isIntentionallyPaused && !isTransientFocusLoss && !isTransientAudioFocusLoss) {
-                                scheduleRestart(
-                                    delayMs = if (isManualHoldActive) 0L else SILENCE_TIMEOUT_ROLLOVER_DELAY_MS,
-                                    reason = REASON_DICTATION_PHRASE_CONTINUATION
+                            val gateOrKeywordHandled = runCatching {
+                                onKeywordBoundaryTranscript(
+                                    listOf(effectiveDictationSegment),
+                                    true,
+                                    TranscriptStabilizationSource.FINAL_PACKET
                                 )
+                            }.getOrDefault(false)
+                            if (gateOrKeywordHandled) {
+                                if (AudioStateMediator.isNonAuditoryNavigationGateLocked()) {
+                                    pauseDictationFinalizeTimersForGate()
+                                }
+                                if (isInChatDictationMode &&
+                                    !isAsleep &&
+                                    !isIntentionallyPaused &&
+                                    !isTransientFocusLoss &&
+                                    !isTransientAudioFocusLoss
+                                ) {
+                                    scheduleRestart(
+                                        delayMs = if (isManualHoldActive) 0L else SILENCE_TIMEOUT_ROLLOVER_DELAY_MS,
+                                        reason = REASON_DICTATION_PHRASE_CONTINUATION
+                                    )
+                                }
+                                handledTerminalAction = true
+                            } else {
+                                // Do not cut off mid-sentence on early recognizer pause: append this spoken phrase
+                                // into the rolling dictation buffer, update live preview, and re-arm SpeechRecognizer.
+                                appendDictationSegment(effectiveDictationSegment)
+                                val combinedSoFar = buildCombinedDictationTranscript()
+                                if (combinedSoFar.isNotBlank()) {
+                                    val routedTarget = _activeAudioRouteTarget.value
+                                    if (routedTarget != AudioRouteTarget.MAIN_CHAT && routedPartialCallback != null) {
+                                        runCatching { routedPartialCallback?.invoke(routedTarget, combinedSoFar) }
+                                    } else {
+                                        runCatching { onPartialTranscripts(listOf(combinedSoFar)) }
+                                    }
+                                }
+                                recordTrace(
+                                    "DICTATION_PHRASE_APPENDED",
+                                    "segments=${getAccumulatedDictationSegments().size} combinedLen=${combinedSoFar.length} silenceThresholdMs=$configuredSilenceThresholdMs"
+                                )
+                                if (!isManualHoldActive && configuredSilenceThresholdMs > 0L) {
+                                    val effectiveSilenceFinalizeMs = resolveEffectiveDictationSilenceFinalizeMs()
+                                    val elapsedSilenceMs = if (lastDictationSpeechActivityEpochMs > 0L) {
+                                        (clockMs() - lastDictationSpeechActivityEpochMs).coerceAtLeast(0L)
+                                    } else {
+                                        0L
+                                    }
+                                    val remainingSilenceMs = (effectiveSilenceFinalizeMs - elapsedSilenceMs).coerceAtLeast(100L)
+                                    scheduleDictationTrueSilenceFinalize(remainingSilenceMs)
+                                }
+                                if (!isAsleep && !isIntentionallyPaused && !isTransientFocusLoss && !isTransientAudioFocusLoss) {
+                                    scheduleRestart(
+                                        delayMs = if (isManualHoldActive) 0L else SILENCE_TIMEOUT_ROLLOVER_DELAY_MS,
+                                        reason = REASON_DICTATION_PHRASE_CONTINUATION
+                                    )
+                                }
+                                handledTerminalAction = true
                             }
-                            handledTerminalAction = true
                         }
                     } else {
-                        val customWakeWords = runCatching { activeWakeWordsProvider() }.getOrDefault(emptyList())
-                        val extracted = extractMatchedWakeWordAndPrompt(matches.first(), customWakeWords)
-                        if (extracted != null && extracted.second.isNotBlank()) {
-                            handledTerminalAction = runCatching {
-                                onOneBreathWakeQueryFinalized(extracted.first, extracted.second)
+                        val gateIntercepted = if (AudioStateMediator.isNonAuditoryNavigationGateLocked()) {
+                            runCatching {
+                                onKeywordBoundaryTranscript(
+                                    matches,
+                                    false,
+                                    TranscriptStabilizationSource.FINAL_PACKET
+                                )
                             }.getOrDefault(false)
+                        } else {
+                            false
                         }
-                        if (!handledTerminalAction) {
-                            handledTerminalAction = runCatching { onFinalTranscripts(matches) }.getOrDefault(false)
+                        if (gateIntercepted) {
+                            handledTerminalAction = true
+                        } else {
+                            val customWakeWords = runCatching { activeWakeWordsProvider() }.getOrDefault(emptyList())
+                            val extracted = extractMatchedWakeWordAndPrompt(matches.first(), customWakeWords)
+                            if (extracted != null && extracted.second.isNotBlank()) {
+                                handledTerminalAction = runCatching {
+                                    onOneBreathWakeQueryFinalized(extracted.first, extracted.second)
+                                }.getOrDefault(false)
+                            }
+                            if (!handledTerminalAction) {
+                                handledTerminalAction = runCatching { onFinalTranscripts(matches) }.getOrDefault(false)
+                            }
                         }
                     }
                 } else if (wasDictating) {
@@ -5248,6 +5364,35 @@ class SpeechRecognitionCoordinator(
                                 } else {
                                     runCatching { onFinalTranscripts(pending) }
                                 }
+                            }
+                        }
+                    }
+                }
+                // 250ms speech-boundary stabilizer for KeywordDictionaryEngine + UtteranceShapeFilter:
+                // Ignores speculative partial transcripts until a 250ms silence pause stabilizes the segment.
+                speechBoundary250msJob?.cancel()
+                val boundarySessionId = activeSessionId.get()
+                val wasDictatingOnBoundary = isInChatDictationMode
+                val boundaryCandidates = effectiveMatches
+                if (boundaryCandidates.firstOrNull()?.isNotBlank() == true) {
+                    speechBoundary250msJob = scope.launch(mainDispatcher) {
+                        delay(UtteranceShapeFilter.SPEECH_BOUNDARY_PAUSE_MS)
+                        if (!isSessionTokenActiveForCallbacks(boundarySessionId)) {
+                            return@launch
+                        }
+                        val handledBoundary = runCatching {
+                            onKeywordBoundaryTranscript(
+                                boundaryCandidates,
+                                wasDictatingOnBoundary,
+                                TranscriptStabilizationSource.SILENCE_BOUNDARY_250MS
+                            )
+                        }.getOrDefault(false)
+                        if (handledBoundary) {
+                            lastPartialCandidates = emptyList()
+                            trailingSilenceDebounceJob?.cancel()
+                            trailingSilenceDebounceJob = null
+                            if (AudioStateMediator.isNonAuditoryNavigationGateLocked()) {
+                                pauseDictationFinalizeTimersForGate()
                             }
                         }
                     }

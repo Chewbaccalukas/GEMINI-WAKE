@@ -96,6 +96,12 @@ object SettingsSearchMatcher {
             keywords = "keyword dictionary keywords chat id mapped functions navigation voice commands utterance shape filter search log catalog export copy share save txt md markdown json csv docx docs pdf"
         ),
         SettingsCardMetadata(
+            id = "voice_bookmarks_gateway",
+            title = "Voice Bookmarks & Custom Triggers",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
+            keywords = "voice bookmarks custom triggers pinned message turn wake phrase jump scroll capsule gate"
+        ),
+        SettingsCardMetadata(
             id = "location_and_workspace",
             title = "Location Stability & Google Workspace Tools",
             categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
@@ -267,6 +273,7 @@ object UiRoutingDiagnosticScanner {
             "route_settings" to (Screen.Settings to "Screen.Settings"),
             "route_wake_word_settings" to (Screen.WakeWordSettings to "Screen.WakeWordSettings"),
             "route_wake_word_calibration" to (Screen.WakeWordCalibration to "Screen.WakeWordCalibration"),
+            "route_voice_bookmarks_settings" to (Screen.VoiceBookmarksSettings to "Screen.VoiceBookmarksSettings"),
             "route_neural_voices_settings" to (Screen.NeuralVoicesSettings to "Screen.NeuralVoicesSettings"),
             "route_custom_dictation_settings" to (Screen.CustomDictationSettings to "Screen.CustomDictationSettings"),
             "route_studio" to (Screen.WakeWordStudio to "Screen.WakeWordStudio"),
@@ -325,6 +332,7 @@ object UiRoutingDiagnosticScanner {
             "side_nav_reddit_studio" to "Side Panel Reddit Post Studio Route (>= 48dp)",
             "side_nav_reddit_watcher" to "Side Panel Reddit Reply Watcher Route (>= 48dp)",
             "settings_open_wake_word_settings_button" to "General Settings Wake Word & Sensitivity Gateway (>= 48dp)",
+            "settings_open_voice_bookmarks_button" to "General Settings Voice Bookmarks & Custom Triggers Gateway (>= 48dp)",
             "settings_open_neural_voices_button" to "General Settings Neural Voices & Voice Packs Gateway (>= 48dp)",
             "settings_open_custom_dictation_button" to "General Settings Custom Dictation & Training Gateway (>= 48dp)",
             "custom_dictation_record_button" to "Custom Dictation Record Sample Control (>= 48dp)",

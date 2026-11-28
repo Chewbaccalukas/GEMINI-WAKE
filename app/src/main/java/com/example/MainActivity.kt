@@ -86,6 +86,7 @@ sealed class Screen {
     object Settings : Screen()
     object WakeWordSettings : Screen()
     object WakeWordCalibration : Screen()
+    object VoiceBookmarksSettings : Screen()
     object NeuralVoicesSettings : Screen()
     object CustomDictationSettings : Screen()
     object WakeWordStudio : Screen()
@@ -110,6 +111,8 @@ object AppRoutes {
     const val WAKE_WORD_SETTINGS_ALT = "wake_word_settings"
     const val WAKE_WORD_CALIBRATION = "settings/wake_word_calibration"
     const val WAKE_WORD_CALIBRATION_ALT = "wake_word_calibration"
+    const val VOICE_BOOKMARKS = "settings/voice_bookmarks"
+    const val VOICE_BOOKMARKS_ALT = "voice_bookmarks"
     const val NEURAL_VOICES_SETTINGS = "settings/neural_voices"
     const val NEURAL_VOICES_SETTINGS_ALT = "neural_voices_settings"
     const val CUSTOM_DICTATION_SETTINGS = "settings/custom_dictation"
@@ -140,6 +143,8 @@ object AppRoutes {
                 clean == WAKE_WORD_SETTINGS_ALT ||
                 clean == WAKE_WORD_CALIBRATION ||
                 clean == WAKE_WORD_CALIBRATION_ALT ||
+                clean == VOICE_BOOKMARKS ||
+                clean == VOICE_BOOKMARKS_ALT ||
                 clean == NEURAL_VOICES_SETTINGS ||
                 clean == NEURAL_VOICES_SETTINGS_ALT ||
                 clean == CUSTOM_DICTATION_SETTINGS ||
@@ -169,6 +174,7 @@ object AppRoutes {
         is Screen.Settings -> SETTINGS
         is Screen.WakeWordSettings -> WAKE_WORD_SETTINGS
         is Screen.WakeWordCalibration -> WAKE_WORD_CALIBRATION
+        is Screen.VoiceBookmarksSettings -> VOICE_BOOKMARKS
         is Screen.NeuralVoicesSettings -> NEURAL_VOICES_SETTINGS
         is Screen.CustomDictationSettings -> CUSTOM_DICTATION_SETTINGS
         is Screen.WakeWordStudio -> STUDIO
@@ -435,6 +441,7 @@ class MainActivity : FragmentActivity() {
                                                     authViewModel = authViewModel,
                                                     wakeWordViewModelProvider = { wakeWordViewModel },
                                                     sessionStatisticsViewModel = if (isFirstFrameRendered) sessionStatisticsViewModel else null,
+                                                    nexusWorkspaceViewModel = nexusWorkspaceViewModel,
                                                     isFirstFrameRendered = isFirstFrameRendered,
                                                     currentScreen = currentScreen,
                                                     onNavigate = { target ->
@@ -460,7 +467,8 @@ class MainActivity : FragmentActivity() {
                                                     )
                                                     com.example.nexus.ui.NexusWorkspaceOverlay(
                                                         nexusViewModel = nexusWorkspaceViewModel,
-                                                        speechCoordinator = viewModel.speechRecognitionCoordinator
+                                                        speechCoordinator = viewModel.speechRecognitionCoordinator,
+                                                        mainViewModel = viewModel
                                                     )
                                                 }
                                                 if (isFirstFrameRendered) {
@@ -958,6 +966,7 @@ fun MainApp(
         WakeWordViewModel(viewModel.wakeWordRepository)
     },
     sessionStatisticsViewModel: com.example.ui.SessionStatisticsViewModel? = null,
+    nexusWorkspaceViewModel: com.example.nexus.ui.NexusWorkspaceViewModel? = null,
     isFirstFrameRendered: Boolean = true,
     currentScreen: Screen,
     onNavigate: (Screen) -> Unit,
@@ -1537,6 +1546,8 @@ fun MainApp(
                         cleanRoute == AppRoutes.WAKE_WORD_SETTINGS_ALT -> navigateInApp(Screen.WakeWordSettings)
                     cleanRoute == AppRoutes.WAKE_WORD_CALIBRATION ||
                         cleanRoute == AppRoutes.WAKE_WORD_CALIBRATION_ALT -> navigateInApp(Screen.WakeWordCalibration)
+                    cleanRoute == AppRoutes.VOICE_BOOKMARKS ||
+                        cleanRoute == AppRoutes.VOICE_BOOKMARKS_ALT -> navigateInApp(Screen.VoiceBookmarksSettings)
                     cleanRoute == AppRoutes.NEURAL_VOICES_SETTINGS ||
                         cleanRoute == AppRoutes.NEURAL_VOICES_SETTINGS_ALT -> navigateInApp(Screen.NeuralVoicesSettings)
                     cleanRoute == AppRoutes.CUSTOM_DICTATION_SETTINGS ||
@@ -1669,6 +1680,7 @@ fun MainApp(
             currentScreen !is Screen.Settings &&
                 currentScreen !is Screen.WakeWordSettings &&
                 currentScreen !is Screen.WakeWordCalibration &&
+                currentScreen !is Screen.VoiceBookmarksSettings &&
                 currentScreen !is Screen.NeuralVoicesSettings &&
                 currentScreen !is Screen.CustomDictationSettings &&
                 currentScreen !is Screen.WakeWordStudio &&
@@ -1776,7 +1788,41 @@ fun MainApp(
                     showImportDialog = true
                 },
                 onPowerExit = { showPowerConfirmDialog = true },
-                onOpenImageGeneration = { showImageGenDialog = true }
+                onOpenImageGeneration = { showImageGenDialog = true },
+                onShareChatAsText = {
+                    val vm = nexusWorkspaceViewModel
+                    if (vm != null) {
+                        vm.exportAndShareChatSession(
+                            context = context,
+                            chat = activeChatForScreen,
+                            messages = viewModel.hotMessages.value,
+                            format = com.example.nexus.engine.ChatExportFormat.PLAIN_TEXT
+                        )
+                    } else {
+                        val messages = viewModel.hotMessages.value
+                        if (messages.isEmpty()) {
+                            android.widget.Toast.makeText(
+                                context,
+                                com.example.R.string.chat_share_txt_empty,
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            val txtFile = com.example.nexus.engine.ChatSessionTranscriptExporter.writeTempChatExportFile(
+                                context = context,
+                                chat = activeChatForScreen,
+                                messages = messages,
+                                format = com.example.nexus.engine.ChatExportFormat.PLAIN_TEXT
+                            )
+                            val shareIntent = com.example.nexus.engine.ChatSessionTranscriptExporter.createShareChatExportIntent(
+                                context = context,
+                                exportedFile = txtFile,
+                                format = com.example.nexus.engine.ChatExportFormat.PLAIN_TEXT,
+                                chatTitle = activeChatForScreen.title
+                            )
+                            context.startActivity(shareIntent)
+                        }
+                    }
+                }
             )
         }
     } else if (currentScreen is Screen.WakeWordStudio) {
@@ -1887,6 +1933,60 @@ fun MainApp(
                         )
                     }
             }
+        )
+    } else if (currentScreen is Screen.VoiceBookmarksSettings) {
+        val bookmarkTriggers by viewModel.voiceBookmarkTriggers.collectAsStateWithLifecycle()
+        val pinnedOptions by viewModel.pinnedTurnOptions.collectAsStateWithLifecycle()
+        val isVoiceToTextActiveNow by viewModel.isVoiceToTextInputActive.collectAsStateWithLifecycle()
+        val liveVttTranscript by viewModel.voiceToTextLiveTranscript.collectAsStateWithLifecycle()
+        val activityStateNow by viewModel.voiceActivityState.collectAsStateWithLifecycle()
+        com.example.ui.screens.VoiceBookmarksSettingsScreen(
+            triggers = bookmarkTriggers,
+            pinnedTurnOptions = pinnedOptions,
+            onValidatePhrase = { rawPhrase, editingTriggerId ->
+                viewModel.validateCustomWakeTriggerPhrase(rawPhrase, editingTriggerId)
+            },
+            onSaveTrigger = { id, rawPhrase, targetConversationId, targetTurnId, label, isEnabled ->
+                viewModel.saveCustomWakeTrigger(
+                    id = id,
+                    rawPhrase = rawPhrase,
+                    targetConversationId = targetConversationId,
+                    targetTurnId = targetTurnId,
+                    label = label,
+                    isEnabled = isEnabled
+                )
+            },
+            onToggleTriggerEnabled = { triggerId, enabled ->
+                viewModel.toggleCustomWakeTriggerEnabled(triggerId, enabled)
+            },
+            onDeleteTrigger = { triggerId, onDeleted ->
+                viewModel.deleteCustomWakeTrigger(triggerId, onDeleted)
+            },
+            onRestoreTrigger = { entity ->
+                viewModel.restoreCustomWakeTrigger(entity)
+            },
+            onBack = { navigateInApp(viewModel.navigateBackFromVoiceBookmarksSettings()) },
+            onJumpToBookmark = { conversationId, turnId ->
+                viewModel.openChatAtMessage(conversationId, turnId)
+            },
+            isVoiceToTextActive = isVoiceToTextActiveNow,
+            voiceToTextLiveTranscript = liveVttTranscript,
+            onStartVoiceCapture = { onResult ->
+                if (hasAudioPermission) {
+                    viewModel.startVoiceToTextInput(onResult)
+                } else {
+                    requestAudioPermissionAndExecute(PendingAudioAction.VoiceToText(onResult))
+                    false
+                }
+            },
+            onStopVoiceCapture = { flushResult ->
+                viewModel.stopVoiceToTextInput(flushResult = flushResult)
+            },
+            hasRecordAudioPermission = hasAudioPermission,
+            onRequestAudioPermission = { launchRequiredPermissionsRequest() },
+            voiceActivityState = activityStateNow,
+            onToggleActivityListening = { viewModel.toggleActivityListeningPauseResume() },
+            onCancelPendingActivityConfirmation = { viewModel.cancelPendingDictionaryConfirmation() }
         )
     } else if (currentScreen is Screen.NeuralVoicesSettings) {
         com.example.ui.screens.NeuralVoicesSettingsScreen(
@@ -2574,6 +2674,7 @@ private fun MainGlobalDrawersAndAlertsLayer(
     val adventureStateForOverlay by viewModel.adventureState.collectAsStateWithLifecycle()
     val relayServerState by viewModel.relayServerState.collectAsStateWithLifecycle()
     val overlayVoiceActivityState by viewModel.voiceActivityState.collectAsStateWithLifecycle()
+    val navigationGateState by viewModel.navigationGateState.collectAsStateWithLifecycle()
     val inAppVisualAlert by com.example.voice.AudioStateMediator.inAppVisualAlert.collectAsStateWithLifecycle()
     val audioDiscipline by com.example.voice.AudioStateMediator.disciplineState.collectAsStateWithLifecycle()
 
@@ -2590,6 +2691,7 @@ private fun MainGlobalDrawersAndAlertsLayer(
             onToggleSyncMode = { viewModel.toggleOfflineQuestQueueingMode() },
             visible = true,
             activityState = overlayVoiceActivityState,
+            gateState = navigationGateState,
             onToggleActivityListening = { viewModel.toggleActivityListeningPauseResume() },
             onCancelPendingConfirmation = { viewModel.cancelPendingDictionaryConfirmation() },
             onOpenVoiceDiagnostics = {
@@ -2782,7 +2884,8 @@ private fun MainChatDetailSection(
     onOpenControlSheet: () -> Unit,
     onOpenImportDialog: () -> Unit,
     onPowerExit: () -> Unit,
-    onOpenImageGeneration: () -> Unit
+    onOpenImageGeneration: () -> Unit,
+    onShareChatAsText: (() -> Unit)? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val hotMessages by viewModel.hotMessages.collectAsStateWithLifecycle()
@@ -3021,6 +3124,7 @@ private fun MainChatDetailSection(
                 }
             )
         },
+        onShareChatAsText = onShareChatAsText,
         isWakeWordListening = isListening ||
             isSpeechRecognizerListening ||
             com.example.voice.WakeWordVoiceService.isServiceSpeechRecognizerListening.collectAsStateWithLifecycle().value ||
@@ -4140,6 +4244,8 @@ private fun MainSettingsSection(
         onResetTriggersToDefaults = { viewModel.resetTriggersToDefaults() },
         onOpenWakeWordStudio = { onNavigate(Screen.WakeWordStudio) },
         onOpenWakeWordSettings = { onNavigate(Screen.WakeWordSettings) },
+        onOpenVoiceBookmarks = { onNavigate(Screen.VoiceBookmarksSettings) },
+        voiceBookmarkCount = viewModel.voiceBookmarkTriggers.collectAsStateWithLifecycle().value.count { it.isEnabled && !it.isOrphaned },
         onOpenNeuralVoicesSettings = { onNavigate(Screen.NeuralVoicesSettings) },
         onOpenCustomDictationSettings = { onNavigate(Screen.CustomDictationSettings) },
         onOpenDiagnosticLog = { onNavigate(Screen.DiagnosticLog) },
@@ -4608,7 +4714,8 @@ private fun MainWakeWordSettingsSection(
         onOpenKeywordDictionary = {
             viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.KEYWORD_DICTIONARY)
             onNavigate(Screen.Settings)
-        }
+        },
+        onOpenVoiceBookmarks = { onNavigate(Screen.VoiceBookmarksSettings) }
     )
 }
 
@@ -4654,6 +4761,7 @@ private fun MainAppWakeWordTopOverlay(
         currentScreen !is Screen.Settings &&
         currentScreen !is Screen.WakeWordSettings &&
         currentScreen !is Screen.WakeWordCalibration &&
+        currentScreen !is Screen.VoiceBookmarksSettings &&
         currentScreen !is Screen.NeuralVoicesSettings &&
         currentScreen !is Screen.CustomDictationSettings &&
         currentScreen !is Screen.RedditPostStudio &&

@@ -961,6 +961,10 @@ class TextToSpeechManager(
     }
 
     fun speak(text: String, messageId: Long? = null) {
+        if (AudioStateMediator.isNonAuditoryNavigationGateLocked()) {
+            Log.d(TAG, "Suppressed TTS prompt during active 1.5s non-auditory navigation gate")
+            return
+        }
         val cleanText = sanitizeMarkdownForSpeech(text)
         if (cleanText.isBlank()) {
             scheduleAcousticSettlingBeforeListening(ACOUSTIC_SETTLING_DELAY_MS)

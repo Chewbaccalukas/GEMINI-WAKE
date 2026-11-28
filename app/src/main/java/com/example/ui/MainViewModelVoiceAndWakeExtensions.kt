@@ -794,6 +794,15 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
         hasPendingFavoritesPicker ||
         com.example.tracker.ProgrammableTrackerManager.activeFileConflict.value != null
 
+    if (hasPendingDictConfirm) {
+        if (!isFinal) {
+            return false
+        }
+        if (handleActiveNavigationGateFinalPacket(primaryTranscript)) {
+            return true
+        }
+    }
+
     if (hasAnyIsolatedModal && !isCurrentlyDictating && isFinal) {
         val activeWakePhrasesForModal = collectAllActiveWakePhrases()
         when (
@@ -804,6 +813,13 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
             )
         ) {
             is com.example.voice.ModalUtteranceFilterResult.QualifiedConfirm -> {
+                if (hasPendingDictConfirm &&
+                    _pendingDictionaryConfirmation.value?.timeoutPolicy ==
+                    com.example.voice.NavigationGateTimeoutPolicy.REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT
+                ) {
+                    confirmPendingDictionaryConfirmationNow(reason = "modal_confirm:${modalEval.matchedCommand}")
+                    return true
+                }
                 if (hasPendingTrackerConfirm) {
                     com.example.tracker.ProgrammableTrackerManager.evaluateSpokenUtteranceForConfirmationOrTracking(
                         context = getApplication(),
@@ -826,7 +842,7 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
                     dismissedAny = true
                 }
                 if (hasPendingDictConfirm) {
-                    cancelPendingDictionaryConfirmation()
+                    cancelPendingDictionaryConfirmation(reason = "modal_cancel:${modalEval.matchedCommand}")
                     dismissedAny = true
                 }
                 if (hasPendingWakeOverlay) {
@@ -867,8 +883,13 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
     }
 
     if (isFinal && !isCurrentlyDictating && !hasPendingTrackerConfirm) {
-        val dictRules = AppSettingsManager.keywordDictionaryRules.value
-        if (dictRules.isNotEmpty() && evaluateAndExecuteKeywordDictionaryForSpokenInput(primaryTranscript)) {
+        val dictRules = collectCombinedKeywordAndBookmarkRules()
+        if (dictRules.isNotEmpty() && evaluateAndExecuteKeywordDictionaryForSpokenInput(
+                spokenTranscript = primaryTranscript,
+                stabilizationSource = com.example.voice.TranscriptStabilizationSource.FINAL_PACKET,
+                isDuringContinuousDictation = false
+            )
+        ) {
             return true
         }
     }
@@ -3778,8 +3799,71 @@ fun MainViewModel.clearKeywordDictionaryLogs() {
     com.example.util.KeywordDictionaryLogManager.clearLogs(getApplication())
 }
 
+internal fun MainViewModel.collectCombinedKeywordAndBookmarkRules(): List<com.example.voice.KeywordDictionaryRule> {
+    val staticRules = AppSettingsManager.keywordDictionaryRules.value
+    val bookmarkRules = runCatching { voiceSettingsRepository.toKeywordDictionaryRules() }.getOrDefault(emptyList())
+    return staticRules + bookmarkRules
+}
+
+fun MainViewModel.validateCustomWakeTriggerPhrase(
+    rawPhrase: String,
+    editingTriggerId: String? = null
+): com.example.voice.TriggerPhraseValidationResult {
+    return voiceSettingsRepository.validatePhrase(
+        rawPhrase = rawPhrase,
+        editingTriggerId = editingTriggerId,
+        activeWakeWords = collectAllActiveWakePhrases() + MainViewModel.BUILT_IN_DEFAULT_WAKE_PHRASES,
+        activeKeywordRules = AppSettingsManager.keywordDictionaryRules.value
+    )
+}
+
+suspend fun MainViewModel.saveCustomWakeTrigger(
+    id: String? = null,
+    rawPhrase: String,
+    targetConversationId: String,
+    targetTurnId: String,
+    label: String,
+    isEnabled: Boolean = true
+): com.example.data.repository.VoiceBookmarkSaveResult {
+    return voiceSettingsRepository.upsertTrigger(
+        id = id,
+        rawPhrase = rawPhrase,
+        targetConversationId = targetConversationId,
+        targetTurnId = targetTurnId,
+        label = label,
+        isEnabled = isEnabled,
+        activeWakeWords = collectAllActiveWakePhrases() + MainViewModel.BUILT_IN_DEFAULT_WAKE_PHRASES,
+        activeKeywordRules = AppSettingsManager.keywordDictionaryRules.value
+    )
+}
+
+fun MainViewModel.toggleCustomWakeTriggerEnabled(triggerId: String, enabled: Boolean) {
+    viewModelScope.launch {
+        voiceSettingsRepository.setTriggerEnabled(triggerId, enabled)
+    }
+}
+
+fun MainViewModel.deleteCustomWakeTrigger(
+    triggerId: String,
+    onDeleted: (com.example.voice.CustomWakeTriggerEntity?) -> Unit = {}
+) {
+    viewModelScope.launch {
+        val removed = voiceSettingsRepository.deleteTrigger(triggerId)
+        withContext(Dispatchers.Main.immediate) {
+            onDeleted(removed)
+        }
+    }
+}
+
+fun MainViewModel.restoreCustomWakeTrigger(entity: com.example.voice.CustomWakeTriggerEntity) {
+    viewModelScope.launch {
+        voiceSettingsRepository.restoreTrigger(entity)
+        voiceSettingsRepository.refreshOrphanedStatus(AppSettingsManager.pinnedMessageIds.value)
+    }
+}
+
 fun MainViewModel.evaluateKeywordDictionaryDryRun(transcript: String): com.example.voice.KeywordDictionaryEvaluationResult {
-    val rules = AppSettingsManager.keywordDictionaryRules.value
+    val rules = collectCombinedKeywordAndBookmarkRules()
     val availableIds = allChats.value.map { it.id }.toSet().takeIf { it.isNotEmpty() }
     val result = com.example.voice.KeywordDictionaryEngine.evaluateSpokenInput(
         spokenTranscript = transcript,
@@ -3791,15 +3875,111 @@ fun MainViewModel.evaluateKeywordDictionaryDryRun(transcript: String): com.examp
     return result
 }
 
-fun MainViewModel.evaluateAndExecuteKeywordDictionaryForSpokenInput(spokenTranscript: String): Boolean {
-    val rules = AppSettingsManager.keywordDictionaryRules.value
+fun MainViewModel.handleStabilizedKeywordBoundaryTranscript(
+    candidates: List<String>,
+    isDictationSegment: Boolean,
+    stabilizationSource: com.example.voice.TranscriptStabilizationSource
+): Boolean {
+    if (!com.example.voice.UtteranceShapeFilter.isStabilizedSource(stabilizationSource)) {
+        return false
+    }
+    if (_isSleepMode.value || _isVoiceToTextInputActive.value) {
+        return false
+    }
+    val primaryTranscript = candidates.firstOrNull()?.trim().orEmpty()
+    if (primaryTranscript.isBlank()) return false
+
+    val activeGate = _pendingDictionaryConfirmation.value
+    if (activeGate != null) {
+        if (stabilizationSource == com.example.voice.TranscriptStabilizationSource.FINAL_PACKET) {
+            return handleActiveNavigationGateFinalPacket(primaryTranscript)
+        }
+        val incomingFingerprint = com.example.voice.UtteranceShapeFilter.buildFingerprint(primaryTranscript)
+        return activeGate.triggerFingerprint.isNotBlank() && incomingFingerprint == activeGate.triggerFingerprint
+    }
+
+    val rules = collectCombinedKeywordAndBookmarkRules()
+    if (rules.isEmpty()) return false
+    return evaluateAndExecuteKeywordDictionaryForSpokenInput(
+        spokenTranscript = primaryTranscript,
+        stabilizationSource = stabilizationSource,
+        isDuringContinuousDictation = isDictationSegment
+    )
+}
+
+internal fun MainViewModel.handleActiveNavigationGateFinalPacket(primaryTranscript: String): Boolean {
+    val active = _pendingDictionaryConfirmation.value
+        ?: if (nonAuditoryNavigationGate.gateState.value.isActive) null else return false
+    val activeFingerprint = active?.triggerFingerprint
+        ?: nonAuditoryNavigationGate.gateState.value.triggerFingerprint
+    val activeEpoch = active?.triggerSequenceEpoch ?: nonAuditoryNavigationGate.gateState.value.gateId
+    val incomingFingerprint = com.example.voice.UtteranceShapeFilter.buildFingerprint(primaryTranscript)
+    // Revision #2: Drop duplicate onResults ACK matching the active countdown's triggering payload
+    if (activeFingerprint.isNotBlank() && incomingFingerprint == activeFingerprint) {
+        wakeWordManager.appendDiagnosticTraceLog(
+            stage = "NAV_GATE_DUPLICATE_ACK_DROPPED",
+            details = "epoch=$activeEpoch fingerprint=\"${incomingFingerprint.take(40)}\""
+        )
+        return true
+    }
+
+    if (nonAuditoryNavigationGate.gateState.value.isActive &&
+        nonAuditoryNavigationGate.onIncomingSpeech(primaryTranscript, isFinal = true)
+    ) {
+        return true
+    }
+
+    val controlEval = com.example.voice.UtteranceShapeFilter.evaluateGateControlIntent(
+        rawTranscript = primaryTranscript,
+        isFinal = true
+    )
+    when (controlEval.intent) {
+        com.example.voice.GateControlIntentType.CANCEL -> {
+            cancelPendingDictionaryConfirmation(
+                reason = "voice_cancel:${controlEval.matchedToken ?: "cancel"}",
+                timedOutWithoutConfirmation = false
+            )
+            return true
+        }
+        com.example.voice.GateControlIntentType.CONFIRM -> {
+            confirmPendingDictionaryConfirmationNow(
+                reason = "voice_confirm:${controlEval.matchedToken ?: "confirm"}"
+            )
+            return true
+        }
+        com.example.voice.GateControlIntentType.NONE -> Unit
+    }
+    return false
+}
+
+fun MainViewModel.evaluateAndExecuteKeywordDictionaryForSpokenInput(
+    spokenTranscript: String,
+    stabilizationSource: com.example.voice.TranscriptStabilizationSource =
+        com.example.voice.TranscriptStabilizationSource.FINAL_PACKET,
+    isDuringContinuousDictation: Boolean = _isInChatDictationActive.value || speechRecognitionCoordinator.isInChatDictationMode
+): Boolean {
+    if (!com.example.voice.UtteranceShapeFilter.isStabilizedSource(stabilizationSource)) {
+        return false
+    }
+    val activeGate = _pendingDictionaryConfirmation.value
+    if (activeGate != null || nonAuditoryNavigationGate.gateState.value.isActive) {
+        if (stabilizationSource == com.example.voice.TranscriptStabilizationSource.FINAL_PACKET) {
+            return handleActiveNavigationGateFinalPacket(spokenTranscript)
+        }
+        val fp = com.example.voice.UtteranceShapeFilter.buildFingerprint(spokenTranscript)
+        val activeFp = activeGate?.triggerFingerprint ?: nonAuditoryNavigationGate.gateState.value.triggerFingerprint
+        return activeFp.isNotBlank() && fp == activeFp
+    }
+
+    val rules = collectCombinedKeywordAndBookmarkRules()
     if (rules.isEmpty()) return false
     val availableIds = allChats.value.map { it.id }.toSet().takeIf { it.isNotEmpty() }
     val result = com.example.voice.KeywordDictionaryEngine.evaluateSpokenInput(
         spokenTranscript = spokenTranscript,
         rules = rules,
         activeChatId = _currentChatId.value,
-        availableChatIds = availableIds
+        availableChatIds = availableIds,
+        stabilizationSource = stabilizationSource
     )
     // Log meaningful evaluations (matches, Guard 1 ignored conversational hits, unavailable, disabled)
     if (result.outcome != com.example.voice.KeywordEvaluationOutcome.NO_MATCH) {
@@ -3809,19 +3989,53 @@ fun MainViewModel.evaluateAndExecuteKeywordDictionaryForSpokenInput(spokenTransc
     val matchedRule = result.matchedRule ?: return false
     if (!result.outcome.isPositiveTrigger) return false
 
-    AppSettingsManager.recordKeywordDictionaryRuleHit(getApplication(), matchedRule.id)
-    com.example.voice.AudioCommandSanitizer.playVoiceCommandHaptic(
-        getApplication(),
-        "Keyword: ${matchedRule.keyword}"
-    )
+    // Revision #1: Capture clean pre-command dictation & composer prompt buffer snapshot BEFORE ingesting command tokens
+    val preGateSegments = if (isDuringContinuousDictation) {
+        speechRecognitionCoordinator.snapshotAccumulatedDictationSegments()
+    } else {
+        emptyList()
+    }
+    val cleanPreGatePreview = if (isDuringContinuousDictation) {
+        preGateSegments.joinToString(" ").trim()
+    } else {
+        _dictationPreviewText.value
+    }
+    val preGateDraft = _currentDraftText.value
+    val activePromptSnap = _activePromptTextSnapshot.value.ifEmpty { preGateDraft }
+    val selStartSnap = _selectionRangeSnapshotStart.value.coerceIn(0, activePromptSnap.length)
+    val selEndSnap = _selectionRangeSnapshotEnd.value.coerceIn(0, activePromptSnap.length)
+
+    if (!matchedRule.id.startsWith(com.example.data.repository.VoiceSettingsRepository.BOOKMARK_RULE_ID_PREFIX)) {
+        AppSettingsManager.recordKeywordDictionaryRuleHit(getApplication(), matchedRule.id)
+    }
 
     if (result.requiresCancellableConfirmation) {
+        if (isDuringContinuousDictation) {
+            _dictationPreviewText.value = cleanPreGatePreview
+            speechRecognitionCoordinator.pauseDictationFinalizeTimersForGate()
+        }
         scheduleKeywordDictionaryConfirmedExecution(
             rule = matchedRule,
             spokenTranscript = spokenTranscript,
-            trailingPrompt = result.trailingPrompt
+            trailingPrompt = result.trailingPrompt,
+            timeoutPolicy = result.timeoutPolicy,
+            triggerFingerprint = result.triggerFingerprint,
+            wasDictatingBeforeGate = isDuringContinuousDictation,
+            preGateDraftSnapshot = preGateDraft,
+            preGatePreviewSnapshot = cleanPreGatePreview,
+            preGateAccumulatedSegmentsSnapshot = preGateSegments,
+            activePromptTextSnapshot = activePromptSnap,
+            selectionRangeSnapshotStart = selStartSnap,
+            selectionRangeSnapshotEnd = selEndSnap
         )
     } else {
+        if (isDuringContinuousDictation) {
+            _dictationPreviewText.value = cleanPreGatePreview
+        }
+        com.example.voice.AudioCommandSanitizer.playVoiceCommandHaptic(
+            getApplication(),
+            "Keyword: ${matchedRule.keyword}"
+        )
         executeKeywordDictionaryActionImmediate(
             rule = matchedRule,
             spokenTranscript = spokenTranscript,
@@ -3834,63 +4048,221 @@ fun MainViewModel.evaluateAndExecuteKeywordDictionaryForSpokenInput(spokenTransc
 internal fun MainViewModel.scheduleKeywordDictionaryConfirmedExecution(
     rule: com.example.voice.KeywordDictionaryRule,
     spokenTranscript: String,
-    trailingPrompt: String?
+    trailingPrompt: String?,
+    timeoutPolicy: com.example.voice.NavigationGateTimeoutPolicy =
+        com.example.voice.NavigationGateTimeoutPolicy.AUTO_EXECUTE_ON_TIMEOUT,
+    triggerFingerprint: String = com.example.voice.UtteranceShapeFilter.buildFingerprint(spokenTranscript),
+    wasDictatingBeforeGate: Boolean = false,
+    preGateDraftSnapshot: String = _currentDraftText.value,
+    preGatePreviewSnapshot: String = _dictationPreviewText.value,
+    preGateAccumulatedSegmentsSnapshot: List<String> = emptyList(),
+    activePromptTextSnapshot: String = _activePromptTextSnapshot.value.ifEmpty { preGateDraftSnapshot },
+    selectionRangeSnapshotStart: Int = _selectionRangeSnapshotStart.value.coerceIn(0, activePromptTextSnapshot.length),
+    selectionRangeSnapshotEnd: Int = _selectionRangeSnapshotEnd.value.coerceIn(0, activePromptTextSnapshot.length)
 ) {
     dictionaryConfirmationJob?.cancel()
-    val totalMs = com.example.voice.PendingDictionaryConfirmation.DEFAULT_CONFIRMATION_WINDOW_MS
+    dictionaryConfirmationJob = null
+    val totalMs = com.example.navigation.NonAuditoryNavigationGate.DEFAULT_COUNTDOWN_MS
     val confirmId = System.nanoTime()
+    val sequenceEpoch = ++dictionaryGateSequenceEpoch
     val targetLabel = rule.targetSummary()
-    _pendingDictionaryConfirmation.value = com.example.voice.PendingDictionaryConfirmation(
+    val isDestructive = timeoutPolicy ==
+        com.example.voice.NavigationGateTimeoutPolicy.REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT
+
+    // Acoustic Silence Invariant: strictly zero chimes, TTS prompts, or system notifications during 1.5s gate
+    com.example.voice.AudioStateMediator.setIsolatedModalActive("dictionary_confirmation", true)
+    com.example.voice.AudioCommandSanitizer.playNavigationGateStartTickHaptic(getApplication())
+
+    val pendingSnapshot = com.example.voice.PendingDictionaryConfirmation(
         confirmationId = confirmId,
         ruleId = rule.id,
         matchedKeyword = rule.keyword,
         targetLabel = targetLabel,
         targetChatId = rule.targetChatId,
-        functionType = rule.functionType,
+        targetTurnId = rule.targetTurnId,
+        functionType = if (rule.targetType == com.example.voice.KeywordTargetType.CHAT_ID) null else rule.functionType,
         starterPrompt = rule.starterPrompt ?: trailingPrompt,
         spokenTranscript = spokenTranscript,
         remainingMs = totalMs,
-        totalDurationMs = totalMs
+        totalDurationMs = totalMs,
+        timeoutPolicy = timeoutPolicy,
+        triggerSequenceEpoch = sequenceEpoch,
+        triggerFingerprint = triggerFingerprint,
+        wasDictatingBeforeGate = wasDictatingBeforeGate,
+        preGateDraftSnapshot = preGateDraftSnapshot,
+        preGatePreviewSnapshot = preGatePreviewSnapshot,
+        preGateAccumulatedSegmentsSnapshot = preGateAccumulatedSegmentsSnapshot,
+        activePromptTextSnapshot = activePromptTextSnapshot,
+        selectionRangeSnapshotStart = selectionRangeSnapshotStart,
+        selectionRangeSnapshotEnd = selectionRangeSnapshotEnd,
+        dictationSegmentBufferSnapshot = preGateAccumulatedSegmentsSnapshot
     )
-    com.example.voice.AudioStateMediator.setIsolatedModalActive("dictionary_confirmation", true)
-    wakeWordManager.setStatusMessage("Executing \"$targetLabel\" in 1.5s — tap Activity pill to cancel")
+    _pendingDictionaryConfirmation.value = pendingSnapshot
 
-    dictionaryConfirmationJob = viewModelScope.launch(Dispatchers.Main.immediate) {
-        var remaining = totalMs
-        val stepMs = 100L
-        while (remaining > 0L) {
-            kotlinx.coroutines.delay(stepMs)
-            remaining = (remaining - stepMs).coerceAtLeast(0L)
-            val current = _pendingDictionaryConfirmation.value
-            if (current == null || current.confirmationId != confirmId) {
-                com.example.voice.AudioStateMediator.setIsolatedModalActive(
-                    "dictionary_confirmation",
-                    _pendingDictionaryConfirmation.value != null
-                )
-                return@launch
-            }
-            _pendingDictionaryConfirmation.value = current.copy(remainingMs = remaining)
+    wakeWordManager.setStatusMessage(
+        if (isDestructive) {
+            "Confirm \"$targetLabel\" in 1.5s or tap capsule to cancel"
+        } else {
+            "Executing \"$targetLabel\" in 1.5s — tap capsule to cancel"
         }
-        val activeConfirm = _pendingDictionaryConfirmation.value
-        if (activeConfirm != null && activeConfirm.confirmationId == confirmId) {
+    )
+
+    val gateSnapshot = com.example.navigation.PromptBufferSnapshot(
+        text = activePromptTextSnapshot.ifEmpty { preGateDraftSnapshot },
+        selectionStart = selectionRangeSnapshotStart,
+        selectionEnd = selectionRangeSnapshotEnd,
+        dictationSegments = preGateAccumulatedSegmentsSnapshot,
+        previewText = preGatePreviewSnapshot,
+        wasDictating = wasDictatingBeforeGate
+    )
+
+    nonAuditoryNavigationGate.triggerGate(
+        scope = viewModelScope,
+        targetLabel = targetLabel,
+        isDestructive = isDestructive,
+        snapshot = gateSnapshot,
+        triggerFingerprint = triggerFingerprint,
+        totalDurationMs = totalMs,
+        onTick = { remainingMs, _ ->
+            val current = _pendingDictionaryConfirmation.value
+            if (current != null && current.confirmationId == confirmId) {
+                _pendingDictionaryConfirmation.value = current.copy(remainingMs = remainingMs)
+            }
+        },
+        onConfirmExecute = {
+            val active = _pendingDictionaryConfirmation.value ?: pendingSnapshot
             _pendingDictionaryConfirmation.value = null
             com.example.voice.AudioStateMediator.setIsolatedModalActive("dictionary_confirmation", false)
+            if (active.wasDictatingBeforeGate) {
+                _dictationPreviewText.value = active.preGatePreviewSnapshot
+                speechRecognitionCoordinator.restoreAccumulatedDictationSegments(
+                    active.dictationSegmentBufferSnapshot.ifEmpty {
+                        active.preGateAccumulatedSegmentsSnapshot
+                    }
+                )
+            }
             executeKeywordDictionaryActionImmediate(
                 rule = rule,
                 spokenTranscript = spokenTranscript,
-                trailingPrompt = trailingPrompt
+                trailingPrompt = rule.starterPrompt ?: trailingPrompt
+            )
+        },
+        onCancelled = { reason, timedOutWithoutConfirmation, _ ->
+            val active = _pendingDictionaryConfirmation.value ?: pendingSnapshot
+            finalizeCancelledDictionaryConfirmation(
+                active = active,
+                reason = reason,
+                timedOutWithoutConfirmation = timedOutWithoutConfirmation
             )
         }
-    }
+    )
 }
 
-fun MainViewModel.cancelPendingDictionaryConfirmation() {
-    val active = _pendingDictionaryConfirmation.value ?: return
+fun MainViewModel.confirmPendingDictionaryConfirmationNow(reason: String = "explicit_confirm") {
+    val active = _pendingDictionaryConfirmation.value
+    if (nonAuditoryNavigationGate.gateState.value.isActive) {
+        wakeWordManager.appendDiagnosticTraceLog(
+            stage = "NAV_GATE_CONFIRMED",
+            details = "reason=$reason target=${active?.targetLabel ?: nonAuditoryNavigationGate.gateState.value.targetLabel} epoch=${active?.triggerSequenceEpoch ?: nonAuditoryNavigationGate.gateState.value.gateId}"
+        )
+        if (nonAuditoryNavigationGate.confirmNow(reason)) {
+            return
+        }
+    }
+    if (active == null) return
+    val matchedRule = collectCombinedKeywordAndBookmarkRules()
+        .firstOrNull { it.id == active.ruleId }
+        ?: com.example.voice.KeywordDictionaryRule(
+            id = active.ruleId,
+            keyword = active.matchedKeyword,
+            targetType = if (active.targetChatId != null && (active.functionType == null || active.targetTurnId != null)) {
+                com.example.voice.KeywordTargetType.CHAT_ID
+            } else {
+                com.example.voice.KeywordTargetType.APP_FUNCTION
+            },
+            targetChatId = active.targetChatId,
+            targetTurnId = active.targetTurnId,
+            functionType = active.functionType ?: com.example.voice.KeywordAppFunction.OPEN_CHAT,
+            starterPrompt = active.starterPrompt
+        )
     dictionaryConfirmationJob?.cancel()
     dictionaryConfirmationJob = null
     _pendingDictionaryConfirmation.value = null
     com.example.voice.AudioStateMediator.setIsolatedModalActive("dictionary_confirmation", false)
-    wakeWordManager.setStatusMessage("Cancelled keyword navigation: ${active.targetLabel}")
+    com.example.voice.AudioStateMediator.setNonAuditoryNavigationGateActive(false)
+    if (active.wasDictatingBeforeGate) {
+        _dictationPreviewText.value = active.preGatePreviewSnapshot
+        speechRecognitionCoordinator.restoreAccumulatedDictationSegments(
+            active.dictationSegmentBufferSnapshot.ifEmpty {
+                active.preGateAccumulatedSegmentsSnapshot
+            }
+        )
+    }
+    wakeWordManager.appendDiagnosticTraceLog(
+        stage = "NAV_GATE_CONFIRMED",
+        details = "reason=$reason target=${active.targetLabel} epoch=${active.triggerSequenceEpoch}"
+    )
+    executeKeywordDictionaryActionImmediate(
+        rule = matchedRule,
+        spokenTranscript = active.spokenTranscript,
+        trailingPrompt = active.starterPrompt
+    )
+}
+
+/**
+ * Restores prompt input text, cursor [TextRange] selection, and accumulated dictation
+ * segments from the snapshot captured prior to entering the 1.5s Draggable Capsule gate.
+ */
+fun MainViewModel.restoreDictationBuffer(active: com.example.voice.PendingDictionaryConfirmation) {
+    val restoredPrompt = active.activePromptTextSnapshot.ifEmpty { active.preGateDraftSnapshot }
+    val safeStart = active.selectionRangeSnapshotStart.coerceIn(0, restoredPrompt.length)
+    val safeEnd = active.selectionRangeSnapshotEnd.coerceIn(0, restoredPrompt.length)
+    _currentDraftText.value = restoredPrompt
+    _activePromptTextSnapshot.value = restoredPrompt
+    _selectionRangeSnapshotStart.value = safeStart
+    _selectionRangeSnapshotEnd.value = safeEnd
+    _restoredPromptBufferEvent.value = RestoredPromptBuffer(
+        text = restoredPrompt,
+        selectionStart = safeStart,
+        selectionEnd = safeEnd
+    )
+
+    val restoredSegments = active.dictationSegmentBufferSnapshot.ifEmpty {
+        active.preGateAccumulatedSegmentsSnapshot
+    }
+    _dictationPreviewText.value = active.preGatePreviewSnapshot
+    if (active.wasDictatingBeforeGate) {
+        _isInChatDictationActive.value = true
+        speechRecognitionCoordinator.resumeContinuousDictationAfterGateCancel(
+            snapshot = restoredSegments,
+            reason = "restore_dictation_buffer"
+        )
+    } else if (restoredSegments.isNotEmpty()) {
+        speechRecognitionCoordinator.restoreAccumulatedDictationSegments(restoredSegments)
+    }
+}
+
+private fun MainViewModel.finalizeCancelledDictionaryConfirmation(
+    active: com.example.voice.PendingDictionaryConfirmation,
+    reason: String,
+    timedOutWithoutConfirmation: Boolean
+) {
+    dictionaryConfirmationJob?.cancel()
+    dictionaryConfirmationJob = null
+    _pendingDictionaryConfirmation.value = null
+    com.example.voice.AudioStateMediator.setIsolatedModalActive("dictionary_confirmation", false)
+    com.example.voice.AudioStateMediator.setNonAuditoryNavigationGateActive(false)
+
+    // Restore prompt input text, TextRange cursor/selection, and dictation segment buffers cleanly
+    restoreDictationBuffer(active)
+
+    wakeWordManager.setStatusMessage(
+        if (timedOutWithoutConfirmation) {
+            "Timed out without confirmation: ${active.targetLabel}"
+        } else {
+            "Cancelled keyword navigation: ${active.targetLabel}"
+        }
+    )
     com.example.util.KeywordDictionaryLogManager.recordEvaluation(
         getApplication(),
         com.example.voice.KeywordDictionaryLogEntry(
@@ -3905,8 +4277,33 @@ fun MainViewModel.cancelPendingDictionaryConfirmation() {
             resolvedTargetSummary = active.targetLabel,
             utteranceShapePassed = true,
             confirmationCancelled = true,
-            debugTrace = "User cancelled pending 1.5s confirmation for ${active.targetLabel}"
+            debugTrace = if (timedOutWithoutConfirmation) {
+                "1.5s destructive gate timed out without confirmation ($reason); dictation snapshot restored=${active.wasDictatingBeforeGate}"
+            } else {
+                "Cancelled pending 1.5s gate ($reason) for ${active.targetLabel}; dictation snapshot restored=${active.wasDictatingBeforeGate}"
+            }
         )
+    )
+}
+
+fun MainViewModel.cancelPendingDictionaryConfirmation(
+    reason: String = "user_tap_cancel",
+    timedOutWithoutConfirmation: Boolean = false
+) {
+    if (nonAuditoryNavigationGate.gateState.value.isActive) {
+        if (nonAuditoryNavigationGate.cancel(
+                reason = reason,
+                timedOutWithoutConfirmation = timedOutWithoutConfirmation
+            )
+        ) {
+            return
+        }
+    }
+    val active = _pendingDictionaryConfirmation.value ?: return
+    finalizeCancelledDictionaryConfirmation(
+        active = active,
+        reason = reason,
+        timedOutWithoutConfirmation = timedOutWithoutConfirmation
     )
 }
 
@@ -3920,6 +4317,35 @@ internal fun MainViewModel.executeKeywordDictionaryActionImmediate(
 
     if (rule.targetType == com.example.voice.KeywordTargetType.CHAT_ID) {
         val chatId = rule.targetChatId?.takeIf { it > 0L } ?: return
+        val turnId = rule.targetTurnId?.takeIf { it > 0L }
+        if (turnId != null) {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                val validTarget = withContext(Dispatchers.IO) {
+                    val chat = runCatching { repository.getChatByIdSync(chatId) }.getOrNull()
+                        ?.takeIf { !it.isDeleted }
+                    val msg = runCatching { messageRepository.getMessageByIdSync(turnId) }.getOrNull()
+                        ?.takeIf { !it.isDeleted && it.chatId == chatId && it.hasPersistableContent }
+                    val isPinned = turnId in AppSettingsManager.pinnedMessageIds.value
+                    chat != null && msg != null && isPinned
+                }
+                if (!validTarget) {
+                    voiceSettingsRepository.refreshOrphanedStatus(AppSettingsManager.pinnedMessageIds.value)
+                    wakeWordManager.setStatusMessage(
+                        "Bookmark \"${rule.keyword}\" target turn was unpinned or deleted"
+                    )
+                    return@launch
+                }
+                dispatchVoiceNavigationCommand(
+                    route = "chat/$chatId",
+                    rawTranscript = spokenTranscript
+                )
+                openChatAtMessage(chatId = chatId, messageId = turnId)
+                if (!promptToSend.isNullOrBlank()) {
+                    sendMessage(chatId = chatId, text = promptToSend, triggeredByWakeWord = true)
+                }
+            }
+            return
+        }
         dispatchVoiceNavigationCommand(
             route = "chat/$chatId",
             rawTranscript = spokenTranscript

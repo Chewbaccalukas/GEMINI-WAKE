@@ -195,3 +195,35 @@
 - **`UniversalDrawerTrackerAndSettingsSuiteTest`**: `8/8 PASSED` (`--max-workers=1`)
 - **`ReplyNotificationAndNetworkStatusTest`**: `2/2 PASSED` (`--max-workers=1`)
 - **`compile_applet`**: `BUILD SUCCEEDED`
+
+---
+
+## 10. Upgrade #1 (`UtteranceShapeFilter` & `NonAuditoryNavigationGate`) + Nexus Header SAF Export & In-Chat `.txt` Share
+
+### 10.1 `UtteranceShapeFilter` (`com.example.voice.UtteranceShapeFilter`)
+- **Stability Check**: Ignores speculative partial speech packets; evaluates only when `isFinal == true` OR `silenceDurationMs >= 250L` (`UtteranceShapeResult.IgnoredSpeculativePartial`).
+- **Mathematical Shape Rule (S1 or S2)**: Accepts trigger only when `TotalTokens(T) <= 6` (S1) OR `KeywordIndex in [0, 1, 2]` (S2) (`UtteranceShapeResult.Accepted`).
+- **Conversational Bleed Protection**: Long monologues whose keyword occurs mid/late-sentence (`totalTokens > 6 && keywordIndex !in 0..2`, such as 14 words with keyword at index 8) are classified as `UtteranceShapeResult.ConversationalBleed` and rejected without interrupting dictation.
+
+### 10.2 `NonAuditoryNavigationGate` (`com.example.navigation.NonAuditoryNavigationGate`)
+- **Non-Blocking 1.5s Silent Gate**: Runs a 1500ms countdown via `StateFlow<GateState>` (`progress: 0.0f..1.0f`, `remainingMs`, `status`, `acousticSilenceEnforced`) wired into `MainViewModel`, `MainViewModelVoiceAndWakeExtensions`, and `DraggableSyncStatusBarPill`.
+- **Acoustic Silence Invariant**: Locks `AudioStateMediator.setNonAuditoryNavigationGateActive(true)` + `setIsolatedModalActive("non_auditory_navigation_gate", true)` so zero TTS speech announcements or chimes fire during the countdown.
+- **Dual Bail-Out Paths & State Preservation**:
+  - **Physical**: Single tap on `DraggableSyncStatusBarPill` calls `cancelByTap()`.
+  - **Vocal**: Incoming speech matching `"cancel"`, `"abort"`, or `"back"` calls `onIncomingSpeech()` -> `cancel()`.
+  - **Snapshot Restoration**: On cancellation (or destructive timeout without confirmation), preserves/restores prior composer prompt text, `TextRange` selection range, and accumulated dictation segments without wiping user input.
+
+### 10.3 Nexus Workspace Header SAF Export & In-Chat `.txt` Share Sheet
+- **Header Format Toggle (`nexus_header_format_toggle`)**: Compact `>= 48.dp` segmented pill in `NexusWorkspaceHeaderBar` (Wide, Collapsed, and Compact layouts) toggling between A4 `PDF` and `.txt`.
+- **Animated Direct SAF Export & Failure Snackbar (`nexus_header_direct_saf_export_button`)**: Directly launches Android SAF `CreateDocument` (`application/pdf` or `text/plain`) in the selected format with `AnimatedContent` transitions (`FileDownload` -> `CircularProgressIndicator` -> spring-bounced `CheckCircle` success badge) alongside `nexus_header_export_chat_button` (`NexusChatExportDialog`). The header checkmark fires **only after** `completePendingSafExport` succeeds (or after direct Share finishes); dismissing the SAF picker (`uri == null`) calls `cancelPendingSafExport()` to reset progress and staged buffers silently; and any export/generation/launcher/write failure resets progress flags cleanly and displays an audio-gated M3 Snackbar (`nexus_saf_export_error_snackbar`) with a `>= 48.dp` **Retry** button (`nexus_saf_export_retry_button`) across all overlay postures.
+- **In-Chat `.txt` Share Integration**: Added `chat_header_share_txt_button` (`>= 48.dp` in `ChatDetailScreen` TopAppBar) and `chat_drawer_share_txt_button` (`"Share Conversation (.txt)"` in `ChatOptionsDrawerOverlay`), generating temporary UTF-8 transcripts via `ChatSessionTranscriptExporter` + `FileProvider` and launching `Intent.ACTION_SEND` (`text/plain`).
+
+### 10.4 Verification Summary (`Stage 2`, `Stage 3`, `Stage 4`)
+- **`ArchitectureInvariantsTest`**: `4/4 PASSED` (`Room v29` schema preserved untouched)
+- **`Upgrade1UtteranceAndNavigationGateTest`**: `7/7 PASSED`
+- **`NexusHeaderExportAndChatShareTest`**: `7/7 PASSED`
+- **`KeywordDictionaryAndVoiceActivitySuiteTest`**: `13/13 PASSED`
+- **`NexusChatSessionExportTest`**: `23/23 PASSED`
+- **`ChatOptionsDrawerAndAudioRouteTest`**: `3/3 PASSED`
+- **`compile_applet`**: `BUILD SUCCEEDED`
+

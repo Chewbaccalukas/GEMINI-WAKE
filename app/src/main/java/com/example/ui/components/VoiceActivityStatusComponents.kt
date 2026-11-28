@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.voice.AudioStateMediator
 import com.example.voice.InAppVisualAlertEvent
+import com.example.voice.NavigationGateTimeoutPolicy
 import com.example.voice.VoiceActivityIndicatorState
 import com.example.voice.VoiceActivityPhase
 
@@ -86,9 +87,12 @@ data class VoiceActivityVisualSpec(
 fun resolveVoiceActivityVisualSpec(
     state: VoiceActivityIndicatorState
 ): VoiceActivityVisualSpec {
-    if (state.pendingConfirmation != null) {
+    val pending = state.pendingConfirmation
+    if (pending != null) {
+        val isDestructive =
+            pending.timeoutPolicy == NavigationGateTimeoutPolicy.REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT
         return VoiceActivityVisualSpec(
-            color = Color(0xFF0EA5E9), // Vivid Sky/Cyan for 1.5s cancel cue
+            color = if (isDestructive) Color(0xFFF59E0B) else Color(0xFF0EA5E9),
             icon = Icons.Default.Close,
             shouldPulse = true,
             shouldRotateIcon = false
@@ -353,7 +357,13 @@ fun TopBarVoiceActivityBadge(
     }
 
     val labelText = when {
-        pendingConfirm != null -> "Cancel: ${pendingConfirm.targetLabel}"
+        pendingConfirm != null -> {
+            if (pendingConfirm.timeoutPolicy == NavigationGateTimeoutPolicy.REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT) {
+                "Confirm/Cancel: ${pendingConfirm.targetLabel}"
+            } else {
+                "Cancel: ${pendingConfirm.targetLabel}"
+            }
+        }
         activityState.phase == VoiceActivityPhase.LISTENING -> stringResource(R.string.activity_pill_listening)
         activityState.phase == VoiceActivityPhase.PAUSED -> stringResource(R.string.activity_pill_paused)
         activityState.phase == VoiceActivityPhase.PROCESSING -> stringResource(R.string.activity_pill_processing)

@@ -28,9 +28,12 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.ChatSession
+import com.example.ui.MainViewModel
+import com.example.ui.cancelPendingDictionaryConfirmation
 import com.example.ui.components.DraggableSyncStatusBarPill
 import com.example.ui.components.SettingsKeywordDictionaryTabContent
 import com.example.ui.components.TopBarVoiceActivityBadge
+import com.example.ui.handleStabilizedKeywordBoundaryTranscript
 import com.example.ui.theme.AppTheme
 import com.example.ui.theme.GeminiWakeTheme
 import com.example.util.AppSettingsManager
@@ -78,6 +81,9 @@ class KeywordDictionaryAndVoiceActivitySuiteTest {
     @After
     fun tearDown() {
         composeTestRule.mainClock.autoAdvance = true
+        AudioStateMediator.setNonAuditoryNavigationGateActive(false)
+        AudioStateMediator.setIsolatedModalActive("dictionary_confirmation", false)
+        AudioStateMediator.updateVoiceActivityState(VoiceActivityState.IDLE, "test_teardown")
         KeywordDictionaryLogManager.clearLogs(context)
         ReplyNotificationHelper.resetVoiceHealthAlertCooldownForTest()
     }
@@ -495,6 +501,370 @@ class KeywordDictionaryAndVoiceActivitySuiteTest {
             val clipText = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
             assertTrue(clipText.contains("# Gemi Applied Keyword Dictionary Log Catalog"))
         } finally {
+            controller.pause().stop().destroy()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun speculativePartialsAreIgnoredWhile250msBoundaryAndFinalPacketEvaluateShapeAndPolicies() {
+        val rules = listOf(
+            KeywordDictionaryRule(
+                id = "rule_clear_chat",
+                keyword = "delete chat history",
+                matchMode = KeywordMatchMode.WHOLE_WORD,
+                targetType = KeywordTargetType.APP_FUNCTION,
+                functionType = KeywordAppFunction.CLEAR_CHAT_CONTEXT
+            ),
+            KeywordDictionaryRule(
+                id = "rule_settings",
+                keyword = "open settings",
+                matchMode = KeywordMatchMode.WHOLE_WORD,
+                targetType = KeywordTargetType.APP_FUNCTION,
+                functionType = KeywordAppFunction.OPEN_SETTINGS
+            )
+        )
+
+        // 1. Speculative partial transcripts must NEVER trigger evaluation
+        val speculativeIgnored = KeywordDictionaryEngine.evaluateSpokenInput(
+            spokenTranscript = "open settings",
+            rules = rules,
+            stabilizationSource = TranscriptStabilizationSource.SPECULATIVE_PARTIAL
+        )
+        assertEquals(KeywordEvaluationOutcome.NO_MATCH, speculativeIgnored.outcome)
+        assertTrue(speculativeIgnored.ignoredSpeculativePartial)
+        assertNull(speculativeIgnored.matchedRule)
+
+        // 2. 250ms silence pause boundary triggers navigational action with AUTO_EXECUTE_ON_TIMEOUT
+        val boundaryNav = KeywordDictionaryEngine.evaluateSpokenInput(
+            spokenTranscript = "open settings",
+            rules = rules,
+            stabilizationSource = TranscriptStabilizationSource.SILENCE_BOUNDARY_250MS
+        )
+        assertEquals(KeywordEvaluationOutcome.MATCHED_FUNCTION, boundaryNav.outcome)
+        assertTrue(boundaryNav.requiresCancellableConfirmation)
+        assertEquals(NavigationGateTimeoutPolicy.AUTO_EXECUTE_ON_TIMEOUT, boundaryNav.timeoutPolicy)
+        assertEquals("open settings", boundaryNav.triggerFingerprint)
+
+        // 3. Destructive function requires explicit confirmation or safe cancel on timeout
+        val destructiveHit = KeywordDictionaryEngine.evaluateSpokenInput(
+            spokenTranscript = "delete chat history",
+            rules = rules,
+            stabilizationSource = TranscriptStabilizationSource.FINAL_PACKET
+        )
+        assertEquals(KeywordEvaluationOutcome.MATCHED_FUNCTION, destructiveHit.outcome)
+        assertTrue(destructiveHit.requiresCancellableConfirmation)
+        assertEquals(
+            NavigationGateTimeoutPolicy.REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT,
+            destructiveHit.timeoutPolicy
+        )
+    }
+
+    @Test
+    fun gateControlIntentRequiresFinalShortUtteranceAtLeadingTokenIndex() {
+        // Speculative partials never cancel or confirm
+        val partialCancel = UtteranceShapeFilter.evaluateGateControlIntent("cancel", isFinal = false)
+        assertEquals(GateControlIntentType.NONE, partialCancel.intent)
+        assertTrue(partialCancel.ignoredSpeculativePartial)
+
+        // Final <=3-token cancel intents at index 0
+        assertEquals(
+            GateControlIntentType.CANCEL,
+            UtteranceShapeFilter.evaluateGateControlIntent("cancel", isFinal = true).intent
+        )
+        assertEquals(
+            GateControlIntentType.CANCEL,
+            UtteranceShapeFilter.evaluateGateControlIntent("abort right now", isFinal = true).intent
+        )
+        assertEquals(
+            GateControlIntentType.CANCEL,
+            UtteranceShapeFilter.evaluateGateControlIntent("back", isFinal = true).intent
+        )
+
+        // Final <=3-token affirmative prefixes at index 0 (Revision #4: e.g. "yes delete it")
+        assertEquals(
+            GateControlIntentType.CONFIRM,
+            UtteranceShapeFilter.evaluateGateControlIntent("yes delete it", isFinal = true).intent
+        )
+        assertEquals(
+            GateControlIntentType.CONFIRM,
+            UtteranceShapeFilter.evaluateGateControlIntent("confirm", isFinal = true).intent
+        )
+        assertEquals(
+            GateControlIntentType.CONFIRM,
+            UtteranceShapeFilter.evaluateGateControlIntent("proceed please", isFinal = true).intent
+        )
+        assertEquals(
+            GateControlIntentType.CONFIRM,
+            UtteranceShapeFilter.evaluateGateControlIntent("approve now", isFinal = true).intent
+        )
+
+        // Long >3-token or non-leading conversational phrases do not match gate control
+        assertEquals(
+            GateControlIntentType.NONE,
+            UtteranceShapeFilter.evaluateGateControlIntent("yes I would like to delete it later", isFinal = true).intent
+        )
+        assertEquals(
+            GateControlIntentType.NONE,
+            UtteranceShapeFilter.evaluateGateControlIntent("please cancel", isFinal = true).intent
+        )
+    }
+
+    @Test
+    fun nonAuditoryNavigationGateSuppressesSystemCuesNotificationsAndTts() {
+        val app = context.applicationContext as Application
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+
+        var audibleRan = false
+        AudioStateMediator.updateVoiceActivityState(VoiceActivityState.IDLE, "test_idle")
+        AudioStateMediator.setNonAuditoryNavigationGateActive(true)
+
+        assertTrue(AudioStateMediator.isNonAuditoryNavigationGateLocked())
+        assertTrue(AudioStateMediator.shouldSuppressAudibleFeedback())
+
+        val cueExecuted = AudioStateMediator.dispatchSystemCue(
+            context = context,
+            category = "NAV_GATE_TEST",
+            summary = "Blocked chime",
+            hapticPattern = null
+        ) {
+            audibleRan = true
+        }
+        assertFalse(cueExecuted)
+        assertFalse(audibleRan)
+
+        // Even real network errors must not dispatch system notifications during the 1.5s gate
+        val notifPosted = ReplyNotificationHelper.notifyVoiceHealthAlertIfListening(
+            context = context,
+            isListeningModeActive = true,
+            title = "Gemi Voice Service Error",
+            message = "Connectivity lost",
+            alertKey = "gate_lock_net_err",
+            errorCode = SpeechRecognizer.ERROR_NETWORK
+        )
+        assertFalse(notifPosted)
+
+        // TTS & StreamingVoicePlayer short-circuit cleanly without mutating playback/audio focus
+        val testScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate)
+        val ttsManager = TextToSpeechManager(context = context, scope = testScope)
+        val streamingPlayer = StreamingVoicePlayer(scope = testScope)
+        try {
+            ttsManager.speak("Should stay silent during 1.5s gate")
+            assertFalse(ttsManager.isSpeaking.value)
+            streamingPlayer.feedPcmChunk(byteArrayOf(1, 2, 3, 4))
+            assertFalse(streamingPlayer.isPlaying.value)
+        } finally {
+            ttsManager.shutdown()
+            streamingPlayer.release()
+        }
+    }
+
+    @Test
+    fun viewModelGateHandlesDuplicateFinalAck_rollsBackGhostKeyword_andSupportsDestructiveConfirm() {
+        val app = context.applicationContext as Application
+        val settingsRule = KeywordDictionaryRule(
+            id = "rule_open_settings_vm",
+            keyword = "open settings",
+            matchMode = KeywordMatchMode.WHOLE_WORD,
+            targetType = KeywordTargetType.APP_FUNCTION,
+            functionType = KeywordAppFunction.OPEN_SETTINGS
+        )
+        val destructiveRule = KeywordDictionaryRule(
+            id = "rule_clear_vm",
+            keyword = "clear chat context",
+            matchMode = KeywordMatchMode.WHOLE_WORD,
+            targetType = KeywordTargetType.APP_FUNCTION,
+            functionType = KeywordAppFunction.CLEAR_CHAT_CONTEXT
+        )
+        AppSettingsManager.upsertKeywordDictionaryRule(context, settingsRule)
+        AppSettingsManager.upsertKeywordDictionaryRule(context, destructiveRule)
+
+        val vm = MainViewModel(app)
+        try {
+            // Prepare continuous dictation buffer prior to command
+            vm._isInChatDictationActive.value = true
+            vm.speechRecognitionCoordinator.setInChatDictationMode(true, forceClearWakeLatch = true)
+            vm.speechRecognitionCoordinator.restoreAccumulatedDictationSegments(listOf("Quarterly report looks great"))
+            vm._currentDraftText.value = "Quarterly report looks great"
+            vm._dictationPreviewText.value = "Quarterly report looks great"
+
+            // Trigger 250ms boundary command during continuous dictation
+            val triggered = vm.handleStabilizedKeywordBoundaryTranscript(
+                candidates = listOf("open settings please"),
+                isDictationSegment = true,
+                stabilizationSource = TranscriptStabilizationSource.SILENCE_BOUNDARY_250MS
+            )
+            assertTrue(triggered)
+            val gate1 = vm.pendingDictionaryConfirmation.value
+            assertNotNull(gate1)
+            assertEquals(NavigationGateTimeoutPolicy.AUTO_EXECUTE_ON_TIMEOUT, gate1?.timeoutPolicy)
+            assertTrue(AudioStateMediator.isNonAuditoryNavigationGateLocked())
+
+            // Simulate SpeechRecognizer flushing onResults ACK at t=320ms with identical payload -> dropped as no-op
+            val ackHandled = vm.handleStabilizedKeywordBoundaryTranscript(
+                candidates = listOf("open settings please"),
+                isDictationSegment = true,
+                stabilizationSource = TranscriptStabilizationSource.FINAL_PACKET
+            )
+            assertTrue(ackHandled)
+            assertEquals(gate1?.confirmationId, vm.pendingDictionaryConfirmation.value?.confirmationId)
+            assertEquals(gate1?.triggerSequenceEpoch, vm.pendingDictionaryConfirmation.value?.triggerSequenceEpoch)
+
+            // Final "cancel right now" rolls back cleanly without ghost keyword and keeps dictation active
+            val cancelledByVoice = vm.handleStabilizedKeywordBoundaryTranscript(
+                candidates = listOf("cancel right now"),
+                isDictationSegment = true,
+                stabilizationSource = TranscriptStabilizationSource.FINAL_PACKET
+            )
+            assertTrue(cancelledByVoice)
+            assertNull(vm.pendingDictionaryConfirmation.value)
+            assertFalse(AudioStateMediator.isNonAuditoryNavigationGateLocked())
+            assertTrue(vm.isInChatDictationActive.value)
+            assertEquals("Quarterly report looks great", vm.currentDraftText.value)
+            assertEquals("Quarterly report looks great", vm.dictationPreviewText.value)
+            assertEquals(
+                listOf("Quarterly report looks great"),
+                vm.speechRecognitionCoordinator.getAccumulatedDictationSegments()
+            )
+
+            // Now test destructive command requiring explicit confirmation
+            val destructiveTriggered = vm.handleStabilizedKeywordBoundaryTranscript(
+                candidates = listOf("clear chat context"),
+                isDictationSegment = true,
+                stabilizationSource = TranscriptStabilizationSource.FINAL_PACKET
+            )
+            assertTrue(destructiveTriggered)
+            val destructiveGate = vm.pendingDictionaryConfirmation.value
+            assertNotNull(destructiveGate)
+            assertEquals(
+                NavigationGateTimeoutPolicy.REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT,
+                destructiveGate?.timeoutPolicy
+            )
+
+            // Saying "yes delete it" confirms and executes cleanly
+            val confirmed = vm.handleStabilizedKeywordBoundaryTranscript(
+                candidates = listOf("yes delete it"),
+                isDictationSegment = true,
+                stabilizationSource = TranscriptStabilizationSource.FINAL_PACKET
+            )
+            assertTrue(confirmed)
+            assertNull(vm.pendingDictionaryConfirmation.value)
+            assertFalse(AudioStateMediator.isNonAuditoryNavigationGateLocked())
+        } finally {
+            vm.cancelPendingDictionaryConfirmation(reason = "test_cleanup")
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun draggablePillRendersNonAuditoryCountdownProgressAndCancelsOnSingleTap() {
+        var cancelClicks = 0
+        var listenToggles = 0
+
+        val countdownState = VoiceActivityIndicatorState(
+            phase = VoiceActivityPhase.PROCESSING,
+            statusDetail = "Tap to cancel: Open App Settings (0.9s)",
+            pendingConfirmation = PendingDictionaryConfirmation(
+                confirmationId = 77L,
+                ruleId = "rule_settings",
+                matchedKeyword = "open settings",
+                targetLabel = "Open App Settings",
+                functionType = KeywordAppFunction.OPEN_SETTINGS,
+                remainingMs = 900L,
+                totalDurationMs = 1500L,
+                timeoutPolicy = NavigationGateTimeoutPolicy.AUTO_EXECUTE_ON_TIMEOUT
+            )
+        )
+
+        composeTestRule.mainClock.autoAdvance = false
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            controller.get().setContent {
+                GeminiWakeTheme(appTheme = AppTheme.DARK) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        DraggableSyncStatusBarPill(
+                            isOfflineLocalOnlyMode = false,
+                            pendingQueuedCount = 0,
+                            onToggleSyncMode = {},
+                            activityState = countdownState,
+                            onToggleActivityListening = { listenToggles++ },
+                            onCancelPendingConfirmation = { cancelClicks++ }
+                        )
+                    }
+                }
+            }
+            composeTestRule.mainClock.advanceTimeBy(200L)
+
+            composeTestRule.onNodeWithTag("voice_activity_pill_label", useUnmergedTree = true)
+                .assertTextContains("Cancel (0.9s)", substring = true)
+            composeTestRule.onNodeWithTag("voice_activity_pill_countdown_progress", useUnmergedTree = true)
+                .assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("voice_activity_pill_zone").performClick()
+            composeTestRule.mainClock.advanceTimeBy(150L)
+
+            assertEquals(1, cancelClicks)
+            assertEquals(0, listenToggles)
+        } finally {
+            composeTestRule.mainClock.autoAdvance = true
+            controller.pause().stop().destroy()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w800dp-h1280dp-xhdpi")
+    fun draggablePillDestructiveGateProgressRendersCleanlyOnLenovoIdeaTabGen2() {
+        var cancelClicks = 0
+        val destructiveState = VoiceActivityIndicatorState(
+            phase = VoiceActivityPhase.PROCESSING,
+            statusDetail = "Confirm \"Clear Active Chat History\" or tap Cancel (1.2s)",
+            pendingConfirmation = PendingDictionaryConfirmation(
+                confirmationId = 88L,
+                ruleId = "rule_clear",
+                matchedKeyword = "clear chat",
+                targetLabel = "Clear Active Chat History",
+                functionType = KeywordAppFunction.CLEAR_CHAT_CONTEXT,
+                remainingMs = 1200L,
+                totalDurationMs = 1500L,
+                timeoutPolicy = NavigationGateTimeoutPolicy.REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT
+            )
+        )
+
+        composeTestRule.mainClock.autoAdvance = false
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            controller.get().setContent {
+                GeminiWakeTheme(appTheme = AppTheme.LIGHT) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        DraggableSyncStatusBarPill(
+                            isOfflineLocalOnlyMode = true,
+                            pendingQueuedCount = 2,
+                            onToggleSyncMode = {},
+                            activityState = destructiveState,
+                            onToggleActivityListening = {},
+                            onCancelPendingConfirmation = { cancelClicks++ }
+                        )
+                    }
+                }
+            }
+            composeTestRule.mainClock.advanceTimeBy(200L)
+
+            val zone = composeTestRule.onNodeWithTag("voice_activity_pill_zone")
+            zone.assertIsDisplayed()
+            zone.assertWidthIsAtLeast(48.dp)
+            zone.assertHeightIsAtLeast(48.dp)
+
+            composeTestRule.onNodeWithTag("voice_activity_pill_label", useUnmergedTree = true)
+                .assertTextContains("Confirm / Cancel (1.2s)", substring = true)
+            composeTestRule.onNodeWithTag("voice_activity_pill_countdown_progress", useUnmergedTree = true)
+                .assertIsDisplayed()
+
+            zone.performClick()
+            composeTestRule.mainClock.advanceTimeBy(150L)
+            assertEquals(1, cancelClicks)
+        } finally {
+            composeTestRule.mainClock.autoAdvance = true
             controller.pause().stop().destroy()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }

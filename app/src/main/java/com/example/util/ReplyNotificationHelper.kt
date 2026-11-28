@@ -57,6 +57,9 @@ object ReplyNotificationHelper {
         chatTitle: String,
         replyText: String
     ): Boolean {
+        if (com.example.voice.AudioStateMediator.isNonAuditoryNavigationGateLocked()) {
+            return false
+        }
         val interactive = isScreenInteractive(context)
         if (!shouldNotifyForActiveReply(notifySettingEnabled, isAppInForeground, interactive)) {
             return false
@@ -287,6 +290,9 @@ object ReplyNotificationHelper {
         chatTitle: String? = null,
         hasDraftText: Boolean = false
     ): Boolean {
+        if (com.example.voice.AudioStateMediator.isNonAuditoryNavigationGateLocked()) {
+            return false
+        }
         if (thresholdSec <= 0) return false
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -470,6 +476,7 @@ object ReplyNotificationHelper {
         coordinatorLoopState: com.example.voice.SpeechRecognitionCoordinator.SpeechLoopUiState = com.example.voice.SpeechRecognitionCoordinator.SpeechLoopUiState.PAUSED_OR_IDLE,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
+        if (com.example.voice.AudioStateMediator.isNonAuditoryNavigationGateLocked()) return false
         if (!isListeningModeActive) return false
         if (isAmbientSilenceError(errorCode)) return false
 
