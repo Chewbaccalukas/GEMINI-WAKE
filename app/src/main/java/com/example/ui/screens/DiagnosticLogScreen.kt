@@ -416,6 +416,20 @@ fun DiagnosticLogScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // 0. Unified All-Diagnostic-Logs Bundle (TXT / MD / JSON), Haptic Waveform Scope & Last 10 Commands
+            item(key = "all_diagnostic_logs_export_item") {
+                com.example.ui.components.AllDiagnosticLogsExportCard(
+                    wakeWordLogs = wakeWordLogs,
+                    onBuildSessionReport = onBuildDiagnosticReport
+                )
+            }
+            item(key = "diagnostic_haptic_waveform_item") {
+                com.example.ui.components.HapticWaveformAndTimelineCard()
+            }
+            item(key = "diagnostic_last_ten_commands_item") {
+                com.example.ui.components.LastTenVoiceCommandsSummaryCard()
+            }
+
             // 1. Live Engine & Mutex Telemetry Header Card
             item(key = "telemetry_header") {
                 Card(

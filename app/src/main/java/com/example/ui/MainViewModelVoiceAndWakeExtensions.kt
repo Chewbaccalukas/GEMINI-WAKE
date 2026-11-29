@@ -503,15 +503,9 @@ internal fun MainViewModel.handleOneBreathWakeQueryDispatch(matchedWake: String,
 }
 
 fun MainViewModel.setWakeWordSensitivityThreshold(threshold: Float) {
-    val clamped = threshold.coerceIn(
-        com.example.util.AppSettingsManager.MIN_WAKE_WORD_SENSITIVITY_THRESHOLD,
-        com.example.util.AppSettingsManager.MAX_WAKE_WORD_SENSITIVITY_THRESHOLD
-    )
-    com.example.util.AppSettingsManager.setWakeWordSensitivityThreshold(getApplication(), clamped)
-    com.example.voice.LocalKeywordSpotterEngine.syncConfiguration(
-        customWakePhrase = customWakeWordPhrase.value,
-        sensitivityThreshold = clamped
-    )
+    val clamped = wakeWordVoiceCoordinator.syncUnifiedSensitivityImmediate(threshold)
+    _wakeWordSensitivity.value = clamped
+    appPrefs.edit().putFloat("wake_word_sensitivity", clamped).apply()
 }
 
 fun MainViewModel.setWakeWordEnvironmentPreset(preset: com.example.util.WakeWordEnvironmentPreset) {
@@ -627,6 +621,7 @@ fun MainViewModel.rearmHandsFreeListeningIfEligible(
             }
             com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("foreground_viewmodel_owns_mic")
             if (android.speech.SpeechRecognizer.isRecognitionAvailable(getApplication())) {
+                com.example.voice.WakeWordVoiceService.ensurePassiveStandbyAudioFocusHeld(getApplication())
                 wakeWordManager.isExternalSpeechRecognizerActive = true
                 com.example.voice.WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
                 com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(true)
@@ -1615,21 +1610,9 @@ fun MainViewModel.setVoiceSensitivity(sensitivity: Float) {
 
 fun MainViewModel.setWakeWordSensitivity(sensitivity: Float) {
     hasExplicitSensitivityUpdate = true
-    val clamped = sensitivity.coerceIn(0.50f, 0.98f)
+    val clamped = wakeWordVoiceCoordinator.syncUnifiedSensitivityImmediate(sensitivity)
     _wakeWordSensitivity.value = clamped
     appPrefs.edit().putFloat("wake_word_sensitivity", clamped).apply()
-    com.example.util.AppSettingsManager.saveCustomWakeWordSensitivity(getApplication(), clamped)
-    wakeWordManager.wakeWordSensitivity = clamped
-    com.example.voice.LocalKeywordSpotterEngine.syncConfiguration(
-        customWakePhrase = customWakeWordPhrase.value,
-        sensitivityThreshold = clamped
-    )
-    viewModelScope.launch {
-        com.example.util.WakeWordDataStoreManager.saveVoiceSensitivity(
-            context = getApplication(),
-            sensitivity = clamped
-        )
-    }
     viewModelScope.launch(Dispatchers.IO) {
         wakeWordRepository.updateSensitivity(clamped)
     }
@@ -2629,6 +2612,27 @@ fun MainViewModel.toggleInternalDictation(manualDraftText: String = ""): Boolean
                 suspended = false,
                 reason = "toggle_dictation_not_dispatched"
             )
+            val canImmediatelyRearmPassiveWake = _isHandsFreeActive.value &&
+                !_isSleepMode.value &&
+                !lowPowerModeEnabled.value &&
+                !wakeWordManager.isTextInputFocused.value
+            if (canImmediatelyRearmPassiveWake) {
+                speechRecognitionCoordinator.manualStopLatched.set(false)
+                speechRecognitionCoordinator.setIntentionallyPaused(false)
+                com.example.voice.WakeWordVoiceService.setIntentionallyPaused(false)
+                com.example.voice.WakeWordVoiceService.resumeAfterUiDictation(
+                    context = getApplication(),
+                    restartLoop = true
+                )
+                if (isAppInForeground && _hasWindowFocus.value && !speechRecognitionCoordinator.isListening.value) {
+                    rearmHandsFreeListeningIfEligible(reason = "service_resumed_after_ui_mic")
+                }
+            } else {
+                com.example.voice.WakeWordVoiceService.resumeAfterUiDictation(
+                    context = getApplication(),
+                    restartLoop = false
+                )
+            }
         }
         return false
     }
@@ -2754,6 +2758,16 @@ fun MainViewModel.cancelVoiceRecording() {
         keepDraft = false,
         suspendHandsFree = false
     )
+    if (_isHandsFreeActive.value &&
+        !_isSleepMode.value &&
+        !lowPowerModeEnabled.value &&
+        !wakeWordManager.isTextInputFocused.value
+    ) {
+        speechRecognitionCoordinator.manualStopLatched.set(false)
+        speechRecognitionCoordinator.setIntentionallyPaused(false)
+        com.example.voice.WakeWordVoiceService.setIntentionallyPaused(false)
+        rearmHandsFreeListeningIfEligible(reason = "red_x_cancel_resume")
+    }
 }
 
 fun MainViewModel.finishVoiceRecordingAndSend(manualPromptText: String = "") {

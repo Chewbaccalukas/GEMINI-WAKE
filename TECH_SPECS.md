@@ -1,6 +1,6 @@
-# Gemi Wake Up — v68.0 (`versionCode = 68`) Post-Build Technical Specification
+# Gemi Wake Up — v69.0 (`versionCode = 69`) Post-Build Technical Specification
 
-> **Build Gate Status**: `STAGE_4_VERIFIED` — Play Store bump to `versionCode = 68` / `versionName = "68.0"` with V68 voice routing, analytics, audio mutex, UI decluttering, and Samsung Galaxy Note 20 5G / Lenovo IdeaTab Gen 2 verification.
+> **Build Gate Status**: `STAGE_4_VERIFIED` — Play Store bump to `versionCode = 69` / `versionName = "69.0"` with Persistent Toggleable Haptic & Audio Confidence HUD (with raw sensor timestamp Debug Mode), Haptic Rhythm Lab in Settings, Adaptive Haptic Calibration Wizard + Optional AI Smart Calibration, and Samsung Galaxy Note 20 5G / Lenovo IdeaTab Gen 2 verification.
 
 ---
 
@@ -11,7 +11,7 @@
 | **Application ID** | `com.aistudio.geminiwake.vztrkq` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
 | **Namespace** | `com.example` | `app/build.gradle.kts` |
 | **Launcher Name (`app_name`)** | `Gemi` | `app/src/main/res/values/strings.xml`, `metadata.json`, `ArchitectureInvariantsTest` |
-| **Version Code / Name** | `versionCode = 68` / `versionName = "68.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
+| **Version Code / Name** | `versionCode = 69` / `versionName = "69.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
 | **Room Database Schema** | `AppDatabase` locked at `version = 29` (20 `@Entity` tables, zero migrations/column edits) | `ARCHITECTURE_LOCKS.md`, `ArchitectureInvariantsTest` (non-synthetic/non-static field fingerprint) |
 | **Acoustic Settle Buffer** | `WakeWordManager.POST_TTS_SETTLE_BUFFER_MS = 300L` | `WakeWordManager.kt`, `ArchitectureInvariantsTest` |
 | **Dictation Silence Floor** | `MIN_DICTATION_SILENCE_FLOOR_MS = 1500L` (`0L` = Manual Send / Off, `2500L` runtime clamp) | `AppSettingsManager.kt`, `SpeechRecognitionCoordinator.kt`, `firestore.rules` |
@@ -250,3 +250,35 @@
 - **`BareHomeWakeHandoffLatchAndSensitivityTest`**: `7/7 PASSED` (`--max-workers=1`)
 - **`SpeechRecognitionCoordinatorTest` (4 targeted v68 version/trace cases)**: `4/4 PASSED` (`--max-workers=1`)
 - **`compile_applet`**: `BUILD SUCCEEDED`
+
+---
+
+## 12. v69.0 Persistent Haptic & Audio Confidence HUD, Haptic Rhythm Lab & Adaptive Haptic Calibration (`versionCode = 69`, `versionName = "69.0"`)
+
+### 12.1 Persistent, Toggleable Haptic & Audio Confidence HUD Overlay (`HapticWaveformDiagnosticsCard.kt`, `HapticManager.kt`, `LocalKeywordSpotterEngine.kt`)
+- **Draggable, Collapsible Global Overlay (`InAppHapticAudioDiagnosticHud`)**:
+  - Persists normalized coordinates (`hudNormX`, `hudNormY`), expanded state (`hudExpanded`), and debug state (`hudDebugModeEnabled`) in `HapticLightPreferenceRepository` DataStore (`gemi_haptic_light_prefs`).
+  - Clamps viewport bounds via `computeClampedHapticHudOffsetPx(...)` across **Samsung Galaxy Note 20 5G (`SM-N981U`, `412 × 915 dp`)** and **Lenovo IdeaTab Gen 2 (`TB336FU`, `800 × 1280 dp`)** with double-tap reset and `>= 48.dp` touch targets.
+- **Real-Time Meters & Raw Sensor Timestamp Debug Mode**:
+  - Visualizes live Haptic Intensity (`HapticManager.liveHapticMagnitude`, `0–100%`) and live Audio Recognition Confidence (`LocalKeywordSpotterEngine.telemetryState` + `SpeechRecognizer` wake dispatches vs active wake threshold).
+  - Inline **Debug Mode** switch (`haptic_hud_debug_mode_switch`) reveals raw monotonic `SystemClock.elapsedRealtimeNanos()` timestamps (`audioSensorElapsedNanos`, `hapticSensorElapsedNanos`), epoch milliseconds, and residual synchronization skew (`sensorSyncSkewMs = rawNanosDeltaMs - scheduledSyncOffsetMs`).
+
+### 12.2 Haptic Rhythm Lab (`HapticRhythmLabCard.kt`, `HapticLightModels.kt`, `HapticLightPreferenceRepository.kt`)
+- **Inter-Tap Interval Recorder & Multi-Rhythm Library**:
+  - Captures exact inter-tap intervals (`tapIntervalsMs`) from `haptic_rhythm_lab_tap_button`, synthesizes `VibrationEffect.createWaveform(timings, amplitudes, -1)` via `HapticManager.buildWaveformFromTapIntervals(...)`, persists named `CustomHapticRhythm` entries in DataStore, and allows selecting any custom rhythm as the primary wake-word notification across `HapticManager` and `HapticFeedbackManager`.
+
+### 12.3 Adaptive Haptic Calibration Wizard + Optional AI Smart Calibration (`AdaptiveHapticCalibrationScreen.kt`, `SmartHapticAiCalibrator.kt`, `AudioStateMediator.kt`)
+- **Dedicated Settings Screen (`Screen.AdaptiveHapticCalibration` / `AppRoutes.ADAPTIVE_HAPTIC_CALIBRATION`)**:
+  - Plays a 3-pulse test sequence, provides an interactive tap-reaction latency helper plus direct millisecond latency input (`-100..250 ms`, `±5 ms` steppers), and includes built-in optional **Automated AI Smart Calibration** via Firebase AI Logic (`Firebase.ai.generativeModel("gemini-3.8-flash")` structured JSON schema).
+  - Saves device-specific `DeviceHapticOffsetProfile` records (`SAMSUNG_SM_N981U`, `LENOVO_TB336FU`, `GENERAL_ANDROID`) in DataStore and applies `resolveEffectiveWakeOffsetMs` across all wake-word notification paths (`AudioStateMediator.dispatchSyncedWakeWordHaptic`, `AudioCommandSanitizer.playWakeWordHaptic`, `HapticFeedbackManager.triggerWakeWordFeedback`).
+
+### 12.4 Verification Summary (`Stage 2`, `Stage 3`, `Stage 4`)
+- **`ArchitectureInvariantsTest`**: `4/4 PASSED` (`--max-workers=1`)
+- **`V69HapticHudRhythmLabAndAdaptiveCalibrationTest`**: `3/3 PASSED` (`--max-workers=1`, Note 20 5G `w412dp-h915dp-xxhdpi` & IdeaTab Gen 2 `w800dp-h1280dp-xhdpi`)
+- **`HapticAndLightManagerTest`**: `6/6 PASSED` (`--max-workers=1`)
+- **`BuildConfigVersionValidationTest`**: `11/11 PASSED` (`--max-workers=1`)
+- **`ExampleUnitTest`**: `4/4 PASSED` (`--max-workers=1`)
+- **`VoiceUpgradeV68UnitTest`**: `8/8 PASSED` (`--max-workers=1`)
+- **`PlayStoreCompactTabsAndStorageSuiteTest` / `ChatOptionsDrawerAndAudioRouteTest` / `BareHomeWakeHandoffLatchAndSensitivityTest`**: `14/14 PASSED` (`--max-workers=1`)
+- **`compile_applet`**: `BUILD SUCCEEDED`
+

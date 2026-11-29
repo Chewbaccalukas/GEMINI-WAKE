@@ -139,11 +139,16 @@ class WakeWordManager(
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
 
-    val audioFocusGainMode: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+    val audioFocusGainMode: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
 
     private val _hasAudioFocus = MutableStateFlow(false)
     val hasAudioFocus: StateFlow<Boolean> = _hasAudioFocus.asStateFlow()
     private val hasActiveAudioFocusOwnership = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    internal fun syncExternalAudioFocusState(granted: Boolean) {
+        _hasAudioFocus.value = granted
+        AudioStateMediator.updateAudioFocusHeld(granted)
+    }
 
     private val _isTextInputFocused = MutableStateFlow(false)
     val isTextInputFocused: StateFlow<Boolean> = _isTextInputFocused.asStateFlow()
@@ -273,10 +278,22 @@ class WakeWordManager(
     }
 
     fun updateExternalListeningState(listening: Boolean, status: String? = null) {
-        _isListening.value = listening
-        if (listening && _engineState.value == WakeWordManagerState.IDLE && !_isUserVoiceTurn.value) {
-            _engineState.value = WakeWordManagerState.PASSIVE_LISTENING
-            _handsFreeState.value = HandsFreeVoiceState.LISTENING
+        if (listening) {
+            _isListening.value = true
+            if (!isIntentionallyPaused && !_isSleepMode.value) {
+                if (_isUserVoiceTurn.value) {
+                    _engineState.value = WakeWordManagerState.ACTIVE_STREAMING
+                } else {
+                    _engineState.value = WakeWordManagerState.PASSIVE_LISTENING
+                    _handsFreeState.value = HandsFreeVoiceState.LISTENING
+                }
+            }
+        } else if (audioRecord == null && !isRecording) {
+            _isListening.value = false
+            if (!_isUserVoiceTurn.value && !_isSleepMode.value && !_isHandsFreeMode.value) {
+                _engineState.value = WakeWordManagerState.IDLE
+                _handsFreeState.value = HandsFreeVoiceState.IDLE
+            }
         }
         if (status != null) {
             _statusMessage.value = status
@@ -1002,9 +1019,11 @@ class WakeWordManager(
     }
 
     /**
-     * Requests AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE before acquiring AudioRecord.
+     * Requests [audioFocusGainMode] (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` during passive standby,
+     * or `AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE` when [useExclusive] is true).
      */
-    fun requestExclusiveAudioFocus(): Boolean {
+    @JvmOverloads
+    fun requestExclusiveAudioFocus(useExclusive: Boolean = false): Boolean {
         if (isExternalSpeechRecognizerActive ||
             WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
             WakeWordVoiceService.isForegroundCoordinatorOwningMic
@@ -1012,6 +1031,11 @@ class WakeWordManager(
             return false
         }
         val manager = audioManager ?: return false
+        val resolvedFocusMode = if (useExclusive) {
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+        } else {
+            audioFocusGainMode
+        }
         WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs = System.currentTimeMillis()
         return try {
             val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1019,7 +1043,7 @@ class WakeWordManager(
                     .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                val req = AudioFocusRequest.Builder(resolvedFocusMode)
                     .setAudioAttributes(attrs)
                     .setAcceptsDelayedFocusGain(true)
                     .setOnAudioFocusChangeListener(audioFocusChangeListener)
@@ -1031,7 +1055,7 @@ class WakeWordManager(
                 manager.requestAudioFocus(
                     audioFocusChangeListener,
                     AudioManager.STREAM_VOICE_CALL,
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                    resolvedFocusMode
                 )
             }
             hasActiveAudioFocusOwnership.set(true)
@@ -1039,9 +1063,10 @@ class WakeWordManager(
             val responseLabel = WakeWordVoiceService.formatAudioFocusRequestResult(res)
             appendDiagnosticTraceLog(
                 stage = "AUDIOFOCUS_REQUEST",
-                details = "response=$responseLabel granted=$granted epochMs=${System.currentTimeMillis()}"
+                details = "mode=${WakeWordVoiceService.formatAudioFocusChange(resolvedFocusMode)} response=$responseLabel granted=$granted epochMs=${System.currentTimeMillis()}"
             )
             _hasAudioFocus.value = granted
+            AudioStateMediator.updateAudioFocusHeld(granted)
             WakeWordVoiceService.setExclusiveAudioFocusState(granted)
             granted
         } catch (e: Exception) {
@@ -1049,13 +1074,13 @@ class WakeWordManager(
                 stage = "AUDIOFOCUS_REQUEST",
                 details = "response=AUDIOFOCUS_REQUEST_EXCEPTION error=${e.message}"
             )
-            Log.w(TAG, "Error requesting AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE: ${e.message}")
+            Log.w(TAG, "Error requesting audio focus ($resolvedFocusMode): ${e.message}")
             false
         }
     }
 
     /**
-     * Abandons AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE when releasing AudioRecord.
+     * Abandons audio focus when releasing AudioRecord.
      * Strictly idempotent so duplicate handoff calls when focus is already abandoned are no-ops.
      */
     fun abandonExclusiveAudioFocus() {
@@ -1066,6 +1091,7 @@ class WakeWordManager(
         }
         val manager = audioManager ?: run {
             _hasAudioFocus.value = false
+            AudioStateMediator.updateAudioFocusHeld(false)
             WakeWordVoiceService.setExclusiveAudioFocusState(false)
             return
         }
@@ -1090,6 +1116,7 @@ class WakeWordManager(
             Log.w(TAG, "Error abandoning audio focus: ${e.message}")
         } finally {
             _hasAudioFocus.value = false
+            AudioStateMediator.updateAudioFocusHeld(false)
             WakeWordVoiceService.setExclusiveAudioFocusState(false)
         }
     }
@@ -1144,6 +1171,7 @@ class WakeWordManager(
                 )
                 mainHandler.removeCallbacks(audioFocusGainRunnable)
                 _hasAudioFocus.value = false
+                AudioStateMediator.updateAudioFocusHeld(false)
                 WakeWordVoiceService.setExclusiveAudioFocusState(false)
                 if (_isListening.value || _isHandsFreeMode.value) {
                     shouldResumeAfterYield = true
@@ -1163,15 +1191,19 @@ class WakeWordManager(
             }
             AudioManager.AUDIOFOCUS_GAIN,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE -> {
                 appendDiagnosticTraceLog(
                     stage = "AUDIOFOCUS_CALLBACK",
                     details = "response=$responseLabel action=GAIN_DEBOUNCE_${AUDIOFOCUS_GAIN_DEBOUNCE_MS}MS"
                 )
                 _hasAudioFocus.value = true
+                AudioStateMediator.updateAudioFocusHeld(true)
                 WakeWordVoiceService.setExclusiveAudioFocusState(true)
                 onAudioFocusChangeCallback?.invoke(focusChange)
-                if (!coordinatorOrSameProcessActive) {
+                if (!coordinatorOrSameProcessActive &&
+                    (shouldResumeAfterYield || (_isHandsFreeMode.value && !_isSleepMode.value && !isIntentionallyPaused))
+                ) {
                     mainHandler.removeCallbacks(audioFocusGainRunnable)
                     mainHandler.postDelayed(audioFocusGainRunnable, AUDIOFOCUS_GAIN_DEBOUNCE_MS)
                 }

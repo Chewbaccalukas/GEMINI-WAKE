@@ -173,12 +173,25 @@ object HapticFeedbackManager {
     fun triggerWakeWordFeedback(
         context: Context,
         wakePhrase: String,
-        view: View? = activeViewRef?.get()
+        view: View? = activeViewRef?.get(),
+        appliedSyncOffsetMs: Int? = null,
+        audioTriggerTimestampMs: Long? = null,
+        audioSensorElapsedNanos: Long = 0L
     ): HapticDispatchRecord? {
         initContext(context)
         val config = HapticLightPreferenceRepository.configState.value
-        if (!config.isGeneralElementEnabled(GeneralHapticElement.WAKE_WORD_MATCH)) return null
+        if (!config.wakeWordDetectedHapticEnabled ||
+            !AppSettingsManager.isWakeWordDetectedHapticEnabled(context) ||
+            !config.isGeneralElementEnabled(GeneralHapticElement.WAKE_WORD_MATCH)
+        ) {
+            return null
+        }
         val (resolvedPattern, resolvedColor) = config.resolveForWakeWord(wakePhrase)
+        val activeCustomPair = if (config.useCustomWakeHapticPattern) config.effectiveCustomWakeWaveform else null
+        val hwTarget = com.example.profile.HardwareTargetKey.detectFromBuild(
+            smallestScreenWidthDp = context.resources?.configuration?.smallestScreenWidthDp ?: 412
+        )
+        val effectiveOffset = appliedSyncOffsetMs ?: config.resolveEffectiveWakeOffsetMs(hwTarget.name)
         return dispatchDualLayer(
             context = context.applicationContext ?: context,
             view = view,
@@ -186,7 +199,34 @@ object HapticFeedbackManager {
             lightColor = resolvedColor,
             constantKind = HapticConstantKind.CONFIRM,
             triggerLabel = "Wake Word: $wakePhrase",
-            isPreview = false
+            isPreview = false,
+            customTimingsOverride = activeCustomPair?.first?.toLongArray(),
+            customAmplitudesOverride = activeCustomPair?.second?.toIntArray(),
+            syncOffsetMsOverride = effectiveOffset,
+            audioTriggerTimestampMs = audioTriggerTimestampMs,
+            audioSensorElapsedNanos = audioSensorElapsedNanos
+        )
+    }
+
+    fun emitSynchronizedLightOnly(
+        colorChoice: LightColorChoice,
+        pattern: HapticPatternPreset,
+        triggerLabel: String,
+        intensity: Float = HapticLightConfig.DEFAULT_INTENSITY
+    ) {
+        val config = HapticLightPreferenceRepository.configState.value
+        val now = clockMsProvider()
+        pulseSequenceNonce += 1L
+        _activeLightPulse.value = LiveHapticLightPulseState(
+            isPulsing = config.lightEnabled,
+            colorChoice = colorChoice,
+            pattern = pattern,
+            brightness = if (config.lightEnabled) config.effectiveLightBrightness else 0f,
+            intensity = intensity.coerceIn(0f, 1f),
+            triggerLabel = triggerLabel,
+            constantUsed = pattern.hapticConstantKind.label,
+            sequenceNonce = pulseSequenceNonce,
+            triggeredAtMs = now
         )
     }
 
@@ -243,7 +283,12 @@ object HapticFeedbackManager {
         lightColor: LightColorChoice,
         constantKind: HapticConstantKind = pattern.hapticConstantKind,
         triggerLabel: String,
-        isPreview: Boolean = false
+        isPreview: Boolean = false,
+        customTimingsOverride: LongArray? = null,
+        customAmplitudesOverride: IntArray? = null,
+        syncOffsetMsOverride: Int? = null,
+        audioTriggerTimestampMs: Long? = null,
+        audioSensorElapsedNanos: Long = 0L
     ): HapticDispatchRecord? {
         val resolvedContext = context ?: appContextRef
         val config = HapticLightPreferenceRepository.configState.value
@@ -273,42 +318,75 @@ object HapticFeedbackManager {
         val brightness = config.effectiveLightBrightness
         val platformConstant = constantKind.resolvePlatformConstant()
 
-        // Layer 1: View HapticFeedbackConstants
+        val rawTimings = customTimingsOverride ?: effectivePattern.timingsMs
+        val rawAmps = customAmplitudesOverride ?: effectivePattern.baseAmplitudes
+        val (scaledTimings, scaledAmps) = HapticManager.scaleWaveformForDeviceAndProfile(
+            context = resolvedContext,
+            baseTimingsMs = rawTimings,
+            baseAmplitudes = rawAmps,
+            userIntensity = intensity,
+            profile = config.activeProfile
+        )
+
+        // Primary Hardware Layer: Scaled VibrationEffect Waveform (avoids simultaneous View+Vibrator LRA clipping)
+        var hardwareVibrated = false
+        if (config.vibrationEnabled) {
+            val hwHook = testHardwareVibrateHook
+            if (hwHook != null) {
+                hardwareVibrated = hwHook(scaledTimings, scaledAmps)
+            } else if (resolvedContext != null) {
+                hardwareVibrated = vibrateScaledWaveform(
+                    context = resolvedContext,
+                    timingsMs = scaledTimings,
+                    amplitudes = scaledAmps,
+                    fallbackDurationMs = effectivePattern.fallbackDurationMs,
+                    isBackgroundVoiceCue = !isPreview
+                )
+            }
+        }
+
+        // Secondary View Layer: runs test hook if registered, or UI-thread fallback only when hardware motor didn't fire
         var viewPerformed = false
         if (config.vibrationEnabled) {
             val hook = testViewHapticHook
             if (hook != null) {
                 viewPerformed = hook(platformConstant)
-            } else {
+            } else if (!hardwareVibrated) {
                 val targetView = view ?: activeViewRef?.get()
                 if (targetView != null) {
-                    viewPerformed = runCatching {
-                        @Suppress("DEPRECATION")
-                        targetView.performHapticFeedback(
-                            platformConstant,
-                            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
-                        )
-                    }.getOrDefault(false)
+                    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                        viewPerformed = runCatching {
+                            @Suppress("DEPRECATION")
+                            targetView.performHapticFeedback(
+                                platformConstant,
+                                HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                            )
+                        }.getOrDefault(false)
+                    } else {
+                        targetView.post {
+                            runCatching {
+                                @Suppress("DEPRECATION")
+                                targetView.performHapticFeedback(
+                                    platformConstant,
+                                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Layer 2: Scaled VibrationEffect Waveform
-        var hardwareVibrated = false
-        val scaledAmps = effectivePattern.scaledAmplitudes(intensity)
-        if (config.vibrationEnabled) {
-            val hwHook = testHardwareVibrateHook
-            if (hwHook != null) {
-                hardwareVibrated = hwHook(effectivePattern.timingsMs, scaledAmps)
-            } else if (resolvedContext != null) {
-                hardwareVibrated = vibrateScaledWaveform(
-                    context = resolvedContext,
-                    timingsMs = effectivePattern.timingsMs,
-                    amplitudes = scaledAmps,
-                    fallbackDurationMs = effectivePattern.fallbackDurationMs
-                )
-            }
-        }
+        HapticManager.recordExternalDispatchTelemetry(
+            triggerLabel = triggerLabel,
+            stateMachinePhase = com.example.voice.AudioStateMediator.voiceActivityState.value.name,
+            durationMs = scaledTimings.sum(),
+            peakAmplitude = scaledAmps.maxOrNull() ?: 0,
+            delivered = hardwareVibrated || viewPerformed,
+            syncOffsetMs = syncOffsetMsOverride ?: config.hapticAudioSyncOffsetMs,
+            audioTriggerTimestampMs = audioTriggerTimestampMs,
+            audioSensorElapsedNanos = audioSensorElapsedNanos
+        )
 
         val now = clockMsProvider()
         pulseSequenceNonce += 1L
@@ -364,7 +442,8 @@ object HapticFeedbackManager {
         context: Context,
         timingsMs: LongArray,
         amplitudes: IntArray,
-        fallbackDurationMs: Long
+        fallbackDurationMs: Long,
+        isBackgroundVoiceCue: Boolean = true
     ): Boolean {
         return try {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -387,8 +466,13 @@ object HapticFeedbackManager {
                     VibrationEffect.createOneShot(fallbackDurationMs, VibrationEffect.DEFAULT_AMPLITUDE)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val usage = if (isBackgroundVoiceCue) {
+                        VibrationAttributes.USAGE_COMMUNICATION_REQUEST
+                    } else {
+                        VibrationAttributes.USAGE_TOUCH
+                    }
                     val attrs = VibrationAttributes.Builder()
-                        .setUsage(VibrationAttributes.USAGE_TOUCH)
+                        .setUsage(usage)
                         .build()
                     vibrator.vibrate(effect, attrs)
                 } else {

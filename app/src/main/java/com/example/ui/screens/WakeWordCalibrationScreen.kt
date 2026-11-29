@@ -462,6 +462,13 @@ fun WakeWordCalibrationScreen(
                     }
                 }
 
+                item(key = "calibration_live_confidence_tester") {
+                    com.example.ui.components.LiveWakeWordConfidenceTesterCard(
+                        activeWakePhrase = effectivePhrase,
+                        currentSensitivityThreshold = currentSensitivity
+                    )
+                }
+
                 // Phrase Selector & Custom Phrase Input
                 item(key = "calibration_phrase_selector") {
                     Card(

@@ -148,16 +148,11 @@ class ApiKeyManager private constructor(private val context: Context) {
     }
 
     fun triggerHapticFeedback() {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vibratorManager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                val vibrator = vibratorManager?.defaultVibrator
-                vibrator?.vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION")
-                val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                vibrator?.vibrate(120)
-            }
-        } catch (_: Exception) {}
+        runCatching {
+            com.example.haptics.HapticManager.triggerSystemErrorHaptic(
+                context = context,
+                errorReason = "API Key Switch / Quota Failover"
+            )
+        }
     }
 }

@@ -820,6 +820,36 @@
     <string name="settings_offline_processing_subtitle">Keep local keyword detection active even when network connectivity for Gemini is unavailable</string>
     <string name="settings_battery_sync_throttle_title">Battery-Aware Background Sync</string>
     <string name="settings_battery_sync_throttle_subtitle">Automatically slow Chrome &amp; Bridge background sync frequency when battery drops below your threshold</string>
+
+    <!-- v69.0 Persistent Haptic & Audio Confidence HUD, Haptic Rhythm Lab & Adaptive Haptic Calibration Wizard -->
+    <string name="haptic_hud_title">Haptic &amp; Audio Confidence HUD</string>
+    <string name="haptic_hud_toggle_title">Persistent Haptic &amp; Audio Confidence HUD</string>
+    <string name="haptic_hud_toggle_subtitle">Draggable floating overlay visualizing real-time haptic intensity, audio recognition confidence, and Debug Mode sensor timestamps</string>
+    <string name="haptic_hud_debug_mode_label">Debug Mode (Raw Sensor Timestamps)</string>
+    <string name="haptic_hud_drag_cd">Drag Haptic and Audio HUD overlay (double-tap to reset position)</string>
+    <string name="haptic_hud_expand_cd">Expand Haptic and Audio HUD details</string>
+    <string name="haptic_hud_collapse_cd">Collapse Haptic and Audio HUD to compact pill</string>
+    <string name="haptic_hud_close_cd">Close Haptic Diagnostic HUD</string>
+    <string name="haptic_rhythm_lab_title">Haptic Rhythm Lab</string>
+    <string name="haptic_rhythm_lab_subtitle">Tap the rhythm pad to capture exact inter-tap intervals, save custom sequences to DataStore, and select your primary wake-word vibration</string>
+    <string name="haptic_rhythm_lab_tap_cta">Tap Here to Record Custom Rhythm</string>
+    <string name="haptic_rhythm_lab_name_label">Custom Rhythm Name</string>
+    <string name="haptic_rhythm_lab_preview_button">Preview</string>
+    <string name="haptic_rhythm_lab_clear_button">Clear</string>
+    <string name="haptic_rhythm_lab_save_button">Save &amp; Select</string>
+    <string name="haptic_rhythm_lab_primary_toggle">Use Custom Rhythm as Primary Wake Notification</string>
+    <string name="adaptive_haptic_cal_title">Adaptive Haptic Calibration</string>
+    <string name="adaptive_haptic_cal_subtitle">Play test pulses, measure or enter latency (ms), or run AI Smart Calibration to save a device-specific Haptic Offset Profile</string>
+    <string name="adaptive_haptic_cal_back_cd">Back from Adaptive Haptic Calibration</string>
+    <string name="adaptive_haptic_cal_open_button">Open Adaptive Haptic Calibration Wizard</string>
+    <string name="adaptive_haptic_cal_play_pulses_button">Play 3 Test Pulses</string>
+    <string name="adaptive_haptic_cal_tap_helper_button">Tap When Pulse Felt</string>
+    <string name="adaptive_haptic_cal_latency_input_label">Measured Latency Offset (ms)</string>
+    <string name="adaptive_haptic_cal_ai_smart_title">Automated AI Smart Calibration (Optional)</string>
+    <string name="adaptive_haptic_cal_ai_smart_subtitle">Uses Gemini AI Logic to auto-fine-tune wake haptic offset from actuator curve, audio route, and sensor skew</string>
+    <string name="adaptive_haptic_cal_ai_smart_button">AI Auto-Fine-Tune &amp; Calibrate</string>
+    <string name="adaptive_haptic_cal_verify_button">Test Wake Pulse</string>
+    <string name="adaptive_haptic_cal_save_button">Save Haptic Offset Profile &amp; Apply to All Wake Words</string>
 </resources>
 
 

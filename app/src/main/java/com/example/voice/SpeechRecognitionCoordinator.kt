@@ -548,7 +548,10 @@ class SpeechRecognitionCoordinator(
         val changed = isManualHoldActive != active || _isManualHoldActiveFlow.value != active
         isManualHoldActive = active
         _isManualHoldActiveFlow.value = active
+        WakeWordVoiceService.setManualMicPriorityOverrideActive(active)
         if (active) {
+            isIntentionallyPaused = false
+            isInputFocusPaused = false
             consecutiveDictationContinuationBypasses = 0
             dictationSilenceTimerJob?.cancel()
             dictationSilenceTimerJob = null
@@ -691,12 +694,16 @@ class SpeechRecognitionCoordinator(
         _liveRmsDb.value = 0f
         resetWaveformHistory()
 
+        WakeWordVoiceService.setManualMicPriorityOverrideActive(false)
         WakeWordVoiceService.isForegroundCoordinatorListening = false
         WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
         WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs = 0L
         WakeWordVoiceService.setExternalSpeechRecognizerActive(
             active = false,
             cancelPendingCoordinatorTimers = false
+        )
+        AudioStateMediator.updateMicOwner(
+            if (suspendHandsFree) VoiceMicOwner.TTS_YIELD else VoiceMicOwner.NONE
         )
         restoreSystemStreamAfterStartChime()
 
@@ -2790,8 +2797,12 @@ class SpeechRecognitionCoordinator(
             consecutiveTransientErrors = 0
             consecutiveDictationContinuationBypasses = 0
         }
+        WakeWordVoiceService.setManualMicPriorityOverrideActive(userInitiated || isManualHoldActive)
+        WakeWordVoiceService.clearInputFocusPaused()
+        WakeWordVoiceService.setIntentionallyPaused(false)
         WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
         WakeWordVoiceService.setExternalSpeechRecognizerActive(true, cancelPendingCoordinatorTimers = false)
+        AudioStateMediator.updateMicOwner(VoiceMicOwner.DICTATING)
         isWaitingForFocusRecovery = false
         transientFocusRecoveryJob?.cancel()
         transientFocusRecoveryJob = null
@@ -3225,11 +3236,29 @@ class SpeechRecognitionCoordinator(
             return false
         }
 
-        if (userInitiated || isInChatDictationMode) {
-            if (userInitiated) {
+        val isManualPriorityOverride = userInitiated ||
+            isManualHoldActive ||
+            reason == "manual_mic_priority_override"
+        if (reason == REASON_SERVICE_RESUMED_AFTER_UI_MIC) {
+            WakeWordVoiceService.clearDictationHandoffStateInMemory()
+            if (!isAsleep &&
+                !WakeWordVoiceService.isSleepModeGlobal.value &&
+                !_isCriticallyLowBatteryPaused.value &&
+                !handsFreeSuspendedForStopSendOrTts.get()
+            ) {
+                manualStopLatched.set(false)
+                isIntentionallyPaused = false
+                isInputFocusPaused = false
+                isTransientAudioFocusLoss = false
+                WakeWordVoiceService.setIntentionallyPaused(false)
+            }
+        }
+        if (isManualPriorityOverride || isInChatDictationMode) {
+            if (isManualPriorityOverride) {
                 manualStopLatched.set(false)
                 handsFreeSuspendedForStopSendOrTts.set(false)
-                WakeWordVoiceService.setHandsFreeSuspendedForStopSendOrTts(false, "user_initiated_start_listening")
+                WakeWordVoiceService.setHandsFreeSuspendedForStopSendOrTts(false, "manual_mic_priority_override")
+                WakeWordVoiceService.setManualMicPriorityOverrideActive(true)
                 isAsleep = false
                 isWaitingForFocusRecovery = false
                 transientFocusRecoveryJob?.cancel()
@@ -3247,6 +3276,10 @@ class SpeechRecognitionCoordinator(
             isTransientAudioFocusLoss = false
             isIntentionallyPaused = false
             isInputFocusPaused = false
+            WakeWordVoiceService.clearInputFocusPaused()
+            if (!WakeWordVoiceService.isSleepModeGlobal.value && !WakeWordVoiceService.isBatterySaverPausedGlobal.value) {
+                WakeWordVoiceService.setIntentionallyPaused(false)
+            }
             consecutiveIdleTimeouts = 0
             consecutiveTransientErrors = 0
         }
@@ -3342,11 +3375,22 @@ class SpeechRecognitionCoordinator(
         }
 
         return try {
+            WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
             WakeWordVoiceService.setExternalSpeechRecognizerActive(true, cancelPendingCoordinatorTimers = false)
             if (preferBuiltInMicProvider()) {
                 AudioRouteMonitor.lockAudioManagerToBuiltInMicIfPreferred(appContext, preferBuiltInMic = true)
             }
             onPrepareHardwareBeforeStart()
+            if (!isInChatDictationMode &&
+                !WakeWordVoiceService.isSleepModeGlobal.value &&
+                !WakeWordVoiceService.isBatterySaverPausedGlobal.value &&
+                !handsFreeSuspendedForStopSendOrTts.get()
+            ) {
+                WakeWordVoiceService.ensurePassiveStandbyAudioFocusHeld(appContext)
+            }
+            AudioStateMediator.updateMicOwner(
+                if (isInChatDictationMode) VoiceMicOwner.DICTATING else VoiceMicOwner.COORDINATOR_PASSIVE
+            )
             val sessionToken = nextGlobalSessionId()
             boundListenerSessionId = sessionToken
             isPassiveWakeSessionActive = !isInChatDictationMode
@@ -3366,6 +3410,9 @@ class SpeechRecognitionCoordinator(
                 restoreSystemStreamAfterStartChime()
                 isRecognizerSessionActive = false
                 _isListening.value = false
+                AudioStateMediator.updateMicOwner(
+                    if (handsFreeSuspendedForStopSendOrTts.get()) VoiceMicOwner.TTS_YIELD else VoiceMicOwner.NONE
+                )
                 refreshMutexSnapshotFlow()
                 recordTrace(
                     "START_LISTENING_SERVICE_REJECTED_PAUSED",
@@ -3693,6 +3740,8 @@ class SpeechRecognitionCoordinator(
         isRecognizerSessionActive = false
         _isListening.value = false
         _liveRmsDb.value = 0f
+        AudioStateMediator.updateAudioFocusHeld(false)
+        AudioStateMediator.updateMicOwner(VoiceMicOwner.NONE)
         restoreSystemStreamAfterStartChime()
         WakeWordVoiceService.cancelCoordinatorSpeechSession(
             reason = "transient_audio_focus_loss",
@@ -3705,8 +3754,9 @@ class SpeechRecognitionCoordinator(
      * - On [AudioManager.AUDIOFOCUS_LOSS_TRANSIENT] (`-2`, and [AudioManager.AUDIOFOCUS_LOSS] `-1`),
      *   sets [isTransientAudioFocusLoss] = `true` and calls `SpeechRecognizer.cancel()` — does NOT restart immediately.
      * - Does NOT yield on [AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK].
-     * - On [AudioManager.AUDIOFOCUS_GAIN] (`1`), checks [isTransientAudioFocusLoss] and only restarts
-     *   listening after a 500ms debounced delay ([AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS]).
+     * - On [AudioManager.AUDIOFOCUS_GAIN] (`1`) or [AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK],
+     *   checks [isTransientAudioFocusLoss] and schedules a debounced re-arm while retaining
+     *   passive `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` when Hands-Free standby is active.
      */
     fun handleAudioFocusChange(focusChange: Int) {
         val responseLabel = WakeWordVoiceService.formatAudioFocusChange(focusChange)
@@ -3758,10 +3808,12 @@ class SpeechRecognitionCoordinator(
             }
             AudioManager.AUDIOFOCUS_GAIN,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE -> {
                 val hadGenuineLoss = isTransientAudioFocusLoss || isTransientFocusLoss || isWaitingForFocusRecovery
                 isTransientAudioFocusLoss = false
                 isWaitingForFocusRecovery = false
+                AudioStateMediator.updateAudioFocusHeld(true)
                 if (!hadGenuineLoss && (
                         _isListening.value ||
                             sameProcessServiceFocusBounce ||
@@ -3782,7 +3834,16 @@ class SpeechRecognitionCoordinator(
                         "AUDIOFOCUS_GAIN_DEBOUNCE",
                         "response=$responseLabel focusChange=$focusChange -> scheduling 500ms debounced re-arm"
                     )
-                    scheduleAudioFocusGainRearm(delayMs = AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS)
+                    scheduleAudioFocusGainRearm(
+                        delayMs = AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS,
+                        ignoreSameProcessBounce = hadGenuineLoss
+                    )
+                }
+                if (!isInChatDictationMode &&
+                    (isContinuousModeEnabled() || isPassiveWakeListeningEnabled() || isPassiveWakeSessionActive) &&
+                    !shouldAbortListening()
+                ) {
+                    WakeWordVoiceService.ensurePassiveStandbyAudioFocusHeld(appContext)
                 }
             }
             else -> {
@@ -3800,11 +3861,15 @@ class SpeechRecognitionCoordinator(
      * Guarded against both `isExternalSpeechRecognizerActive` (when already listening) and active
      * foreground coordinator ownership / same-process `SERVICE_AUDIOFOCUS_REQUEST` bounces.
      */
-    fun scheduleAudioFocusGainRearm(delayMs: Long = AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS) {
+    @JvmOverloads
+    fun scheduleAudioFocusGainRearm(
+        delayMs: Long = AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS,
+        ignoreSameProcessBounce: Boolean = false
+    ) {
         val nowWallMs = System.currentTimeMillis()
-        val sameProcessServiceBounce =
+        val sameProcessServiceBounce = !ignoreSameProcessBounce &&
             WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs > 0L &&
-                (nowWallMs - WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs) in 0L..750L
+            (nowWallMs - WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs) in 0L..750L
         if (_isListening.value ||
             (WakeWordVoiceService.isExternalSpeechRecognizerActive.value && (_isListening.value || hasPendingRestart)) ||
             sameProcessServiceBounce
@@ -3885,9 +3950,13 @@ class SpeechRecognitionCoordinator(
             clearDictationSilencePromptInternal()
         }
         if (markIntentionallyPaused || isIntentionallyPaused || isAsleep) {
+            WakeWordVoiceService.setManualMicPriorityOverrideActive(false)
             WakeWordVoiceService.isForegroundCoordinatorListening = false
             WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
             WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
+            AudioStateMediator.updateMicOwner(
+                if (handsFreeSuspendedForStopSendOrTts.get()) VoiceMicOwner.TTS_YIELD else VoiceMicOwner.NONE
+            )
         }
         transientFocusRecoveryJob?.cancel()
         transientFocusRecoveryJob = null
@@ -4038,6 +4107,9 @@ class SpeechRecognitionCoordinator(
             reason = "coordinator_destroy",
             markPaused = markIntentionallyPaused
         )
+        if (markIntentionallyPaused) {
+            WakeWordVoiceService.abandonCompanionPassiveAudioFocusIfAny(appContext)
+        }
         refreshMutexSnapshotFlow()
     }
 
@@ -4106,7 +4178,23 @@ class SpeechRecognitionCoordinator(
                 restoreSystemStreamAfterStartChime()
                 return
             }
-            if (isPausedOrHaltedForRestart()) {
+            val bypassPauseForManualMic = (isManualHoldActive ||
+                isInChatDictationMode ||
+                lastBypassReasonInternal == "manual_mic_priority_override") &&
+                !isAsleep &&
+                !WakeWordVoiceService.isSleepModeGlobal.value &&
+                !_isCriticallyLowBatteryPaused.value &&
+                !manualStopLatched.get() &&
+                !handsFreeSuspendedForStopSendOrTts.get()
+            if (bypassPauseForManualMic) {
+                isIntentionallyPaused = false
+                isInputFocusPaused = false
+                WakeWordVoiceService.clearInputFocusPaused()
+                if (!WakeWordVoiceService.isSleepModeGlobal.value && !WakeWordVoiceService.isBatterySaverPausedGlobal.value) {
+                    WakeWordVoiceService.setIntentionallyPaused(false)
+                }
+            }
+            if (!bypassPauseForManualMic && isPausedOrHaltedForRestart()) {
                 restoreSystemStreamAfterStartChime()
                 isRecognizerSessionActive = false
                 _isListening.value = false
@@ -4130,6 +4218,9 @@ class SpeechRecognitionCoordinator(
             hasActiveLivenessCycle = true
             sawNonZeroRmsInCurrentCycle = false
             _isListening.value = true
+            AudioStateMediator.updateMicOwner(
+                if (isInChatDictationMode) VoiceMicOwner.DICTATING else VoiceMicOwner.COORDINATOR_PASSIVE
+            )
             if (isInChatDictationMode || computeCurrentSpeechLoopUiState() == SpeechLoopUiState.DICTATING) {
                 val hadPendingWakeHandoff = hasPendingWakeHandoffSettle
                 clearWakeHandoffLatch(reason = "on_ready_for_speech_dictating")

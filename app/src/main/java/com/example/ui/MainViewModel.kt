@@ -541,7 +541,19 @@ class MainViewModel(
     val handsFreeVoiceState: StateFlow<com.example.voice.HandsFreeVoiceState> = wakeWordManager.handsFreeState
     val wakeWordLogs: StateFlow<List<com.example.voice.WakeWordLogEntry>> = wakeWordManager.wakeWordLogs
     val isTextInputFocused: StateFlow<Boolean> = wakeWordManager.isTextInputFocused
-    val hasExclusiveAudioFocus: StateFlow<Boolean> = wakeWordManager.hasAudioFocus
+    val hasExclusiveAudioFocus: StateFlow<Boolean> = combine(
+        wakeWordManager.hasAudioFocus,
+        com.example.voice.WakeWordVoiceService.hasExclusiveAudioFocus,
+        com.example.voice.AudioStateMediator.hasPassiveOrActiveAudioFocus
+    ) { managerFocus, serviceFocus, mediatorFocus ->
+        managerFocus || serviceFocus || mediatorFocus
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = wakeWordManager.hasAudioFocus.value ||
+            com.example.voice.WakeWordVoiceService.hasExclusiveAudioFocus.value ||
+            com.example.voice.AudioStateMediator.hasPassiveOrActiveAudioFocus.value
+    )
     val isUserVoiceTurn: StateFlow<Boolean> = wakeWordManager.isUserVoiceTurn
 
     internal val _isInChatDictationActive = MutableStateFlow(false)
@@ -769,13 +781,22 @@ class MainViewModel(
             },
             onReadyStateChanged = { listening, status ->
                 wakeWordManager.isExternalSpeechRecognizerActive = listening
+                wakeWordManager.updateExternalListeningState(listening, status.takeIf { it.isNotBlank() })
+                com.example.voice.AudioStateMediator.updateMicOwner(
+                    when {
+                        !listening -> if (speechRecognitionCoordinator.isHandsFreeSuspendedForStopSendOrTts) {
+                            com.example.voice.VoiceMicOwner.TTS_YIELD
+                        } else {
+                            com.example.voice.VoiceMicOwner.NONE
+                        }
+                        speechRecognitionCoordinator.isInChatDictationMode -> com.example.voice.VoiceMicOwner.DICTATING
+                        else -> com.example.voice.VoiceMicOwner.COORDINATOR_PASSIVE
+                    }
+                )
                 if (listening) {
                     _recentVoiceErrorLabel.value = null
                     _isVoiceReconnectingHint.value = false
                     ReplyNotificationHelper.dismissVoiceHealthAlertNotification(getApplication())
-                }
-                if (status.isNotBlank()) {
-                    wakeWordManager.setStatusMessage(status)
                 }
                 if (listening && _wakeHandoffVisualState.value?.stage == com.example.ui.components.WakeHandoffStage.ROUTING_HANDOFF) {
                     notifyWakeHandoffMicOpened()
@@ -785,6 +806,7 @@ class MainViewModel(
                 if (msg.isNotBlank()) wakeWordManager.setStatusMessage(msg)
             },
             onRmsChangedCallback = { rms ->
+                com.example.haptics.HapticManager.recordAudioWaveformSample(((rms + 2f) / 12f).coerceIn(0f, 1f))
                 if (speechRecognitionCoordinator.isListening.value ||
                     _isVoiceToTextInputActive.value ||
                     _isInChatDictationActive.value
@@ -862,6 +884,10 @@ class MainViewModel(
                     _recentVoiceErrorLabel.value = errorLabel
                     _isVoiceReconnectingHint.value = errorCode != android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
                     val appCtx = getApplication<Application>()
+                    com.example.voice.AudioStateMediator.dispatchSystemErrorHaptic(
+                        context = appCtx,
+                        errorReason = errorLabel
+                    )
                     ReplyNotificationHelper.notifyVoiceHealthAlertIfListening(
                         context = appCtx,
                         isListeningModeActive = true,
@@ -989,6 +1015,17 @@ class MainViewModel(
 
     val voiceCommandDispatcher: com.example.voice.VoiceCommandDispatcher by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         com.example.voice.VoiceCommandDispatcher(speechRecognitionCoordinator)
+    }
+
+    val wakeWordVoiceCoordinator: com.example.voice.WakeWordVoiceCoordinator by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.example.voice.WakeWordVoiceCoordinator(
+            context = getApplication(),
+            wakeWordManager = wakeWordManager,
+            speechRecognitionCoordinator = speechRecognitionCoordinator,
+            scope = viewModelScope,
+            isHandsFreeRadarEnabledProvider = { _isHandsFreeActive.value },
+            isSleepingOrBatteryPausedProvider = { _isSleepMode.value || lowPowerModeEnabled.value }
+        )
     }
 
     internal val voiceCommandCallbacks: com.example.voice.VoiceCommandDispatcher.Callbacks by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -1947,6 +1984,21 @@ class MainViewModel(
 
         com.example.voice.WakeWordVoiceService.onDiagnosticTraceCallback = { stage, details ->
             speechRecognitionCoordinator.recordTrace(stage = stage, details = details)
+        }
+
+        com.example.voice.WakeWordVoiceService.onAudioFocusOwnershipChangedCallback = { granted ->
+            wakeWordManager.syncExternalAudioFocusState(granted)
+        }
+
+        com.example.voice.WakeWordVoiceService.onServiceListeningStateChangedCallback = { svcListening ->
+            if (!speechRecognitionCoordinator.isListening.value) {
+                val status = if (svcListening) {
+                    "Listening for wake word (Hands-Free Service)..."
+                } else {
+                    null
+                }
+                wakeWordManager.updateExternalListeningState(svcListening, status)
+            }
         }
 
         com.example.voice.WakeWordVoiceService.onWakeWordDetectedCallback = { matchResult ->

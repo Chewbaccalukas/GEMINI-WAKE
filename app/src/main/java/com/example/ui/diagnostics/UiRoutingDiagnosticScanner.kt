@@ -363,6 +363,7 @@ object UiRoutingDiagnosticScanner {
             "route_reddit_watcher" to (Screen.RedditWatchedPosts to "Screen.RedditWatchedPosts"),
             "route_haptic_manager" to (Screen.HapticManager to "Screen.HapticManager"),
             "route_general_haptic_elements" to (Screen.GeneralHapticElements to "Screen.GeneralHapticElements"),
+            "route_adaptive_haptic_calibration" to (Screen.AdaptiveHapticCalibration to "Screen.AdaptiveHapticCalibration"),
             "route_analytics_dashboard" to (Screen.AnalyticsDashboard to "Screen.AnalyticsDashboard")
         )
         for ((id, pair) in coreRoutes) {

@@ -19,6 +19,17 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
 /**
+ * Single source of truth for which audio component currently owns the microphone lease.
+ */
+enum class VoiceMicOwner(val label: String) {
+    NONE("NONE"),
+    WAKE_STANDBY("WAKE_STANDBY"),
+    COORDINATOR_PASSIVE("COORDINATOR_PASSIVE"),
+    DICTATING("DICTATING"),
+    TTS_YIELD("TTS_YIELD")
+}
+
+/**
  * Canonical 5-state voice activity model enforced app-wide by [AudioStateMediator].
  */
 enum class VoiceActivityState(val displayLabel: String) {
@@ -247,6 +258,110 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
     private val _voiceActivityState = MutableStateFlow(VoiceActivityState.IDLE)
     val voiceActivityState: StateFlow<VoiceActivityState> = _voiceActivityState.asStateFlow()
 
+    private val _micOwner = MutableStateFlow(VoiceMicOwner.NONE)
+    val micOwner: StateFlow<VoiceMicOwner> = _micOwner.asStateFlow()
+
+    private val _hasPassiveOrActiveAudioFocus = MutableStateFlow(false)
+    val hasPassiveOrActiveAudioFocus: StateFlow<Boolean> = _hasPassiveOrActiveAudioFocus.asStateFlow()
+
+    fun updateMicOwner(owner: VoiceMicOwner) {
+        _micOwner.value = owner
+    }
+
+    fun updateAudioFocusHeld(held: Boolean) {
+        _hasPassiveOrActiveAudioFocus.value = held
+    }
+
+    @Volatile
+    private var syncedHapticPulseJob: Job? = null
+
+    @Volatile
+    var lastScheduledHapticSyncOffsetMs: Int = 0
+        private set
+
+    private val syncedHapticSeq = AtomicLong(0L)
+
+    fun getSyncedHapticDispatchCount(): Long = syncedHapticSeq.get()
+
+    /**
+     * Synchronizes tactile feedback with audio feedback start by delaying the haptic pulse by
+     * [offsetMsOverride] (defaults to [com.example.haptics.HapticLightConfig.hapticAudioSyncOffsetMs],
+     * e.g. `+18ms`) when positive, preventing disjointed feedback under high CPU usage.
+     *
+     * If the user configures a negative offset (`-50ms..-1ms` to pre-fire the motor before audio),
+     * fires the haptic immediately and returns the recommended positive audio pre-delay (`-offset`).
+     */
+    fun scheduleSyncedHapticPulse(
+        offsetMsOverride: Int? = null,
+        onFireHaptic: (appliedOffsetMs: Int) -> Unit
+    ): Long {
+        val configuredOffset = (offsetMsOverride
+            ?: com.example.haptics.HapticLightPreferenceRepository.configState.value.hapticAudioSyncOffsetMs)
+            .coerceIn(
+                com.example.haptics.HapticLightConfig.MIN_AUDIO_SYNC_OFFSET_MS,
+                com.example.haptics.HapticLightConfig.MAX_AUDIO_SYNC_OFFSET_MS
+            )
+        lastScheduledHapticSyncOffsetMs = configuredOffset
+        syncedHapticSeq.incrementAndGet()
+        if (configuredOffset <= 0) {
+            runCatching { onFireHaptic(configuredOffset) }
+            return (-configuredOffset).toLong()
+        }
+        synchronized(settleLock) {
+            syncedHapticPulseJob?.cancel()
+            syncedHapticPulseJob = settleScope.launch {
+                delay(configuredOffset.toLong())
+                runCatching { onFireHaptic(configuredOffset) }
+            }
+        }
+        return 0L
+    }
+
+    /**
+     * Dispatches confidence-tiered wake-word haptic feedback aligned with audio cue start via [scheduleSyncedHapticPulse]
+     * using the active device-specific [com.example.haptics.DeviceHapticOffsetProfile] when present.
+     */
+    fun dispatchSyncedWakeWordHaptic(
+        context: Context,
+        matchedPhrase: String,
+        confidenceScore: Float = 1.0f,
+        threshold: Float = 0.75f,
+        offsetMsOverride: Int? = null
+    ): Long {
+        val triggerMs = clockMsProvider()
+        val audioSensorNanos = com.example.haptics.HapticManager.currentSensorElapsedNanos()
+        val hwTarget = com.example.profile.HardwareTargetKey.detectFromBuild(
+            smallestScreenWidthDp = context.resources?.configuration?.smallestScreenWidthDp ?: 412
+        )
+        val config = com.example.haptics.HapticLightPreferenceRepository.configState.value
+        val resolvedDeviceOffset = offsetMsOverride ?: config.resolveEffectiveWakeOffsetMs(hwTarget.name)
+        return scheduleSyncedHapticPulse(offsetMsOverride = resolvedDeviceOffset) { appliedOffset ->
+            com.example.haptics.HapticManager.triggerWakeWordConfidenceHaptic(
+                context = context,
+                matchedPhrase = matchedPhrase,
+                confidenceScore = confidenceScore,
+                threshold = threshold,
+                audioTriggerTimestampMs = triggerMs,
+                appliedSyncOffsetMs = appliedOffset,
+                audioSensorElapsedNanos = audioSensorNanos
+            )
+        }
+    }
+
+    /**
+     * Dispatches System Error haptic alert respecting the dedicated System Error DataStore toggle.
+     */
+    fun dispatchSystemErrorHaptic(
+        context: Context,
+        errorReason: String
+    ): Boolean {
+        return com.example.haptics.HapticManager.triggerSystemErrorHaptic(
+            context = context,
+            errorReason = errorReason,
+            audioTriggerTimestampMs = clockMsProvider()
+        )
+    }
+
     private val _disciplineState = MutableStateFlow(AudioDisciplineState())
     val disciplineState: StateFlow<AudioDisciplineState> = _disciplineState.asStateFlow()
 
@@ -321,10 +436,22 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
             }
         }
         if (previousState != newState) {
-            com.example.haptics.HapticFeedbackManager.onVoiceActivityTransition(
-                oldState = previousState,
-                newState = newState
-            )
+            if (newState == VoiceActivityState.LISTENING ||
+                newState == VoiceActivityState.DICTATING ||
+                newState == VoiceActivityState.PROCESSING
+            ) {
+                scheduleSyncedHapticPulse {
+                    com.example.haptics.HapticFeedbackManager.onVoiceActivityTransition(
+                        oldState = previousState,
+                        newState = newState
+                    )
+                }
+            } else {
+                com.example.haptics.HapticFeedbackManager.onVoiceActivityTransition(
+                    oldState = previousState,
+                    newState = newState
+                )
+            }
         }
     }
 
@@ -730,6 +857,10 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
         synchronized(settleLock) {
             idleSettleFlushJob?.cancel()
             idleSettleFlushJob = null
+            syncedHapticPulseJob?.cancel()
+            syncedHapticPulseJob = null
+            lastScheduledHapticSyncOffsetMs = 0
+            syncedHapticSeq.set(0L)
             deferredQueue.clear()
             clockMsProvider = { System.currentTimeMillis() }
             settleDispatcher = Dispatchers.Default
@@ -744,6 +875,8 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
             resumeHandsFreeAfterPlaybackHook = null
         }
         _voiceActivityState.value = VoiceActivityState.IDLE
+        _micOwner.value = VoiceMicOwner.NONE
+        _hasPassiveOrActiveAudioFocus.value = false
         _disciplineState.value = AudioDisciplineState()
         _inAppVisualAlert.value = null
     }

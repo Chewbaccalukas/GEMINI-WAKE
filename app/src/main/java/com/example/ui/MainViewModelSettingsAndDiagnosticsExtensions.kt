@@ -1258,14 +1258,20 @@ fun MainViewModel.buildDiagnosticReportString(
     val traces = speechRecognitionCoordinator.traceHistory.value.take(maxEntries)
     val logs = wakeWordManager.wakeWordLogs.value.take(maxEntries)
     val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+    val unifiedFocusHeld = hasExclusiveAudioFocus.value ||
+        wakeWordManager.hasAudioFocus.value ||
+        com.example.voice.WakeWordVoiceService.hasExclusiveAudioFocus.value ||
+        com.example.voice.AudioStateMediator.hasPassiveOrActiveAudioFocus.value
+    val unifiedWakeListening = isPassiveEngineActivelyListening.value || wakeWordManager.isListening.value
+    val micOwnerLabel = com.example.voice.AudioStateMediator.micOwner.value.label
     return buildString {
         appendLine("=== GEMINI WAKE SPEECHRECOGNIZER & MUTEX DIAGNOSTIC REPORT ===")
         appendLine("Generated: ${sdf.format(java.util.Date(System.currentTimeMillis()))}")
-        appendLine("Recognizer Listening: ${snap.isListening} | WakeManager Listening: ${wakeWordManager.isListening.value}")
+        appendLine("Recognizer Listening: ${snap.isListening} | WakeManager Listening: $unifiedWakeListening | Mic Owner: $micOwnerLabel")
         appendLine("Window Focus: ${snap.isWindowFocused} | Intentionally Paused: ${snap.isIntentionallyPaused}")
         appendLine("Processing Mutex: ${snap.isProcessing} | Sleep Mode: ${snap.isAsleep || _isSleepMode.value}")
         appendLine("In-Chat Dictation: ${snap.isInChatDictationMode} | Voice Nav Mutex Locked: ${_isNavigatingViaVoiceCommand.value}")
-        appendLine("Exclusive Audio Focus: ${wakeWordManager.hasAudioFocus.value} | Hands-Free Mode: ${_isHandsFreeActive.value}")
+        appendLine("Exclusive Audio Focus: $unifiedFocusHeld | Hands-Free Mode: ${_isHandsFreeActive.value}")
         appendLine("Idle Timeouts: ${snap.consecutiveIdleTimeouts} | Transient Errors: ${snap.consecutiveTransientErrors} | Total Errors: ${snap.totalErrors}")
         appendLine("Status Message: ${wakeWordManager.statusMessage.value}")
         appendLine("Last Heard Transcript: \"${wakeWordManager.lastHeardText.value}\"")
@@ -1403,9 +1409,15 @@ fun MainViewModel.buildGeneralSessionLogFile(): String {
         appendLine("CAMERA Permission:             ${if (cameraGranted) "GRANTED" else "DENIED"}")
         appendLine("POST_NOTIFICATIONS Permission: ${if (notificationsGranted) "GRANTED" else "DENIED"}")
         appendLine("Permission Rationale Enabled:  ${_permissionRationaleEnabled.value} | Permission Resets: ${_permissionsResetCount.value}")
-        appendLine("Exclusive Audio Focus Held:    ${wakeWordManager.hasAudioFocus.value} | Window Focus: ${_hasWindowFocus.value}")
+        val unifiedFocusHeld = hasExclusiveAudioFocus.value ||
+            wakeWordManager.hasAudioFocus.value ||
+            com.example.voice.WakeWordVoiceService.hasExclusiveAudioFocus.value ||
+            com.example.voice.AudioStateMediator.hasPassiveOrActiveAudioFocus.value
+        val unifiedWakeListening = isPassiveEngineActivelyListening.value || wakeWordManager.isListening.value
+        val micOwnerLabel = com.example.voice.AudioStateMediator.micOwner.value.label
+        appendLine("Exclusive Audio Focus Held:    $unifiedFocusHeld | Window Focus: ${_hasWindowFocus.value} | Mic Owner: $micOwnerLabel")
         val engineListening = snap.isListening ||
-            wakeWordManager.isListening.value ||
+            unifiedWakeListening ||
             com.example.voice.WakeWordVoiceService.isServiceSpeechRecognizerListening.value ||
             com.example.voice.WakeWordVoiceService.isMicrophoneInitialized.value
         val effectiveRadarActive = _isHandsFreeActive.value && !_isSleepMode.value && engineListening
@@ -1415,7 +1427,7 @@ fun MainViewModel.buildGeneralSessionLogFile(): String {
             else -> "OFF"
         }
         appendLine("Hands-Free Radar Active:       $effectiveRadarActive (Toggle=${_isHandsFreeActive.value}, State=$radarStateLabel) | Sleep Mode: ${_isSleepMode.value} (${_sleepModeReason.value.ifBlank { "Awake" }})")
-        appendLine("Recognizer Listening:          ${snap.isListening} | WakeManager Listening: ${wakeWordManager.isListening.value}")
+        appendLine("Recognizer Listening:          ${snap.isListening} | WakeManager Listening: $unifiedWakeListening | Mic Owner: $micOwnerLabel")
         appendLine()
         appendLine("--- 3. RECENT ERROR LOGS & WARNINGS ---")
         appendLine("Active UI Error Message:       ${_errorMessage.value ?: "None"}")
@@ -2044,6 +2056,8 @@ fun MainViewModel.navigateBackFromRedditWatcher(): com.example.Screen = popBackS
 fun MainViewModel.navigateBackFromHapticManager(): com.example.Screen = popBackStack(com.example.Screen.Settings)
 
 fun MainViewModel.navigateBackFromGeneralHapticElements(): com.example.Screen = popBackStack(com.example.Screen.HapticManager)
+
+fun MainViewModel.navigateBackFromAdaptiveHapticCalibration(): com.example.Screen = popBackStack(com.example.Screen.Settings)
 
 fun MainViewModel.navigateBackFromAnalyticsDashboard(): com.example.Screen = popBackStack(com.example.Screen.Home)
 

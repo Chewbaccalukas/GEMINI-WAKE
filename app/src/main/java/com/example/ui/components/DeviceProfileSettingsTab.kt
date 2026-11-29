@@ -80,9 +80,11 @@ fun V581AutonomousTuningOptInCard(
     envelope: DeviceProfileEnvelope,
     onEnableSmartTuning: (UsagePostureIntent, PrimaryInputIntent, RoomAcousticsIntent) -> Unit,
     onKeepManualOnly: () -> Unit,
+    isStartupSetupComplete: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    if (envelope.hasShownV581OptInCard) return
+    // Timer-free startup gate: never auto-dismiss or race ahead of permissions / login setup
+    if (envelope.hasShownV581OptInCard || !isStartupSetupComplete) return
     var selectedPosture by remember(envelope.usagePosture) { mutableStateOf(envelope.usagePosture) }
     var selectedInput by remember(envelope.primaryInputMode) { mutableStateOf(envelope.primaryInputMode) }
     var selectedRoom by remember(envelope.roomAcousticsIntent) { mutableStateOf(envelope.roomAcousticsIntent) }

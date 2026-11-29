@@ -67,6 +67,7 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
         WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
         WakeWordVoiceService.clearDictationHandoffStateInMemory()
         WakeWordVoiceService.resetIdempotentReleaseFlagsForTraceReset()
+        WakeWordVoiceService.abandonCompanionPassiveAudioFocusIfAny(context)
     }
 
     @After
@@ -77,6 +78,7 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
         WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
         WakeWordVoiceService.clearDictationHandoffStateInMemory()
         WakeWordVoiceService.resetIdempotentReleaseFlagsForTraceReset()
+        WakeWordVoiceService.abandonCompanionPassiveAudioFocusIfAny(context)
         VoiceCrashlyticsMonitor.clearSessionMirror(resetTogglesForTesting = false)
     }
 
@@ -642,6 +644,130 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             shadowPm.removeService(fakeServiceComponent)
             coordinatorScope.cancel()
+        }
+    }
+
+    @Test
+    fun v68_passiveStandbyRetainsAudioFocus_manualMicNeverAbortsPaused_andTelemetrySynchronizes() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val fakeServiceComponent = android.content.ComponentName(
+            app.packageName,
+            "com.example.voice.FakeV68RecognitionService"
+        )
+        val shadowPm = Shadows.shadowOf(app.packageManager)
+        shadowPm.addServiceIfNotPresent(fakeServiceComponent)
+        shadowPm.addIntentFilterForService(
+            fakeServiceComponent,
+            android.content.IntentFilter(android.speech.RecognitionService.SERVICE_INTERFACE)
+        )
+
+        val serviceTraces = mutableListOf<Pair<String, String>>()
+        val previousTraceCb = WakeWordVoiceService.onDiagnosticTraceCallback
+        val serviceController = Robolectric.buildService(WakeWordVoiceService::class.java).create()
+        val service = serviceController.get()
+        val viewModel = MainViewModel(app, androidx.lifecycle.SavedStateHandle())
+        viewModel.setPermissionGrantedOverrideForTest(true)
+        viewModel.onWindowFocusChanged(true)
+        WakeWordVoiceService.onDiagnosticTraceCallback = { stage, details ->
+            serviceTraces.add(stage to details)
+            viewModel.speechRecognitionCoordinator.recordTrace(stage, details)
+        }
+
+        try {
+            // 1. Passive Hands-Free standby holds AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK and NEVER abandons on coordinator_prepare_start / foreground_viewmodel_owns_mic
+            assertEquals(
+                android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                WakeWordVoiceService.AUDIO_FOCUS_GAIN_MODE
+            )
+            viewModel.toggleHandsFreeVoice(true)
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertTrue(
+                "Passive standby must hold audio focus across coordinator_prepare_start without Trace #4 abandon loop",
+                WakeWordVoiceService.hasExclusiveAudioFocus.value
+            )
+            assertTrue(viewModel.hasExclusiveAudioFocus.value)
+            assertTrue(viewModel.speechRecognitionCoordinator.isListening.value)
+            assertTrue(viewModel.wakeWordManager.isListening.value)
+            assertTrue(viewModel.isPassiveEngineActivelyListening.value)
+            assertEquals(VoiceMicOwner.COORDINATOR_PASSIVE, AudioStateMediator.micOwner.value)
+            assertFalse(
+                "Passive coordinator handoff must NOT emit premature SERVICE_AUDIOFOCUS_ABANDON",
+                serviceTraces.any { it.first == "SERVICE_AUDIOFOCUS_ABANDON" }
+            )
+
+            // Verify diagnostic telemetry and General Session Log report synchronized states
+            val sessionLog = viewModel.buildGeneralSessionLogFile()
+            assertTrue(sessionLog.contains("Exclusive Audio Focus Held:    true"))
+            assertTrue(sessionLog.contains("Recognizer Listening:          true | WakeManager Listening: true"))
+
+            // 2. Inject stale pause flags + delayed pause intent, then start manual mic dictation -> must NEVER emit SERVICE_SR_READY_ABORTED_PAUSED
+            serviceTraces.clear()
+            WakeWordVoiceService.setIntentionallyPaused(true)
+            val startedManualMic = viewModel.toggleInternalDictation()
+            assertTrue(startedManualMic)
+            val stalePauseIntent = android.content.Intent(app, WakeWordVoiceService::class.java).apply {
+                action = WakeWordVoiceService.ACTION_PAUSE_FOR_INPUT_FOCUS
+            }
+            service.onStartCommand(stalePauseIntent, 0, 1)
+            service.serviceRecognitionListener.onReadyForSpeech(android.os.Bundle())
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertFalse(
+                "manual_mic_priority_override must NEVER self-abort with SERVICE_SR_READY_ABORTED_PAUSED",
+                serviceTraces.any { it.first == "SERVICE_SR_READY_ABORTED_PAUSED" }
+            )
+            assertTrue(viewModel.isInChatDictationActive.value)
+            assertEquals(VoiceMicOwner.DICTATING, AudioStateMediator.micOwner.value)
+
+            // 3. Closing in-chat dictation immediately re-arms passive wake standby without waiting for TTS turn
+            serviceTraces.clear()
+            val stopped = viewModel.toggleInternalDictation()
+            assertFalse(stopped)
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertTrue(
+                "Closing manual mic with Hands-Free active must emit SERVICE_RESUMED_AFTER_UI_MIC",
+                serviceTraces.any { it.first == "SERVICE_RESUMED_AFTER_UI_MIC" }
+            )
+            assertTrue(
+                "Passive SpeechRecognitionCoordinator must immediately re-arm after UI mic closes",
+                viewModel.speechRecognitionCoordinator.isListening.value
+            )
+            assertTrue(
+                "WakeWordManager must remain synchronized (isListening=true) with coordinator standby",
+                viewModel.wakeWordManager.isListening.value
+            )
+            assertTrue(
+                "Passive AudioFocus must be held after returning to PASSIVE_LISTENING",
+                viewModel.hasExclusiveAudioFocus.value
+            )
+            assertEquals(VoiceMicOwner.COORDINATOR_PASSIVE, AudioStateMediator.micOwner.value)
+
+            // 4. External AUDIOFOCUS_LOSS_TRANSIENT -> AUDIOFOCUS_GAIN auto-recovers passive listening after debounce
+            WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs = 0L
+            WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs = 0L
+            Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(900L))
+            viewModel.speechRecognitionCoordinator.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(viewModel.speechRecognitionCoordinator.isListening.value)
+            viewModel.speechRecognitionCoordinator.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN)
+            Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(SpeechRecognitionCoordinator.AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS + 100L))
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(
+                "Passive listening must auto-rearm after AUDIOFOCUS_LOSS_TRANSIENT -> AUDIOFOCUS_GAIN",
+                viewModel.speechRecognitionCoordinator.isListening.value
+            )
+            assertTrue(viewModel.wakeWordManager.isListening.value)
+            assertTrue(viewModel.hasExclusiveAudioFocus.value)
+        } finally {
+            WakeWordVoiceService.onDiagnosticTraceCallback = previousTraceCb
+            viewModel.cleanShutdown(null)
+            serviceController.destroy()
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            shadowPm.removeService(fakeServiceComponent)
         }
     }
 }

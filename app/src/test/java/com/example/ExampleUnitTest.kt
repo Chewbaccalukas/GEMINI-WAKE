@@ -52,8 +52,8 @@ class ExampleUnitTest {
 
   @Test
   fun releaseVersionAndProguardRules_areConfiguredCorrectly() {
-    assertEquals(68, BuildConfig.VERSION_CODE)
-    assertEquals("68.0", BuildConfig.VERSION_NAME)
+    assertEquals(69, BuildConfig.VERSION_CODE)
+    assertEquals("69.0", BuildConfig.VERSION_NAME)
 
     val proguardFile = java.io.File("proguard-rules.pro").let {
       if (it.exists()) it else java.io.File("app/proguard-rules.pro")

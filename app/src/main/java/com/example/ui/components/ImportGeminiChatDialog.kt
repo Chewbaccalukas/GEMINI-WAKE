@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -251,6 +252,16 @@ fun ImportGeminiChatDialog(
                             Text("Upload File (.md, .txt, .pdf, .doc, .html, .json)")
                         }
                     }
+
+                    ZipArchiveDedicatedImportSection(
+                        onStartedZipImport = {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Streaming compressed .zip chat into local memory...",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
 
                     if (parseError != null) {
                         Text(
@@ -584,4 +595,140 @@ fun ImportGeminiChatDialog(
             }
         }
     )
+}
+
+@Composable
+private fun ZipArchiveDedicatedImportSection(
+    onStartedZipImport: () -> Unit
+) {
+    val context = LocalContext.current
+    val zipCloudSyncEnabled by com.example.util.AppSettingsManager.zipImportCloudUploadEnabled.collectAsState()
+    val localStreams by com.example.importer.ZipChatImportPipeline.activeLocalStreams.collectAsState()
+    val cloudStreams by com.example.importer.ZipChatImportPipeline.activeCloudStreams.collectAsState()
+
+    val zipPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            com.example.importer.FileProcessingService.startServiceForUri(
+                context = context,
+                uri = uri,
+                action = com.example.importer.FileProcessingService.ACTION_PROCESS_ZIP_CHAT_IMPORT
+            )
+            onStartedZipImport()
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("zip_dedicated_import_section")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Compressed .ZIP Long Chat Pipeline",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "Always streams & chunks into local Room offline first; optional background Firestore sync.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = zipCloudSyncEnabled,
+                    onCheckedChange = { enabled ->
+                        com.example.util.AppSettingsManager.setZipImportCloudUploadEnabled(context, enabled)
+                    },
+                    modifier = Modifier.testTag("zip_cloud_upload_switch")
+                )
+            }
+
+            FilledTonalButton(
+                onClick = {
+                    zipPickerLauncher.launch(
+                        arrayOf(
+                            "application/zip",
+                            "application/x-zip-compressed",
+                            "application/octet-stream"
+                        )
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("upload_zip_chat_archive_button")
+            ) {
+                Icon(Icons.Default.Compress, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Upload Compressed .ZIP Archive (Offline-First)")
+            }
+
+            localStreams.forEach { local ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Local Room: ${local.statusMessage}",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    LinearProgressIndicator(
+                        progress = { local.percentage.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .testTag("dialog_zip_local_progress_${local.streamId}")
+                    )
+                }
+            }
+
+            cloudStreams.forEach { cloud ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = cloud.errorMessage ?: cloud.statusMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (cloud.canRetry) {
+                            TextButton(
+                                onClick = {
+                                    com.example.importer.ZipChatImportPipeline.retryCloudUploadAsync(
+                                        context,
+                                        cloud.streamId
+                                    )
+                                },
+                                modifier = Modifier.testTag("dialog_zip_cloud_retry_${cloud.streamId}")
+                            ) {
+                                Text("Retry")
+                            }
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { cloud.percentage.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .testTag("dialog_zip_cloud_progress_${cloud.streamId}")
+                    )
+                }
+            }
+        }
+    }
 }

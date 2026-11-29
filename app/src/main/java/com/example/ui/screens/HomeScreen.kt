@@ -2085,6 +2085,7 @@ fun HomeScreen(
                     is com.example.Screen.RedditWatchedPosts -> onOpenRedditWatcher()
                     is com.example.Screen.HapticManager -> onNavigateToSettings()
                     is com.example.Screen.GeneralHapticElements -> onNavigateToSettings()
+                    is com.example.Screen.AdaptiveHapticCalibration -> onNavigateToSettings()
                     is com.example.Screen.AnalyticsDashboard -> onNavigateToDiagnostics()
                     is com.example.Screen.Chat -> onSelectChat(targetScreen.chatId)
                 }

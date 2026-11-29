@@ -108,7 +108,8 @@ import kotlin.math.roundToInt
 fun HapticManagerScreen(
     knownWakeWords: List<String>,
     onOpenGeneralElements: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenAdaptiveCalibration: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -231,6 +232,67 @@ fun HapticManagerScreen(
                             )
                         }
                     )
+                }
+
+                // 1b. Unified Calibration, Event Toggles, Latency Sync & Custom Rhythm Pad
+                item(key = "haptic_calibration_rhythm_pad_item") {
+                    com.example.ui.components.HapticCalibrationAndRhythmPadCard(
+                        includeIntensitySlider = false
+                    )
+                }
+
+                // 1c. Haptic Rhythm Lab (Tap Interval Recorder + Primary Wake Selector)
+                item(key = "haptic_rhythm_lab_item") {
+                    com.example.ui.components.HapticRhythmLabCard()
+                }
+
+                // 1d. Adaptive Haptic Calibration Wizard Gateway
+                item(key = "adaptive_haptic_calibration_gateway_item") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("haptic_manager_adaptive_cal_gateway_card"),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.adaptive_haptic_cal_title),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = stringResource(R.string.adaptive_haptic_cal_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = onOpenAdaptiveCalibration,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("haptic_manager_open_adaptive_cal_button")
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.adaptive_haptic_cal_open_button),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 1e. Real-Time Haptic Waveform, State-Machine Duration & HUD Toggle
+                item(key = "haptic_waveform_timeline_item") {
+                    com.example.ui.components.HapticWaveformAndTimelineCard()
                 }
 
                 // 2. General Haptic Elements & Light Borders Window Card

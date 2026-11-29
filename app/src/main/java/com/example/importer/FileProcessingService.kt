@@ -64,6 +64,7 @@ class FileProcessingService : Service() {
         activeJob = serviceScope.launch(Dispatchers.IO) {
             try {
                 when (action) {
+                    ACTION_PROCESS_ZIP_CHAT_IMPORT -> processZipArchiveForImport(uri, targetChatId)
                     ACTION_PROCESS_FILE_IMPORT -> processFileForImport(uri, targetChatId)
                     ACTION_PROCESS_FILE_CONTEXT -> processFileForContext(uri, targetChatId)
                     else -> processFileForImport(uri, targetChatId)
@@ -92,6 +93,10 @@ class FileProcessingService : Service() {
     private suspend fun processFileForImport(uri: Uri, targetChatId: Long?) = withContext(Dispatchers.IO) {
         val preCheckFileName = resolveFileName(applicationContext, uri)
         val preCheckMimeType = resolveMimeType(applicationContext, uri, preCheckFileName)
+        if (ZipChatImportPipeline.isZipArchive(preCheckFileName, preCheckMimeType)) {
+            processZipArchiveForImport(uri, targetChatId)
+            return@withContext
+        }
         if (com.example.cache.ChatMemoryBufferManager.isPdfAttachment(preCheckFileName, preCheckMimeType, uri.toString())) {
             // Binary PDFs are multimodal attachments, never UTF-8 chat transcript archives.
             processFileForContext(uri, targetChatId)
@@ -146,6 +151,40 @@ class FileProcessingService : Service() {
                 percentage = 1f,
                 completedChatId = createdChatId ?: finalWorkerState.completedChatId
             )
+        }
+    }
+
+    private suspend fun processZipArchiveForImport(uri: Uri, targetChatId: Long?) = withContext(Dispatchers.IO) {
+        val archiveName = resolveFileName(applicationContext, uri)
+        updateForegroundNotification(
+            title = "Importing ZIP Archive",
+            text = "Streaming $archiveName into local SQLite...",
+            progress = 5
+        )
+        val createdChatId = ZipChatImportPipeline.importZipUriOfflineFirst(
+            context = applicationContext,
+            uri = uri,
+            targetChatId = targetChatId,
+            enableBackgroundFirestoreUpload = com.example.util.AppSettingsManager.isZipImportCloudUploadEnabled(applicationContext),
+            onProgressCallback = { state ->
+                _serviceProgressState.value = state
+                if (state.isImporting) {
+                    updateForegroundNotification(
+                        title = "Importing ${state.fileName.ifBlank { archiveName }}",
+                        text = state.statusMessage,
+                        progress = (state.percentage * 100).toInt()
+                    )
+                }
+            }
+        )
+        if (createdChatId != null && createdChatId > 0L) {
+            _completedImportChatId.value = createdChatId
+            showToastOnMain("Imported compressed archive $archiveName locally!")
+        } else {
+            val err = _serviceProgressState.value.error
+            if (!err.isNullOrBlank()) {
+                showToastOnMain(err)
+            }
         }
     }
 
@@ -434,14 +473,17 @@ class FileProcessingService : Service() {
         private const val NOTIFICATION_ID = 4202
 
         const val ACTION_PROCESS_FILE_IMPORT = "com.example.importer.action.PROCESS_FILE_IMPORT"
+        const val ACTION_PROCESS_ZIP_CHAT_IMPORT = "com.example.importer.action.PROCESS_ZIP_CHAT_IMPORT"
         const val ACTION_PROCESS_FILE_CONTEXT = "com.example.importer.action.PROCESS_FILE_CONTEXT"
         const val EXTRA_FILE_URI = "extra_file_uri"
         const val EXTRA_TARGET_CHAT_ID = "extra_target_chat_id"
 
         /**
-         * Comprehensive MIME types for `.md`, `.txt`, `.pdf`, `.doc`, `.docx`, `.html`, `.json`, `.csv`, and images.
+         * Comprehensive MIME types for `.zip`, `.md`, `.txt`, `.pdf`, `.doc`, `.docx`, `.html`, `.json`, `.csv`, and images.
          */
         val SUPPORTED_MIME_TYPES = arrayOf(
+            "application/zip",
+            "application/x-zip-compressed",
             "application/pdf",
             "image/*",
             "video/*",
@@ -452,7 +494,7 @@ class FileProcessingService : Service() {
         )
 
         val SUPPORTED_EXTENSIONS = setOf(
-            "md", "markdown", "txt", "pdf", "doc", "docx", "rtf", "html", "htm", "json", "csv", "tsv",
+            "zip", "md", "markdown", "txt", "pdf", "doc", "docx", "rtf", "html", "htm", "json", "csv", "tsv",
             "xml", "yaml", "yml", "kt", "kts", "java", "py", "js", "ts", "jsx", "tsx", "css", "toml",
             "sql", "ini", "cfg", "conf", "properties", "gradle", "sh", "log",
             "c", "cpp", "h", "hpp", "rs", "go", "swift", "rb", "php", "bat", "ps1",
@@ -486,6 +528,21 @@ class FileProcessingService : Service() {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
                 putExtra(Intent.EXTRA_MIME_TYPES, SUPPORTED_MIME_TYPES)
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                )
+            }
+        }
+
+        fun createZipArchivePickerIntent(): Intent {
+            return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+                )
                 addFlags(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or
                         Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION

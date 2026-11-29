@@ -237,13 +237,13 @@ class HandsFreeVoiceCommandTest {
         val viewModel = com.example.ui.MainViewModel(app)
         val manager = viewModel.wakeWordManager
 
-        // Verify AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE configuration
+        // Verify passive standby uses AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
         assertEquals(
-            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE,
+            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
             manager.audioFocusGainMode
         )
         assertEquals(
-            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE,
+            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
             WakeWordVoiceService.AUDIO_FOCUS_GAIN_MODE
         )
 
@@ -1186,7 +1186,7 @@ class HandsFreeVoiceCommandTest {
 
         // 1. Verify each HapticPatternType has distinct waveform timings and amplitudes
         val patterns = HapticPatternType.entries
-        assertEquals(7, patterns.size)
+        assertEquals(10, patterns.size)
         for (pattern in patterns) {
             assertEquals(pattern.timingsMs.size, pattern.amplitudes.size)
             assertTrue(pattern.timingsMs.isNotEmpty())

@@ -107,6 +107,7 @@ object AppRouteRegistry {
         is Screen.RedditWatchedPosts,
         is Screen.HapticManager,
         is Screen.GeneralHapticElements,
+        is Screen.AdaptiveHapticCalibration,
         is Screen.AnalyticsDashboard -> false
     }
 
@@ -129,6 +130,7 @@ object AppRouteRegistry {
         is Screen.RedditWatchedPosts,
         is Screen.HapticManager,
         is Screen.GeneralHapticElements,
+        is Screen.AdaptiveHapticCalibration,
         is Screen.AnalyticsDashboard -> false
     }
 
@@ -161,6 +163,7 @@ object AppRouteRegistry {
         is Screen.RedditWatchedPosts -> AppRoutes.REDDIT_WATCHER
         is Screen.HapticManager -> AppRoutes.HAPTIC_MANAGER
         is Screen.GeneralHapticElements -> AppRoutes.GENERAL_HAPTIC_ELEMENTS
+        is Screen.AdaptiveHapticCalibration -> AppRoutes.ADAPTIVE_HAPTIC_CALIBRATION
         is Screen.AnalyticsDashboard -> ROUTE_ANALYTICS_DASHBOARD
         is Screen.Chat -> "${AppRoutes.CHAT_PREFIX}${screen.chatId}"
     }
@@ -215,6 +218,8 @@ object AppRouteRegistry {
             clean == AppRoutes.REDDIT_WATCHER -> Screen.RedditWatchedPosts
             clean == AppRoutes.HAPTIC_MANAGER || clean == AppRoutes.HAPTIC_MANAGER_ALT -> Screen.HapticManager
             clean == AppRoutes.GENERAL_HAPTIC_ELEMENTS -> Screen.GeneralHapticElements
+            clean == AppRoutes.ADAPTIVE_HAPTIC_CALIBRATION || clean == AppRoutes.ADAPTIVE_HAPTIC_CALIBRATION_ALT ->
+                Screen.AdaptiveHapticCalibration
             clean == ROUTE_ANALYTICS_DASHBOARD || clean == ROUTE_ANALYTICS_DASHBOARD_ALT || clean == ROUTE_SETTINGS_ANALYTICS ->
                 Screen.AnalyticsDashboard
             clean == AppRoutes.CHAT -> {

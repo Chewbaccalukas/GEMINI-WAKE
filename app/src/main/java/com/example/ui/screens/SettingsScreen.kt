@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Clear
@@ -160,6 +161,7 @@ fun SettingsScreen(
     onOpenNeuralVoicesSettings: () -> Unit = {},
     onOpenCustomDictationSettings: () -> Unit = {},
     onOpenHapticManager: () -> Unit = {},
+    onOpenAdaptiveHapticCalibration: () -> Unit = {},
     onOpenAnalyticsDashboard: () -> Unit = {},
     onTriggerCloudSyncNow: () -> Unit = {},
     onRetriggerVoiceCommand: (com.example.analytics.CommandHistoryRecord) -> Unit = {},
@@ -946,8 +948,8 @@ fun SettingsScreen(
                             }
                         }
 
-                        // Dedicated Haptic & Light Feedback Manager Gateway Card
-                        if (matchesGeneral("haptic_manager_gateway", "")) {
+                        // Dedicated Haptic & Light Feedback Manager Gateway Card + Persistent HUD Toggle + Rhythm Lab + Adaptive Calibration
+                        if (matchesGeneral("haptic_manager_gateway", "haptic rhythm lab adaptive calibration hud overlay offset latency")) {
                             item(key = "settings_haptic_manager_gateway_item") {
                                 val hapticConfig by com.example.haptics.HapticLightPreferenceRepository.configState.collectAsState()
                                 Card(
@@ -1021,6 +1023,40 @@ fun SettingsScreen(
                                             }
                                         }
 
+                                        // Quick Persistent Haptic & Audio Confidence HUD Toggle
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 48.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = stringResource(R.string.haptic_hud_toggle_title),
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.haptic_hud_toggle_subtitle),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Switch(
+                                                checked = hapticConfig.diagnosticHudOverlayEnabled,
+                                                onCheckedChange = { enabled ->
+                                                    com.example.haptics.HapticLightPreferenceRepository.setDiagnosticHudOverlayEnabled(
+                                                        context,
+                                                        enabled
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("settings_persistent_haptic_hud_switch")
+                                            )
+                                        }
+
                                         Button(
                                             onClick = onOpenHapticManager,
                                             modifier = Modifier
@@ -1046,8 +1082,38 @@ fun SettingsScreen(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
+
+                                        FilledTonalButton(
+                                            onClick = onOpenAdaptiveHapticCalibration,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("settings_open_adaptive_haptic_cal_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = stringResource(R.string.adaptive_haptic_cal_open_button),
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                 }
+                            }
+
+                            item(key = "settings_haptic_rhythm_lab_item") {
+                                com.example.ui.components.HapticRhythmLabCard()
                             }
                         }
 
@@ -1197,8 +1263,86 @@ fun SettingsScreen(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
+
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                                        // Single Synced Wake-Word Sensitivity Threshold Slider (DataStore + Spotter + Manager)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Wake-Word Sensitivity Threshold",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            Text(
+                                                text = "${(localGlobalSensitivity * 100f).roundToInt()}% ($activePresetLabel)",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Slider(
+                                            value = localGlobalSensitivity.coerceIn(0.50f, 0.98f),
+                                            onValueChange = { nextVal ->
+                                                val clamped = nextVal.coerceIn(0.50f, 0.98f)
+                                                localGlobalSensitivity = clamped
+                                                coroutineScope.launch {
+                                                    com.example.util.WakeWordDataStoreManager.saveVoiceSensitivity(
+                                                        context = context,
+                                                        sensitivity = clamped
+                                                    )
+                                                }
+                                                com.example.util.AppSettingsManager.setWakeWordSensitivityThreshold(
+                                                    context = context,
+                                                    threshold = clamped
+                                                )
+                                                onSetWakeWordSensitivity(clamped)
+                                            },
+                                            valueRange = 0.50f..0.98f,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("settings_unified_wake_sensitivity_slider")
+                                        )
                                     }
                                 }
+                            }
+                        }
+
+                        if (matchesGeneral("wake_word_gateway", "onboarding live tester confidence")) {
+                            item(key = "settings_first_wake_onboarding_item") {
+                                com.example.ui.components.FirstCustomWakeWordOnboardingCard(
+                                    initialWakePhrase = effectiveSavedCustomWakeWord,
+                                    availableChats = chats,
+                                    onSaveFirstWakeSetup = { phrase, targetChatId ->
+                                        coroutineScope.launch {
+                                            val chosenTitle = chats.firstOrNull { it.id == targetChatId }?.title
+                                            com.example.util.WakeWordDataStoreManager.saveCustomWakeWord(
+                                                context = context,
+                                                phrase = phrase,
+                                                chatId = targetChatId,
+                                                chatTitle = chosenTitle
+                                            )
+                                        }
+                                        onSaveCustomWakeWordToPrefs?.invoke(phrase)
+                                    }
+                                )
+                            }
+                            item(key = "settings_live_wake_tester_item") {
+                                com.example.ui.components.LiveWakeWordConfidenceTesterCard(
+                                    activeWakePhrase = effectiveSavedCustomWakeWord,
+                                    currentSensitivityThreshold = localGlobalSensitivity
+                                )
+                            }
+                        }
+
+                        if (matchesGeneral("haptic_manager_gateway", "wake word detected system error rhythm pad latency calibration intensity profile")) {
+                            item(key = "settings_unified_haptic_studio_item") {
+                                com.example.ui.components.HapticCalibrationAndRhythmPadCard(
+                                    includeIntensitySlider = true
+                                )
                             }
                         }
 

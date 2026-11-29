@@ -110,6 +110,18 @@ enum class HapticPatternType(
         timingsMs = longArrayOf(0L, 26L),
         amplitudes = intArrayOf(0, 88),
         fallbackDurationMs = 24L
+    ),
+    WAKE_PARTIAL_CONFIDENCE_TICK(
+        displayName = "Wake Partial Confidence Pre-Tick",
+        timingsMs = longArrayOf(0L, 16L),
+        amplitudes = intArrayOf(0, 95),
+        fallbackDurationMs = 16L
+    ),
+    SYSTEM_ERROR_ALERT(
+        displayName = "System Error Tactile Alert",
+        timingsMs = longArrayOf(0L, 42L, 52L, 42L, 52L, 64L),
+        amplitudes = intArrayOf(0, 190, 0, 190, 0, 235),
+        fallbackDurationMs = 75L
     )
 }
 
@@ -500,29 +512,35 @@ object AudioCommandSanitizer {
             recentHapticEvents.pollLast()
         }
 
-        try {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vibratorManager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                vibratorManager?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            }
+        if (pattern == HapticPatternType.SYSTEM_ERROR_ALERT &&
+            !com.example.util.AppSettingsManager.isSystemErrorHapticEnabled(context)
+        ) {
+            return false
+        }
+        val quietMode = runCatching { com.example.util.AppSettingsManager.isQuietModeEnabled(context) }.getOrDefault(false)
+        if (quietMode || !com.example.haptics.HapticLightPreferenceRepository.configState.value.vibrationEnabled) {
+            return false
+        }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val effect = if (pattern.timingsMs.size > 2) {
-                    VibrationEffect.createWaveform(pattern.timingsMs, pattern.amplitudes, -1)
-                } else {
-                    VibrationEffect.createOneShot(
-                        pattern.fallbackDurationMs,
-                        VibrationEffect.DEFAULT_AMPLITUDE
-                    )
-                }
-                vibrator?.vibrate(effect)
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator?.vibrate(pattern.fallbackDurationMs)
-            }
+        try {
+            val (scaledTimings, scaledAmps) = com.example.haptics.HapticManager.scaleWaveformForDeviceAndProfile(
+                context = context,
+                baseTimingsMs = pattern.timingsMs,
+                baseAmplitudes = pattern.amplitudes
+            )
+            val delivered = com.example.haptics.HapticManager.executeHardwareVibration(
+                context = context,
+                timingsMs = scaledTimings,
+                amplitudes = scaledAmps,
+                backgroundCapable = true
+            )
+            com.example.haptics.HapticManager.recordExternalDispatchTelemetry(
+                triggerLabel = "${pattern.name}: $reason",
+                stateMachinePhase = AudioStateMediator.voiceActivityState.value.name,
+                durationMs = scaledTimings.sum(),
+                peakAmplitude = scaledAmps.maxOrNull() ?: 0,
+                delivered = delivered
+            )
             return true
         } catch (e: Exception) {
             Log.w("AudioCommandSanitizer", "Could not trigger haptic (${pattern.name}): ${e.message}")
@@ -554,10 +572,15 @@ object AudioCommandSanitizer {
      * per-word presets/overrides in [com.example.haptics.HapticFeedbackManager].
      */
     fun playWakeWordHaptic(context: Context, matchedWakeWord: String = "Wake Word"): Boolean {
-        if (!com.example.util.AppSettingsManager.isWakeWordDetectedHapticEnabled(context)) {
+        val config = com.example.haptics.HapticLightPreferenceRepository.configState.value
+        if (!com.example.util.AppSettingsManager.isWakeWordDetectedHapticEnabled(context) ||
+            !config.wakeWordDetectedHapticEnabled ||
+            !config.isGeneralElementEnabled(com.example.haptics.GeneralHapticElement.WAKE_WORD_MATCH)
+        ) {
             return false
         }
         val now = System.currentTimeMillis()
+        val audioSensorNanos = com.example.haptics.HapticManager.currentSensorElapsedNanos()
         synchronized(this) {
             if (lastHapticPattern == HapticPatternType.WAKE_WORD_DETECTED &&
                 now - lastHapticTimestampMs in 0 until VOICE_HAPTIC_DEBOUNCE_MS
@@ -574,11 +597,20 @@ object AudioCommandSanitizer {
                 recentHapticEvents.pollLast()
             }
         }
-        val record = com.example.haptics.HapticFeedbackManager.triggerWakeWordFeedback(
-            context = context,
-            wakePhrase = matchedWakeWord
+        val hwTarget = com.example.profile.HardwareTargetKey.detectFromBuild(
+            smallestScreenWidthDp = context.resources?.configuration?.smallestScreenWidthDp ?: 412
         )
-        return record != null
+        val effectiveOffsetMs = config.resolveEffectiveWakeOffsetMs(hwTarget.name)
+        AudioStateMediator.scheduleSyncedHapticPulse(offsetMsOverride = effectiveOffsetMs) { appliedOffset ->
+            com.example.haptics.HapticFeedbackManager.triggerWakeWordFeedback(
+                context = context,
+                wakePhrase = matchedWakeWord,
+                appliedSyncOffsetMs = appliedOffset,
+                audioTriggerTimestampMs = now,
+                audioSensorElapsedNanos = audioSensorNanos
+            )
+        }
+        return true
     }
 
     /**
@@ -589,10 +621,10 @@ object AudioCommandSanitizer {
         if (!com.example.util.AppSettingsManager.isTtsEngineSwitchHapticEnabled(context)) {
             return false
         }
-        com.example.haptics.HapticFeedbackManager.triggerGeneralElement(
-            context = context,
-            element = com.example.haptics.GeneralHapticElement.BUTTONS_AND_PILLS,
-            labelOverride = "TTS Engine Switched: $engineLabel"
+        com.example.haptics.HapticFeedbackManager.emitSynchronizedLightOnly(
+            colorChoice = com.example.haptics.LightColorChoice.COBALT_PULSE,
+            pattern = com.example.haptics.HapticPatternPreset.CRISP_TICK,
+            triggerLabel = "TTS Engine Switched: $engineLabel"
         )
         return triggerHapticFeedback(
             context = context,

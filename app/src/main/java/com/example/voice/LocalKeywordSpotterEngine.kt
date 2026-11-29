@@ -34,7 +34,8 @@ data class LocalKeywordSpotterTelemetry(
     val lastEvaluatedTranscript: String = "",
     val targetChatId: Long? = null,
     val targetChatTitle: String = "Gemini Assistant",
-    val timestampEpochMs: Long = System.currentTimeMillis()
+    val timestampEpochMs: Long = System.currentTimeMillis(),
+    val sensorTimestampElapsedNanos: Long = LocalKeywordSpotterEngine.currentSensorElapsedNanos()
 )
 
 /**
@@ -64,6 +65,20 @@ object LocalKeywordSpotterEngine {
     private const val TEMPLATE_BIN_COUNT = 16
 
     private val customWakeTemplates = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
+
+    @Volatile
+    private var sensorNanosProvider: (() -> Long)? = null
+
+    private fun defaultSensorElapsedNanos(): Long {
+        val elapsed = runCatching { android.os.SystemClock.elapsedRealtimeNanos() }.getOrDefault(0L)
+        return if (elapsed > 0L) elapsed else System.nanoTime()
+    }
+
+    fun currentSensorElapsedNanos(): Long = sensorNanosProvider?.invoke() ?: defaultSensorElapsedNanos()
+
+    fun configureSensorClockForTest(provider: (() -> Long)? = null) {
+        sensorNanosProvider = provider
+    }
 
     private val _telemetryState = MutableStateFlow(LocalKeywordSpotterTelemetry())
     val telemetryState: StateFlow<LocalKeywordSpotterTelemetry> = _telemetryState.asStateFlow()
@@ -308,7 +323,8 @@ object LocalKeywordSpotterEngine {
             isAboveThreshold = effectiveCombined >= coercedThreshold,
             targetChatId = targetChatId ?: current.targetChatId,
             targetChatTitle = targetChatTitle.ifBlank { current.targetChatTitle },
-            timestampEpochMs = System.currentTimeMillis()
+            timestampEpochMs = System.currentTimeMillis(),
+            sensorTimestampElapsedNanos = currentSensorElapsedNanos()
         )
         _telemetryState.value = updated
         return updated
@@ -384,10 +400,41 @@ object LocalKeywordSpotterEngine {
             lastEvaluatedTranscript = cleanTranscript,
             targetChatId = targetChatId,
             targetChatTitle = targetChatTitle.ifBlank { "Gemini Assistant" },
-            timestampEpochMs = System.currentTimeMillis()
+            timestampEpochMs = System.currentTimeMillis(),
+            sensorTimestampElapsedNanos = currentSensorElapsedNanos()
         )
         _telemetryState.value = snapshot
         return snapshot
+    }
+
+    /**
+     * Publishes live audio recognition confidence and raw sensor timestamps to [telemetryState]
+     * for real-time visualization in the persistent Haptic & Audio Confidence HUD overlay.
+     */
+    fun recordLiveAudioConfidence(
+        confidence: Float,
+        sensitivityThreshold: Float = _telemetryState.value.sensitivityThreshold,
+        transcript: String = _telemetryState.value.lastEvaluatedTranscript,
+        sensorTimestampElapsedNanos: Long = currentSensorElapsedNanos(),
+        timestampEpochMs: Long = System.currentTimeMillis()
+    ): LocalKeywordSpotterTelemetry {
+        val clampedConf = confidence.coerceIn(0f, 1f)
+        val clampedThreshold = sensitivityThreshold.coerceIn(0.40f, 0.98f)
+        if (clampedConf > rollingPeakConfidence) {
+            rollingPeakConfidence = clampedConf
+        }
+        val current = _telemetryState.value
+        val updated = current.copy(
+            sensitivityThreshold = clampedThreshold,
+            combinedSpotterConfidence = clampedConf,
+            peakSpotterConfidence = rollingPeakConfidence,
+            isAboveThreshold = clampedConf >= clampedThreshold,
+            lastEvaluatedTranscript = transcript.ifBlank { current.lastEvaluatedTranscript },
+            timestampEpochMs = timestampEpochMs,
+            sensorTimestampElapsedNanos = sensorTimestampElapsedNanos
+        )
+        _telemetryState.value = updated
+        return updated
     }
 
     /**
@@ -456,7 +503,8 @@ object LocalKeywordSpotterEngine {
             peakSpotterConfidence = 0f,
             isAboveThreshold = false,
             lastEvaluatedTranscript = "",
-            timestampEpochMs = System.currentTimeMillis()
+            timestampEpochMs = System.currentTimeMillis(),
+            sensorTimestampElapsedNanos = currentSensorElapsedNanos()
         )
     }
 }

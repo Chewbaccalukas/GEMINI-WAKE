@@ -106,6 +106,7 @@ sealed class Screen {
     object RedditWatchedPosts : Screen()
     object HapticManager : Screen()
     object GeneralHapticElements : Screen()
+    object AdaptiveHapticCalibration : Screen()
     object AnalyticsDashboard : Screen()
     data class Chat(val chatId: Long) : Screen()
 
@@ -144,6 +145,8 @@ object AppRoutes {
     const val HAPTIC_MANAGER = "settings/haptic_manager"
     const val HAPTIC_MANAGER_ALT = "haptic_manager"
     const val GENERAL_HAPTIC_ELEMENTS = "settings/general_haptic_elements"
+    const val ADAPTIVE_HAPTIC_CALIBRATION = "settings/adaptive_haptic_calibration"
+    const val ADAPTIVE_HAPTIC_CALIBRATION_ALT = "adaptive_haptic_calibration"
     const val ANALYTICS_DASHBOARD = "analytics_dashboard"
     const val ANALYTICS_DASHBOARD_ALT = "analytics"
     const val SETTINGS_ANALYTICS = "settings/analytics"
@@ -180,6 +183,8 @@ object AppRoutes {
                 clean == HAPTIC_MANAGER ||
                 clean == HAPTIC_MANAGER_ALT ||
                 clean == GENERAL_HAPTIC_ELEMENTS ||
+                clean == ADAPTIVE_HAPTIC_CALIBRATION ||
+                clean == ADAPTIVE_HAPTIC_CALIBRATION_ALT ||
                 clean == ANALYTICS_DASHBOARD ||
                 clean == ANALYTICS_DASHBOARD_ALT ||
                 clean == SETTINGS_ANALYTICS -> true
@@ -209,6 +214,7 @@ object AppRoutes {
         is Screen.RedditWatchedPosts -> REDDIT_WATCHER
         is Screen.HapticManager -> HAPTIC_MANAGER
         is Screen.GeneralHapticElements -> GENERAL_HAPTIC_ELEMENTS
+        is Screen.AdaptiveHapticCalibration -> ADAPTIVE_HAPTIC_CALIBRATION
         is Screen.AnalyticsDashboard -> ANALYTICS_DASHBOARD
         is Screen.Chat -> "$CHAT_PREFIX$chatId"
     }
@@ -592,8 +598,29 @@ class MainActivity : FragmentActivity() {
                                                     }
                                                 )
                                                 if (currentScreen is Screen.Home || currentScreen is Screen.Settings) {
+                                                    val authUiAtRoot by GoogleAuthManager.authUiState.collectAsStateWithLifecycle()
+                                                    val isPermGateOpenAtRoot by viewModel.isPermissionGateDialogVisible.collectAsStateWithLifecycle()
+                                                    val reqAudioAtRoot by viewModel.requiresAudioPermission.collectAsStateWithLifecycle()
+                                                    val reqNotifAtRoot by viewModel.requiresNotificationPermission.collectAsStateWithLifecycle()
+                                                    val tutorialDoneAtRoot by com.example.util.AppSettingsManager.hasCompletedVoiceGestureTutorial.collectAsStateWithLifecycle()
+                                                    val hasMicPermGranted = ContextCompat.checkSelfPermission(
+                                                        this@MainActivity,
+                                                        Manifest.permission.RECORD_AUDIO
+                                                    ) == PackageManager.PERMISSION_GRANTED
+                                                    val startupSetupReady = if (currentScreen is Screen.Settings) {
+                                                        true
+                                                    } else {
+                                                        hasMicPermGranted &&
+                                                            !isPermGateOpenAtRoot &&
+                                                            !reqAudioAtRoot &&
+                                                            !reqNotifAtRoot &&
+                                                            !authUiAtRoot.isLoading &&
+                                                            currentUser != null &&
+                                                            tutorialDoneAtRoot
+                                                    }
                                                     com.example.ui.components.V581AutonomousTuningOptInCard(
                                                         envelope = activeDeviceEnvelope,
+                                                        isStartupSetupComplete = startupSetupReady,
                                                         onEnableSmartTuning = { posture, inputMode, roomIntent ->
                                                             com.example.profile.HardwareProfileOptimizerAndSyncManager.setAutonomousTuningAndIntents(
                                                                 context = this@MainActivity.applicationContext,
@@ -676,6 +703,11 @@ class MainActivity : FragmentActivity() {
                                             currentScreen = currentScreen,
                                             onNavigate = { target -> viewModel.navigateToScreen(target) },
                                             onQuitExit = { requestPowerExitFromSidePanel = true }
+                                        )
+                                    }
+                                    if (isFirstFrameRendered) {
+                                        com.example.ui.components.InAppHapticAudioDiagnosticHud(
+                                            modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter)
                                         )
                                     }
                                 }
@@ -1389,7 +1421,7 @@ fun MainApp(
         }
     }
 
-    val isListening by viewModel.wakeWordManager.isListening.collectAsStateWithLifecycle()
+    val isListening by viewModel.isPassiveEngineActivelyListening.collectAsStateWithLifecycle()
     val isSpeechRecognizerListening by viewModel.isSpeechRecognizerListening.collectAsStateWithLifecycle()
     val speechRecognizerRmsDb by viewModel.speechRecognizerRmsDb.collectAsStateWithLifecycle()
     val isChatTurnRecording by viewModel.isChatTurnRecording.collectAsStateWithLifecycle()
@@ -2288,7 +2320,12 @@ fun MainApp(
         com.example.ui.screens.HapticManagerScreen(
             knownWakeWords = allKnownWakeWords,
             onOpenGeneralElements = { navigateInApp(Screen.GeneralHapticElements) },
-            onBack = { navigateInApp(viewModel.navigateBackFromHapticManager()) }
+            onBack = { navigateInApp(viewModel.navigateBackFromHapticManager()) },
+            onOpenAdaptiveCalibration = { navigateInApp(Screen.AdaptiveHapticCalibration) }
+        )
+    } else if (screen is Screen.AdaptiveHapticCalibration) {
+        com.example.ui.screens.AdaptiveHapticCalibrationScreen(
+            onBack = { navigateInApp(viewModel.navigateBackFromAdaptiveHapticCalibration()) }
         )
     } else if (screen is Screen.GeneralHapticElements) {
         val hapticWakeVm = wakeWordViewModelProvider()
@@ -4271,7 +4308,7 @@ private fun MainWakeWordStudioSection(
     onRequestRecordSnippet: (Long, Int) -> Unit
 ) {
     val allWakeWordSamples by viewModel.allWakeWordSamples.collectAsStateWithLifecycle()
-    val isListening by viewModel.wakeWordManager.isListening.collectAsStateWithLifecycle()
+    val isListening by viewModel.isPassiveEngineActivelyListening.collectAsStateWithLifecycle()
     val isSleepMode by viewModel.isSleepMode.collectAsStateWithLifecycle()
     val sleepModeReason by viewModel.sleepModeReason.collectAsStateWithLifecycle()
     val backgroundCueOnlyMode by viewModel.backgroundCueOnlyMode.collectAsStateWithLifecycle()
@@ -4417,7 +4454,7 @@ private fun MainSettingsSection(
     }
     val configuredWakeWords by wakeWordViewModel.chatWakeWords.collectAsStateWithLifecycle()
     val wakeWordSensitivity by viewModel.wakeWordSensitivity.collectAsStateWithLifecycle()
-    val isListening by viewModel.wakeWordManager.isListening.collectAsStateWithLifecycle()
+    val isListening by viewModel.isPassiveEngineActivelyListening.collectAsStateWithLifecycle()
     val isHandsFreeActive by viewModel.isHandsFreeActive.collectAsStateWithLifecycle()
     val isSleepMode by viewModel.isSleepMode.collectAsStateWithLifecycle()
     val sleepModeReason by viewModel.sleepModeReason.collectAsStateWithLifecycle()
@@ -4543,6 +4580,7 @@ private fun MainSettingsSection(
         onOpenNeuralVoicesSettings = { onNavigate(Screen.NeuralVoicesSettings) },
         onOpenCustomDictationSettings = { onNavigate(Screen.CustomDictationSettings) },
         onOpenHapticManager = { onNavigate(Screen.HapticManager) },
+        onOpenAdaptiveHapticCalibration = { onNavigate(Screen.AdaptiveHapticCalibration) },
         onOpenAnalyticsDashboard = { onNavigate(Screen.AnalyticsDashboard) },
         onTriggerCloudSyncNow = { viewModel.triggerManualCloudSync() },
         onRetriggerVoiceCommand = { record -> viewModel.retriggerVoiceCommandFromHistory(record) },
@@ -4844,7 +4882,7 @@ private fun MainWakeWordSettingsSection(
     val context = androidx.compose.ui.platform.LocalContext.current
     val configuredWakeWords by wakeWordViewModel.chatWakeWords.collectAsStateWithLifecycle()
     val wakeWordSensitivity by viewModel.wakeWordSensitivity.collectAsStateWithLifecycle()
-    val isListening by viewModel.wakeWordManager.isListening.collectAsStateWithLifecycle()
+    val isListening by viewModel.isPassiveEngineActivelyListening.collectAsStateWithLifecycle()
     val isHandsFreeActive by viewModel.isHandsFreeActive.collectAsStateWithLifecycle()
     val isSleepMode by viewModel.isSleepMode.collectAsStateWithLifecycle()
     val sleepModeReason by viewModel.sleepModeReason.collectAsStateWithLifecycle()

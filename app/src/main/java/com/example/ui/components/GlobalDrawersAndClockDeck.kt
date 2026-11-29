@@ -507,7 +507,9 @@ fun MainLeftNavigationSidePanel(
                         SidePanelNavButton(
                             label = "Haptic & Light Manager",
                             icon = Icons.Default.Vibration,
-                            selected = currentScreen is Screen.HapticManager || currentScreen is Screen.GeneralHapticElements,
+                            selected = currentScreen is Screen.HapticManager ||
+                                currentScreen is Screen.GeneralHapticElements ||
+                                currentScreen is Screen.AdaptiveHapticCalibration,
                             testTag = "side_nav_haptic_manager",
                             onClick = {
                                 onDismiss()

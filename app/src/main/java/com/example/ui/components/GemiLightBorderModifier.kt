@@ -4,8 +4,10 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -28,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.example.haptics.HapticFeedbackManager
 import com.example.haptics.HapticLightConfig
 import com.example.haptics.HapticLightPreferenceRepository
+import com.example.haptics.HapticManager
 import com.example.haptics.LightBorderSurfaceTarget
 import com.example.voice.AudioStateMediator
 import com.example.voice.VoiceActivityState
@@ -50,11 +53,8 @@ var SemanticsPropertyReceiver.gemiLightBorderPulsing by GemiLightBorderPulsingKe
  * Renders strictly in Compose drawing phases ([drawBehind] + [drawWithContent]) so element
  * measurements, bounds, paddings, and >= 48.dp touch targets never shift by a single pixel.
  *
- * Supports:
- * - Persisted per-surface activation via [HapticLightPreferenceRepository.configState]
- * - Individual brightness scaling (falling back smoothly to baseline when brightness toggle is off)
- * - Automatic active / Vivid color transitions (260ms tween)
- * - Animated breathing glow during voice capture states ([VoiceActivityState.LISTENING] / [VoiceActivityState.DICTATING])
+ * Synchronizes border glow brightness and halo spread with [HapticManager.liveHapticMagnitude]
+ * whenever wake-word detection or tactile feedback fires.
  */
 fun Modifier.gemiLightBorder(
     surfaceTarget: LightBorderSurfaceTarget,
@@ -68,6 +68,12 @@ fun Modifier.gemiLightBorder(
     val persistedConfig by HapticLightPreferenceRepository.configState.collectAsState()
     val liveVoiceState by AudioStateMediator.voiceActivityState.collectAsState()
     val livePulse by HapticFeedbackManager.activeLightPulse.collectAsState()
+    val rawHapticMag by HapticManager.liveHapticMagnitude.collectAsState()
+    val syncedHapticMag by animateFloatAsState(
+        targetValue = rawHapticMag.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 400f),
+        label = "gemi_border_haptic_sync_${surfaceTarget.id}"
+    )
 
     val config = configOverride ?: persistedConfig
     val voiceState = voiceStateOverride ?: liveVoiceState
@@ -90,10 +96,10 @@ fun Modifier.gemiLightBorder(
 
         val isVoiceCaptureActive = voiceState == VoiceActivityState.LISTENING ||
             voiceState == VoiceActivityState.DICTATING
-        val isPulsing = config.lightBorderPulseOnVoice && isVoiceCaptureActive
-        val brightness = config.effectiveLightBrightness
+        val isPulsing = (config.lightBorderPulseOnVoice && isVoiceCaptureActive) || syncedHapticMag > 0.05f
+        val brightness = (config.effectiveLightBrightness + syncedHapticMag * 0.28f).coerceIn(0.15f, 1.0f)
 
-        val pulseFraction = if (isPulsing) {
+        val basePulseFraction = if (config.lightBorderPulseOnVoice && isVoiceCaptureActive) {
             val infiniteTransition = rememberInfiniteTransition(
                 label = "gemi_light_border_pulse_${surfaceTarget.id}"
             )
@@ -112,9 +118,10 @@ fun Modifier.gemiLightBorder(
         } else {
             0f
         }
+        val pulseFraction = maxOf(basePulseFraction, syncedHapticMag)
 
-        val edgeAlpha = ((0.38f + 0.44f * brightness) + (0.18f * pulseFraction)).coerceIn(0.15f, 0.96f)
-        val haloAlpha = ((0.12f + 0.18f * brightness) + (0.14f * pulseFraction)).coerceIn(0.05f, 0.42f)
+        val edgeAlpha = ((0.38f + 0.44f * brightness) + (0.18f * pulseFraction)).coerceIn(0.15f, 0.98f)
+        val haloAlpha = ((0.12f + 0.18f * brightness) + (0.20f * pulseFraction)).coerceIn(0.05f, 0.54f)
 
         this
             .semantics {
@@ -124,7 +131,7 @@ fun Modifier.gemiLightBorder(
                 gemiLightBorderPulsing = isPulsing
             }
             .drawBehind {
-                val haloSpreadPx = (3.5.dp + (2.5.dp * pulseFraction)).toPx()
+                val haloSpreadPx = (3.5.dp + (3.2.dp * pulseFraction)).toPx()
                 if (size.width <= 0f || size.height <= 0f) return@drawBehind
                 val haloBrush = Brush.linearGradient(
                     colors = listOf(
@@ -158,12 +165,12 @@ fun Modifier.gemiLightBorder(
             .drawWithContent {
                 drawContent()
                 if (size.width <= 0f || size.height <= 0f) return@drawWithContent
-                val strokePx = strokeWidth.toPx()
+                val strokePx = (strokeWidth + (0.8.dp * syncedHapticMag)).toPx()
                 val halfStroke = strokePx * 0.5f
                 val borderBrush = Brush.linearGradient(
                     colors = listOf(
                         animatedColor.copy(alpha = edgeAlpha),
-                        Color.White.copy(alpha = edgeAlpha * (0.28f + 0.16f * pulseFraction)),
+                        Color.White.copy(alpha = edgeAlpha * (0.28f + 0.24f * pulseFraction)),
                         animatedColor.copy(alpha = edgeAlpha * 0.88f)
                     )
                 )

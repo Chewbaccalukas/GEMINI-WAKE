@@ -350,6 +350,17 @@ fun SettingsDiagnosticsTabContent(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item(key = "settings_all_diagnostic_logs_bundle_card") {
+            AllDiagnosticLogsExportCard(
+                onBuildSessionReport = onBuildGeneralLogText
+            )
+        }
+        item(key = "settings_haptic_waveform_timeline_card") {
+            HapticWaveformAndTimelineCard()
+        }
+        item(key = "settings_last_ten_voice_commands_card") {
+            LastTenVoiceCommandsSummaryCard()
+        }
         item(key = "voice_gesture_settings_card") {
             VoiceGestureSettingsCard(
                 availableChats = availableChats,

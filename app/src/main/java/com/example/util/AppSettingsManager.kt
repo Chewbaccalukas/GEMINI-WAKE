@@ -239,6 +239,10 @@ object AppSettingsManager {
     const val DEFAULT_SELECTED_TTS_VOICE_NAME = ""
     const val KEY_WAKE_WORD_DETECTED_HAPTIC_ENABLED = "wake_word_detected_haptic_enabled_v53"
     const val DEFAULT_WAKE_WORD_DETECTED_HAPTIC_ENABLED = true
+    const val KEY_SYSTEM_ERROR_HAPTIC_ENABLED = "haptic_mgr_system_error_enabled_v68"
+    const val DEFAULT_SYSTEM_ERROR_HAPTIC_ENABLED = true
+    const val KEY_HAS_COMPLETED_FIRST_WAKE_ONBOARDING = "has_completed_first_wake_onboarding_v68"
+    const val KEY_ZIP_IMPORT_CLOUD_UPLOAD_ENABLED = "zip_import_cloud_upload_enabled_v68"
     const val KEY_TTS_ENGINE_SWITCH_HAPTIC_ENABLED = "tts_engine_switch_haptic_enabled_v53"
     const val DEFAULT_TTS_ENGINE_SWITCH_HAPTIC_ENABLED = true
     const val KEY_SELECTED_ORION_VOICE_PERSONA = "selected_orion_voice_persona_v53"
@@ -588,6 +592,19 @@ object AppSettingsManager {
 
     private val _wakeWordDetectedHapticEnabled = MutableStateFlow(DEFAULT_WAKE_WORD_DETECTED_HAPTIC_ENABLED)
     val wakeWordDetectedHapticEnabled: StateFlow<Boolean> = _wakeWordDetectedHapticEnabled.asStateFlow()
+
+    private val SYSTEM_ERROR_HAPTIC_ENABLED_PREF = booleanPreferencesKey(KEY_SYSTEM_ERROR_HAPTIC_ENABLED)
+    private val HAS_COMPLETED_FIRST_WAKE_ONBOARDING_PREF = booleanPreferencesKey(KEY_HAS_COMPLETED_FIRST_WAKE_ONBOARDING)
+    private val ZIP_IMPORT_CLOUD_UPLOAD_ENABLED_PREF = booleanPreferencesKey(KEY_ZIP_IMPORT_CLOUD_UPLOAD_ENABLED)
+
+    private val _systemErrorHapticEnabled = MutableStateFlow(DEFAULT_SYSTEM_ERROR_HAPTIC_ENABLED)
+    val systemErrorHapticEnabled: StateFlow<Boolean> = _systemErrorHapticEnabled.asStateFlow()
+
+    private val _hasCompletedFirstWakeOnboarding = MutableStateFlow(false)
+    val hasCompletedFirstWakeOnboarding: StateFlow<Boolean> = _hasCompletedFirstWakeOnboarding.asStateFlow()
+
+    private val _zipImportCloudUploadEnabled = MutableStateFlow(false)
+    val zipImportCloudUploadEnabled: StateFlow<Boolean> = _zipImportCloudUploadEnabled.asStateFlow()
 
     private val _ttsSentimentHapticEnabled = MutableStateFlow(DEFAULT_TTS_SENTIMENT_HAPTIC_ENABLED)
     val ttsSentimentHapticEnabled: StateFlow<Boolean> = _ttsSentimentHapticEnabled.asStateFlow()
@@ -1487,6 +1504,75 @@ object AppSettingsManager {
             runCatching {
                 appCtx.studioSettingsDataStore.edit { preferences ->
                     preferences[WAKE_WORD_DETECTED_HAPTIC_ENABLED_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun isSystemErrorHapticEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        val enabled = prefs(context).getBoolean(
+            KEY_SYSTEM_ERROR_HAPTIC_ENABLED,
+            DEFAULT_SYSTEM_ERROR_HAPTIC_ENABLED
+        )
+        _systemErrorHapticEnabled.value = enabled
+        return enabled
+    }
+
+    fun setSystemErrorHapticEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _systemErrorHapticEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_SYSTEM_ERROR_HAPTIC_ENABLED, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[SYSTEM_ERROR_HAPTIC_ENABLED_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun hasCompletedFirstWakeOnboarding(context: Context): Boolean {
+        ensureInitialized(context)
+        val sp = prefs(context)
+        val explicit = sp.getBoolean(KEY_HAS_COMPLETED_FIRST_WAKE_ONBOARDING, false)
+        val hasCustomPhraseSaved = sp.contains(KEY_CUSTOM_WAKE_WORD_PHRASE)
+        val resolved = explicit || hasCustomPhraseSaved
+        _hasCompletedFirstWakeOnboarding.value = resolved
+        return resolved
+    }
+
+    fun setHasCompletedFirstWakeOnboarding(context: Context, completed: Boolean) {
+        ensureInitialized(context)
+        _hasCompletedFirstWakeOnboarding.value = completed
+        prefs(context).edit().putBoolean(KEY_HAS_COMPLETED_FIRST_WAKE_ONBOARDING, completed).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[HAS_COMPLETED_FIRST_WAKE_ONBOARDING_PREF] = completed
+                }
+            }
+        }
+    }
+
+    fun isZipImportCloudUploadEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        val enabled = prefs(context).getBoolean(KEY_ZIP_IMPORT_CLOUD_UPLOAD_ENABLED, false)
+        _zipImportCloudUploadEnabled.value = enabled
+        return enabled
+    }
+
+    fun setZipImportCloudUploadEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _zipImportCloudUploadEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_ZIP_IMPORT_CLOUD_UPLOAD_ENABLED, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[ZIP_IMPORT_CLOUD_UPLOAD_ENABLED_PREF] = enabled
                 }
             }
         }

@@ -216,9 +216,21 @@ class WakeWordVoiceService : Service() {
      */
     val serviceRecognitionListener: RecognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
+            val bypassPauseForManualMic = (isManualMicPriorityOverrideActive ||
+                isInChatDictationMode ||
+                isUiDictationHandoffActive ||
+                isForegroundCoordinatorOwningMic) &&
+                !_isSleepModeGlobal.value &&
+                !_isBatterySaverPausedGlobal.value &&
+                !isHandsFreeSuspendedForStopSendOrTts
+            if (bypassPauseForManualMic) {
+                isIntentionallyPaused = false
+                _isInputFocusPaused.value = false
+                isProcessingCommand = false
+            }
             if (isCoordinatorDrivingServiceSr) {
                 val sid = activeDriverSessionId
-                val pausedNow = isServiceRestartBlockedByPause()
+                val pausedNow = !bypassPauseForManualMic && isServiceRestartBlockedByPause()
                 if (pausedNow) {
                     _isServiceSpeechRecognizerListening.value = false
                     updateServiceRecognitionState(
@@ -228,6 +240,7 @@ class WakeWordVoiceService : Service() {
                         rmsDb = 0f,
                         sessionId = sid
                     )
+                    onServiceListeningStateChangedCallback?.invoke(false)
                     runCatching { hostedSpeechRecognizer?.cancel() }
                     dispatchDiagnosticTrace(
                         "SERVICE_SR_READY_ABORTED_PAUSED",
@@ -237,10 +250,11 @@ class WakeWordVoiceService : Service() {
                 }
                 _isServiceSpeechRecognizerListening.value = true
                 updateServiceRecognitionState(isListening = true, isPaused = false, sessionId = sid)
+                onServiceListeningStateChangedCallback?.invoke(true)
                 _serviceSpeechEvents.tryEmit(ServiceSpeechEvent.ReadyForSpeech(sid, params))
                 return
             }
-            if (isServiceRestartBlockedByPause()) {
+            if (!bypassPauseForManualMic && isServiceRestartBlockedByPause()) {
                 _isServiceSpeechRecognizerListening.value = false
                 cancelScheduledSpeechRecognizerRestart()
                 runCatching { hostedSpeechRecognizer?.cancel() }
@@ -250,6 +264,7 @@ class WakeWordVoiceService : Service() {
                     isPaused = true,
                     rmsDb = 0f
                 )
+                onServiceListeningStateChangedCallback?.invoke(false)
                 dispatchDiagnosticTrace(
                     "SERVICE_SR_READY_ABORTED_PAUSED",
                     "coordinatorDriven=false paused=$isIntentionallyPaused sleep=${_isSleepModeGlobal.value}"
@@ -259,11 +274,15 @@ class WakeWordVoiceService : Service() {
             _isServiceSpeechRecognizerListening.value = true
             sawNonZeroRmsInCurrentSrCycle = false
             updateServiceRecognitionState(
-                phase = ServiceRecognitionPhase.PASSIVE_WAKE,
+                phase = if (isInChatDictationMode) ServiceRecognitionPhase.DICTATING else ServiceRecognitionPhase.PASSIVE_WAKE,
                 isListening = true,
                 isPaused = false,
-                isDictating = false
+                isDictating = isInChatDictationMode
             )
+            AudioStateMediator.updateMicOwner(
+                if (isInChatDictationMode) VoiceMicOwner.DICTATING else VoiceMicOwner.WAKE_STANDBY
+            )
+            onServiceListeningStateChangedCallback?.invoke(true)
             dispatchDiagnosticTrace(
                 "SERVICE_SR_READY_FOR_SPEECH",
                 "customWakeWord=${customWakeWord.value} activeCount=${getEffectiveWakeWords().size}"
@@ -499,7 +518,7 @@ class WakeWordVoiceService : Service() {
             if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
                 focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
             ) {
-                _hasExclusiveAudioFocus.value = false
+                setExclusiveAudioFocusState(false)
             }
             return@OnAudioFocusChangeListener
         }
@@ -513,7 +532,7 @@ class WakeWordVoiceService : Service() {
                     detail = "WakeService:$focusLabel",
                     context = applicationContext
                 )
-                _hasExclusiveAudioFocus.value = false
+                setExclusiveAudioFocusState(false)
                 onAudioFocusLostCallback?.invoke(focusChange)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
@@ -523,12 +542,22 @@ class WakeWordVoiceService : Service() {
             }
             AudioManager.AUDIOFOCUS_GAIN,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE -> {
                 val details = "response=$focusLabel action=RESTORE_ELIGIBLE_AUDIORECORD"
                 Log.d(TAG, "[SR-Trace] stage=SERVICE_AUDIOFOCUS_CALLBACK | $details")
                 dispatchDiagnosticTrace("SERVICE_AUDIOFOCUS_CALLBACK", details)
-                _hasExclusiveAudioFocus.value = true
+                setExclusiveAudioFocusState(true)
                 onAudioFocusGainedCallback?.invoke()
+                if (!isExternalSpeechRecognizerActive.value &&
+                    !isForegroundCoordinatorOwningMic &&
+                    !isServiceRestartBlockedByPause() &&
+                    canAutoRestartServiceSpeechRecognizer() &&
+                    !_isServiceSpeechRecognizerListening.value
+                ) {
+                    startKeywordDetectionLoop()
+                    startSpeechRecognizerListening()
+                }
             }
             else -> {
                 val details = "response=$focusLabel action=UNHANDLED"
@@ -945,6 +974,13 @@ class WakeWordVoiceService : Service() {
             }
             ACTION_PAUSE_FOR_INPUT_FOCUS,
             ACTION_PAUSE_FOR_UI_DICTATION -> {
+                if (isManualMicPriorityOverrideActive || isInChatDictationMode || isCoordinatorDrivingServiceSr) {
+                    dispatchDiagnosticTrace(
+                        "SERVICE_PAUSE_INTENT_IGNORED_MANUAL_OR_DICTATING",
+                        "action=${intent?.action} manualOverride=$isManualMicPriorityOverrideActive dictating=$isInChatDictationMode coordinatorDriven=$isCoordinatorDrivingServiceSr"
+                    )
+                    return START_STICKY
+                }
                 _isInputFocusPaused.value = true
                 setIntentionallyPaused(true)
                 pauseServiceCaptureAndRefreshForeground()
@@ -1643,6 +1679,8 @@ class WakeWordVoiceService : Service() {
                     hasActiveRecognizer = serviceSpeechRecognizer != null,
                     isCoordinatorDriven = false
                 )
+                AudioStateMediator.updateMicOwner(VoiceMicOwner.WAKE_STANDBY)
+                onServiceListeningStateChangedCallback?.invoke(true)
                 promoteToMicrophoneForeground(true)
                 dispatchDiagnosticTrace(
                     "SERVICE_SR_START_LISTENING",
@@ -1650,6 +1688,7 @@ class WakeWordVoiceService : Service() {
                 )
             } catch (e: Throwable) {
                 _isServiceSpeechRecognizerListening.value = false
+                onServiceListeningStateChangedCallback?.invoke(false)
                 Log.w(TAG, "Unable to start SpeechRecognizer in WakeWordVoiceService: ${e.message}")
                 VoiceCrashlyticsMonitor.recordVoiceException(
                     component = "WakeWordVoiceService",
@@ -1677,6 +1716,7 @@ class WakeWordVoiceService : Service() {
         if (destroyInstance) {
             isCoordinatorDrivingServiceSr = false
         }
+        onServiceListeningStateChangedCallback?.invoke(false)
         updateServiceRecognitionState(
             phase = if (isServiceRestartBlockedByPause()) ServiceRecognitionPhase.PAUSED else ServiceRecognitionPhase.IDLE,
             isListening = false,
@@ -2177,7 +2217,8 @@ class WakeWordVoiceService : Service() {
         }
     }
 
-    fun requestExclusiveAudioFocus(): Boolean {
+    @JvmOverloads
+    fun requestExclusiveAudioFocus(useExclusive: Boolean = false): Boolean {
         if (isExternalSpeechRecognizerActive.value || isForegroundCoordinatorOwningMic) {
             val skipDetails =
                 "skipped=true extSrActive=${isExternalSpeechRecognizerActive.value} coordinatorOwnsMic=$isForegroundCoordinatorOwningMic"
@@ -2185,9 +2226,19 @@ class WakeWordVoiceService : Service() {
             dispatchDiagnosticTrace("SERVICE_AUDIOFOCUS_REQUEST_SKIPPED", skipDetails)
             return false
         }
+        return requestPassiveStandbyAudioFocusInternal(useExclusive = useExclusive)
+    }
+
+    internal fun requestPassiveStandbyAudioFocusInternal(useExclusive: Boolean = false): Boolean {
         val manager = audioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
             ?: return false
         audioManager = manager
+        companionAudioContext = applicationContext
+        val focusMode = if (useExclusive) {
+            EXCLUSIVE_AUDIO_FOCUS_GAIN_MODE
+        } else {
+            PASSIVE_STANDBY_AUDIO_FOCUS_GAIN_MODE
+        }
         lastSameProcessServiceAudioFocusRequestEpochMs = System.currentTimeMillis()
         return try {
             val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -2195,7 +2246,7 @@ class WakeWordVoiceService : Service() {
                     .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                val req = AudioFocusRequest.Builder(focusMode)
                     .setAudioAttributes(attrs)
                     .setAcceptsDelayedFocusGain(true)
                     .setOnAudioFocusChangeListener(focusChangeListener)
@@ -2207,16 +2258,21 @@ class WakeWordVoiceService : Service() {
                 manager.requestAudioFocus(
                     focusChangeListener,
                     AudioManager.STREAM_VOICE_CALL,
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                    focusMode
                 )
             }
-            hasActiveAudioFocusOwnership.set(true)
             val granted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            hasActiveAudioFocusOwnership.set(granted)
             val responseLabel = formatAudioFocusRequestResult(result)
-            val traceDetails = "response=$responseLabel granted=$granted epochMs=${System.currentTimeMillis()}"
+            val focusModeLabel = if (focusMode == AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK) {
+                "AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK"
+            } else {
+                "AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE"
+            }
+            val traceDetails = "response=$responseLabel focusMode=$focusModeLabel granted=$granted epochMs=${System.currentTimeMillis()}"
             Log.d(TAG, "[SR-Trace] stage=SERVICE_AUDIOFOCUS_REQUEST | $traceDetails")
             dispatchDiagnosticTrace("SERVICE_AUDIOFOCUS_REQUEST", traceDetails)
-            _hasExclusiveAudioFocus.value = granted
+            setExclusiveAudioFocusState(granted)
             granted
         } catch (e: Exception) {
             val errDetails = "response=AUDIOFOCUS_REQUEST_EXCEPTION error=${e.message}"
@@ -2232,14 +2288,18 @@ class WakeWordVoiceService : Service() {
         if (!hadOwnership && !hadExclusiveFlag) {
             return
         }
-        val manager = audioManager ?: run {
-            _hasExclusiveAudioFocus.value = false
+        val manager = audioManager ?: companionAudioManager ?: run {
+            setExclusiveAudioFocusState(false)
             return
         }
         try {
             val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioFocusRequest?.let { manager.abandonAudioFocusRequest(it) }
-                    ?: AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                val instRes = audioFocusRequest?.let { manager.abandonAudioFocusRequest(it) }
+                val compRes = companionPassiveAudioFocusRequest?.let {
+                    companionPassiveAudioFocusRequest = null
+                    (companionAudioManager ?: manager).abandonAudioFocusRequest(it)
+                }
+                instRes ?: compRes ?: AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             } else {
                 @Suppress("DEPRECATION")
                 manager.abandonAudioFocus(focusChangeListener)
@@ -2254,7 +2314,7 @@ class WakeWordVoiceService : Service() {
             dispatchDiagnosticTrace("SERVICE_AUDIOFOCUS_ABANDON", errDetails)
         } finally {
             lastSameProcessServiceAudioFocusRequestEpochMs = 0L
-            _hasExclusiveAudioFocus.value = false
+            setExclusiveAudioFocusState(false)
         }
     }
 
@@ -2613,14 +2673,32 @@ class WakeWordVoiceService : Service() {
                     return
                 }
                 val sid = activeDriverSessionId
-                if (isServiceRestartBlockedByPause()) {
+                val bypassPauseForManualMic = (isManualMicPriorityOverrideActive ||
+                    isInChatDictationMode ||
+                    isUiDictationHandoffActive ||
+                    (isForegroundCoordinatorOwningMic && isCoordinatorDrivingServiceSr)) &&
+                    !_isSleepModeGlobal.value &&
+                    !_isBatterySaverPausedGlobal.value &&
+                    !isHandsFreeSuspendedForStopSendOrTts
+                if (bypassPauseForManualMic) {
+                    isIntentionallyPaused = false
+                    _isInputFocusPaused.value = false
+                    isProcessingCommand = false
+                }
+                if (!bypassPauseForManualMic && isServiceRestartBlockedByPause()) {
                     _isServiceSpeechRecognizerListening.value = false
                     updateServiceRecognitionState(phase = ServiceRecognitionPhase.PAUSED, isListening = false, isPaused = true, rmsDb = 0f, sessionId = sid)
+                    onServiceListeningStateChangedCallback?.invoke(false)
                     runCatching { hostedSpeechRecognizer?.cancel() }
+                    dispatchDiagnosticTrace(
+                        "SERVICE_SR_READY_ABORTED_PAUSED",
+                        "companion=true coordinatorDriven=$isCoordinatorDrivingServiceSr sessionId=$sid paused=$isIntentionallyPaused"
+                    )
                     return
                 }
                 _isServiceSpeechRecognizerListening.value = true
                 updateServiceRecognitionState(isListening = true, isPaused = false, sessionId = sid)
+                onServiceListeningStateChangedCallback?.invoke(true)
                 _serviceSpeechEvents.tryEmit(ServiceSpeechEvent.ReadyForSpeech(sid, params))
             }
 
@@ -2743,11 +2821,23 @@ class WakeWordVoiceService : Service() {
                 return false
             }
             val appCtx = context.applicationContext ?: context
+            companionAudioContext = appCtx
             cancelScheduledServiceSpeechRestarts("start_coordinator_speech_session")
+            // Stop any legacy service recognizer BEFORE binding coordinator sessionId so no stale
+            // coordinatorDriven=false callback can race with this new session.
+            activeInstance?.stopSpeechRecognizerListening(destroyInstance = false)
+            activeInstance?.releaseServiceMicrophoneRecord(repromotePassiveNotification = false)
             isIntentionallyPaused = false
+            _isInputFocusPaused.value = false
+            isProcessingCommand = false
             isCoordinatorDrivingServiceSr = true
             activeDriverSessionId = sessionId
-            activeInstance?.releaseServiceMicrophoneRecord(repromotePassiveNotification = false)
+            AudioStateMediator.updateMicOwner(
+                if (isDictating) VoiceMicOwner.DICTATING else VoiceMicOwner.COORDINATOR_PASSIVE
+            )
+            if (!isDictating && !_hasExclusiveAudioFocus.value) {
+                ensurePassiveStandbyAudioFocusHeld(appCtx)
+            }
             lastSameProcessSpeechRecognizerStartEpochMs = System.currentTimeMillis()
 
             val startTask = Runnable {
@@ -2772,6 +2862,7 @@ class WakeWordVoiceService : Service() {
                     isCoordinatorDriven = true,
                     statusMessage = if (isDictating) "Dictating into chat composer..." else "Listening for wake word (SpeechRecognizer)..."
                 )
+                onServiceListeningStateChangedCallback?.invoke(true)
             }
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 startTask.run()
@@ -3389,6 +3480,7 @@ class WakeWordVoiceService : Service() {
          * (used on Stop Mic, Red X cancel, and Gboard/IME keyboard activation).
          */
         fun hardTeardownServiceCaptureAndAbandonFocus(reason: String = "hard_teardown") {
+            isManualMicPriorityOverrideActive = false
             isUiDictationHandoffActive = false
             isForegroundCoordinatorListening = false
             isForegroundCoordinatorOwningMic = false
@@ -3404,7 +3496,12 @@ class WakeWordVoiceService : Service() {
                 instance.abandonExclusiveAudioFocus()
             } else {
                 cancelCoordinatorSpeechSession(reason = reason, destroyInstance = true)
+                abandonCompanionPassiveAudioFocusIfAny(companionAudioContext)
             }
+            AudioStateMediator.updateMicOwner(
+                if (isHandsFreeSuspendedForStopSendOrTts) VoiceMicOwner.TTS_YIELD else VoiceMicOwner.NONE
+            )
+            onServiceListeningStateChangedCallback?.invoke(false)
             updateServiceRecognitionState(
                 phase = ServiceRecognitionPhase.PAUSED,
                 isListening = false,
@@ -3422,11 +3519,16 @@ class WakeWordVoiceService : Service() {
         fun setIntentionallyPaused(paused: Boolean) {
             isIntentionallyPaused = paused
             if (paused) {
+                isManualMicPriorityOverrideActive = false
                 cancelScheduledServiceSpeechRestarts("set_intentionally_paused")
                 activeDriverSessionId = allocateCoordinatorSessionId()
                 _isServiceSpeechRecognizerListening.value = false
                 activeInstance?.stopSpeechRecognizerListening(destroyInstance = false)
                 activeInstance?.releaseServiceMicrophoneRecord(repromotePassiveNotification = false)
+                AudioStateMediator.updateMicOwner(
+                    if (isHandsFreeSuspendedForStopSendOrTts) VoiceMicOwner.TTS_YIELD else VoiceMicOwner.NONE
+                )
+                onServiceListeningStateChangedCallback?.invoke(false)
                 updateServiceRecognitionState(
                     phase = ServiceRecognitionPhase.PAUSED,
                     isListening = false,
@@ -3456,8 +3558,10 @@ class WakeWordVoiceService : Service() {
 
         /**
          * Synchronously stops and releases the active [WakeWordVoiceService]'s [AudioRecord] instance
-         * under an exclusive mutex lock and abandons its audio focus before UI dictation, wake-word
-         * navigation handoff (`"wake_word_detected"`), or TTS playback (`"tts_speaking"`).
+         * under an exclusive mutex lock. Retains passive `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` during
+         * coordinator/foreground passive standby handoffs (`coordinator_prepare_start`,
+         * `foreground_viewmodel_owns_mic`, `prepare_hardware_for_speech_recognizer`) and abandons focus
+         * on UI dictation (`ui_mic_dictation_handoff`), wake navigation (`wake_word_detected`), or TTS (`tts_speaking`).
          */
         fun stopAndReleaseServiceAudioRecordSynchronously(reason: String = "ui_dictation_mutex_handoff") {
             val isCoordinatorPrepareStart = reason == "coordinator_prepare_start"
@@ -3471,6 +3575,15 @@ class WakeWordVoiceService : Service() {
                 reason == "prepare_hardware_for_speech_recognizer" ||
                 isCoordinatorPrepareStart
             val isForegroundPassiveOwnerHandoff = reason == "foreground_viewmodel_owns_mic"
+            val isPassiveCoordinatorHandoff = isCoordinatorPrepareStart ||
+                isForegroundPassiveOwnerHandoff ||
+                reason == "prepare_hardware_for_speech_recognizer"
+            val canRetainPassiveAudioFocus = isPassiveCoordinatorHandoff &&
+                !_isSleepModeGlobal.value &&
+                !_isBatterySaverPausedGlobal.value &&
+                !isHandsFreeSuspendedForStopSendOrTts &&
+                !isInChatDictationMode &&
+                !isUiDictationHandoffActive
             if (isExplicitUiDictationAcquire) {
                 isUiDictationHandoffActive = true
                 onBeforeExternalSrAcquiredCallback?.invoke(reason)
@@ -3503,8 +3616,25 @@ class WakeWordVoiceService : Service() {
                     instance.stopSpeechRecognizerListening(destroyInstance = false)
                 }
                 instance.releaseServiceMicrophoneRecord(repromotePassiveNotification = false)
-                instance.abandonExclusiveAudioFocus()
+                if (canRetainPassiveAudioFocus) {
+                    if (!_hasExclusiveAudioFocus.value) {
+                        ensurePassiveStandbyAudioFocusHeld(instance.applicationContext)
+                    } else {
+                        AudioStateMediator.updateAudioFocusHeld(true)
+                        onAudioFocusOwnershipChangedCallback?.invoke(true)
+                    }
+                } else {
+                    instance.abandonExclusiveAudioFocus()
+                }
+            } else if (canRetainPassiveAudioFocus) {
+                if (!_hasExclusiveAudioFocus.value) {
+                    ensurePassiveStandbyAudioFocusHeld(companionAudioContext)
+                } else {
+                    AudioStateMediator.updateAudioFocusHeld(true)
+                    onAudioFocusOwnershipChangedCallback?.invoke(true)
+                }
             } else if (!isCoordinatorPrepareStart) {
+                abandonCompanionPassiveAudioFocusIfAny(companionAudioContext)
                 val shouldLogNullified = synchronized(idempotentReleaseLock) {
                     if (hasNullifiedSinceLastActive) {
                         false
@@ -3532,7 +3662,11 @@ class WakeWordVoiceService : Service() {
          * timers BEFORE pausing or tearing down the background recognizer.
          */
         fun pauseForUiDictation(context: Context? = null) {
+            if (context != null) {
+                companionAudioContext = context.applicationContext ?: context
+            }
             isUiDictationHandoffActive = true
+            isManualMicPriorityOverrideActive = true
             onBeforeExternalSrAcquiredCallback?.invoke("pause_for_ui_dictation")
             setExternalSpeechRecognizerActive(active = true, cancelPendingCoordinatorTimers = false)
             stopAndReleaseServiceAudioRecordSynchronously("ui_dictation_button_handoff")
@@ -3552,6 +3686,9 @@ class WakeWordVoiceService : Service() {
          * `loopState == PASSIVE_LISTENING && !isIntentionallyPaused && !isSleepMode && !listening`.
          */
         fun resumeAfterUiDictation(context: Context? = null, restartLoop: Boolean = true) {
+            if (context != null) {
+                companionAudioContext = context.applicationContext ?: context
+            }
             if (isHandsFreeSuspendedForStopSendOrTts ||
                 currentState == State.PROCESSING ||
                 isWakeLatchActive ||
@@ -3563,6 +3700,7 @@ class WakeWordVoiceService : Service() {
                 )
                 return
             }
+            isManualMicPriorityOverrideActive = false
             isUiDictationHandoffActive = false
             resetIdempotentReleaseFlagsForTraceReset()
             val wasCommandPaused = isProcessingCommand
@@ -3571,7 +3709,7 @@ class WakeWordVoiceService : Service() {
 
             val isActivelyListening = isForegroundCoordinatorListening || _isServiceSpeechRecognizerListening.value
             val shouldForcePassiveResume = !isActivelyListening &&
-                (!isIntentionallyPaused || wasCommandPaused) &&
+                (!isIntentionallyPaused || wasCommandPaused || restartLoop) &&
                 !_isSleepModeGlobal.value &&
                 !_isBatterySaverPausedGlobal.value &&
                 (currentState == State.PASSIVE_LISTENING ||
@@ -3598,6 +3736,9 @@ class WakeWordVoiceService : Service() {
                     }
                     coordinatorResumed = onResumePassiveCoordinatorListeningCallback?.invoke() == true
                     if (coordinatorResumed) {
+                        ensurePassiveStandbyAudioFocusHeld(context ?: companionAudioContext)
+                        AudioStateMediator.updateMicOwner(VoiceMicOwner.COORDINATOR_PASSIVE)
+                        onServiceListeningStateChangedCallback?.invoke(true)
                         val rearmDetails =
                             "listening=false coordinatorOwnsMic=$isForegroundCoordinatorOwningMic restartLoop=$effectiveRestartLoop coordinatorResumed=true"
                         Log.d(TAG, "[SR-Trace] stage=SERVICE_RESUMED_FORCE_REARM | $rearmDetails")
@@ -3608,7 +3749,7 @@ class WakeWordVoiceService : Service() {
                     val instance = activeInstance
                     if (instance != null) {
                         if (!_hasExclusiveAudioFocus.value && !isAppRecordingActive) {
-                            instance.requestExclusiveAudioFocus()
+                            instance.requestPassiveStandbyAudioFocusInternal(useExclusive = false)
                         }
                         if (!instance._isKeywordLoopRunning.value) {
                             instance.startKeywordDetectionLoop()
@@ -3616,6 +3757,10 @@ class WakeWordVoiceService : Service() {
                         if (shouldForcePassiveResume && !_isServiceSpeechRecognizerListening.value) {
                             instance.startSpeechRecognizerListening()
                         }
+                        AudioStateMediator.updateMicOwner(VoiceMicOwner.WAKE_STANDBY)
+                        onServiceListeningStateChangedCallback?.invoke(true)
+                    } else if (shouldForcePassiveResume && !_hasExclusiveAudioFocus.value) {
+                        ensurePassiveStandbyAudioFocusHeld(context ?: companionAudioContext)
                     }
                 }
             }
@@ -3641,6 +3786,7 @@ class WakeWordVoiceService : Service() {
          * `SERVICE_RESUMED_AFTER_UI_MIC` or firing a duplicate passive re-arm).
          */
         internal fun clearDictationHandoffStateInMemory() {
+            isManualMicPriorityOverrideActive = false
             isUiDictationHandoffActive = false
             resetIdempotentReleaseFlagsForTraceReset()
             isProcessingCommand = false
@@ -3713,7 +3859,10 @@ class WakeWordVoiceService : Service() {
         fun setSleepMode(sleeping: Boolean) {
             _isSleepModeGlobal.value = sleeping
             if (sleeping) {
+                isManualMicPriorityOverrideActive = false
                 isIntentionallyPaused = true
+                AudioStateMediator.updateMicOwner(VoiceMicOwner.NONE)
+                onServiceListeningStateChangedCallback?.invoke(false)
             } else if (!_isBatterySaverPausedGlobal.value) {
                 isIntentionallyPaused = false
             }
@@ -4199,7 +4348,9 @@ class WakeWordVoiceService : Service() {
             }
         }
 
-        const val AUDIO_FOCUS_GAIN_MODE = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+        const val PASSIVE_STANDBY_AUDIO_FOCUS_GAIN_MODE = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        const val EXCLUSIVE_AUDIO_FOCUS_GAIN_MODE = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+        const val AUDIO_FOCUS_GAIN_MODE = PASSIVE_STANDBY_AUDIO_FOCUS_GAIN_MODE
 
         private val ownAudioSessionIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
 
@@ -4238,6 +4389,134 @@ class WakeWordVoiceService : Service() {
 
         @Volatile
         var isUiDictationHandoffActive: Boolean = false
+
+        @Volatile
+        var isManualMicPriorityOverrideActive: Boolean = false
+            private set
+
+        fun setManualMicPriorityOverrideActive(active: Boolean) {
+            isManualMicPriorityOverrideActive = active
+            if (active) {
+                isProcessingCommand = false
+                isIntentionallyPaused = false
+                _isInputFocusPaused.value = false
+            }
+        }
+
+        @Volatile
+        private var companionAudioContext: Context? = null
+
+        @Volatile
+        private var companionAudioManager: AudioManager? = null
+
+        @Volatile
+        private var companionPassiveAudioFocusRequest: AudioFocusRequest? = null
+
+        private val companionFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+            activeInstance?.focusChangeListener?.onAudioFocusChange(focusChange) ?: run {
+                when (focusChange) {
+                    AudioManager.AUDIOFOCUS_LOSS,
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                        setExclusiveAudioFocusState(false)
+                        onAudioFocusLostCallback?.invoke(focusChange)
+                    }
+                    AudioManager.AUDIOFOCUS_GAIN,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE -> {
+                        setExclusiveAudioFocusState(true)
+                        onAudioFocusGainedCallback?.invoke()
+                    }
+                    else -> Unit
+                }
+            }
+        }
+
+        fun ensurePassiveStandbyAudioFocusHeld(context: Context? = null): Boolean {
+            if (context != null) {
+                companionAudioContext = context.applicationContext ?: context
+            }
+            if (_hasExclusiveAudioFocus.value && hasActiveAudioFocusOwnership.get()) {
+                AudioStateMediator.updateAudioFocusHeld(true)
+                onAudioFocusOwnershipChangedCallback?.invoke(true)
+                return true
+            }
+            val instance = activeInstance
+            if (instance != null) {
+                return instance.requestPassiveStandbyAudioFocusInternal(useExclusive = false)
+            }
+            val ctx = companionAudioContext ?: return false
+            val manager = companionAudioManager ?: (ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+                ?: return false
+            companionAudioManager = manager
+            return try {
+                val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                    val req = AudioFocusRequest.Builder(PASSIVE_STANDBY_AUDIO_FOCUS_GAIN_MODE)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(true)
+                        .setOnAudioFocusChangeListener(companionFocusChangeListener)
+                        .build()
+                    companionPassiveAudioFocusRequest = req
+                    manager.requestAudioFocus(req)
+                } else {
+                    @Suppress("DEPRECATION")
+                    manager.requestAudioFocus(
+                        companionFocusChangeListener,
+                        AudioManager.STREAM_VOICE_CALL,
+                        PASSIVE_STANDBY_AUDIO_FOCUS_GAIN_MODE
+                    )
+                }
+                val granted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                hasActiveAudioFocusOwnership.set(granted)
+                setExclusiveAudioFocusState(granted)
+                val responseLabel = formatAudioFocusRequestResult(result)
+                val traceDetails = "response=$responseLabel focusMode=AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK granted=$granted companionOnly=true epochMs=${System.currentTimeMillis()}"
+                Log.d(TAG, "[SR-Trace] stage=SERVICE_AUDIOFOCUS_REQUEST | $traceDetails")
+                dispatchDiagnosticTrace("SERVICE_AUDIOFOCUS_REQUEST", traceDetails)
+                granted
+            } catch (e: Exception) {
+                Log.w(TAG, "[SR-Trace] stage=SERVICE_AUDIOFOCUS_REQUEST | error=${e.message}")
+                false
+            }
+        }
+
+        internal fun abandonCompanionPassiveAudioFocusIfAny(context: Context? = null) {
+            if (context != null) {
+                companionAudioContext = context.applicationContext ?: context
+            }
+            if (activeInstance != null && companionPassiveAudioFocusRequest == null) {
+                return
+            }
+            val hadOwnership = hasActiveAudioFocusOwnership.getAndSet(false)
+            val hadFlag = _hasExclusiveAudioFocus.value
+            val req = companionPassiveAudioFocusRequest
+            companionPassiveAudioFocusRequest = null
+            if (!hadOwnership && !hadFlag && req == null) {
+                return
+            }
+            val manager = companionAudioManager
+                ?: companionAudioContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (manager != null) {
+                runCatching {
+                    val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
+                        manager.abandonAudioFocusRequest(req)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        manager.abandonAudioFocus(companionFocusChangeListener)
+                    }
+                    val responseLabel = formatAudioFocusRequestResult(result)
+                    val traceDetails = "response=$responseLabel extSrActive=${isExternalSpeechRecognizerActive.value} companionOnly=true epochMs=${System.currentTimeMillis()}"
+                    Log.d(TAG, "[SR-Trace] stage=SERVICE_AUDIOFOCUS_ABANDON | $traceDetails")
+                    dispatchDiagnosticTrace("SERVICE_AUDIOFOCUS_ABANDON", traceDetails)
+                }
+            }
+            lastSameProcessServiceAudioFocusRequestEpochMs = 0L
+            setExclusiveAudioFocusState(false)
+        }
 
         @Volatile
         var lastSameProcessServiceAudioFocusRequestEpochMs: Long = 0L
@@ -4309,6 +4588,8 @@ class WakeWordVoiceService : Service() {
 
         var onAudioFocusLostCallback: ((Int) -> Unit)? = null
         var onAudioFocusGainedCallback: (() -> Unit)? = null
+        var onAudioFocusOwnershipChangedCallback: ((Boolean) -> Unit)? = null
+        var onServiceListeningStateChangedCallback: ((Boolean) -> Unit)? = null
         var onExternalMicContentionChanged: ((Boolean) -> Unit)? = null
         var onInputFocusPauseRequested: ((Boolean) -> Unit)? = null
         var onBeforeExternalSrAcquiredCallback: ((String) -> Unit)? = null
@@ -4323,6 +4604,8 @@ class WakeWordVoiceService : Service() {
 
         fun setExclusiveAudioFocusState(granted: Boolean) {
             _hasExclusiveAudioFocus.value = granted
+            AudioStateMediator.updateAudioFocusHeld(granted)
+            onAudioFocusOwnershipChangedCallback?.invoke(granted)
         }
 
         /**

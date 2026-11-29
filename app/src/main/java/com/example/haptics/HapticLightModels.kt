@@ -131,6 +131,120 @@ enum class HapticPatternPreset(
 }
 
 /**
+ * Haptic Profile selector mapping vibration intensities and waveforms to voice activation
+ * states and Gemini response types (`Subtle`, `Standard`, `Sharp`, `Extended`).
+ */
+enum class HapticProfilePreset(
+    val id: String,
+    val displayName: String,
+    val subtitle: String,
+    val amplitudeMultiplier: Float,
+    val durationMultiplier: Float,
+    val listeningPattern: HapticPatternPreset,
+    val wakeConfirmedPattern: HapticPatternPreset,
+    val dictatingPattern: HapticPatternPreset,
+    val geminiResponsePattern: HapticPatternPreset,
+    val errorTimingsMs: LongArray,
+    val errorAmplitudes: IntArray
+) {
+    SUBTLE(
+        id = "subtle",
+        displayName = "Subtle",
+        subtitle = "Feather-light micro-ticks for quiet desks & late-night sessions",
+        amplitudeMultiplier = 0.62f,
+        durationMultiplier = 0.80f,
+        listeningPattern = HapticPatternPreset.CRISP_TICK,
+        wakeConfirmedPattern = HapticPatternPreset.SOFT_BREATH,
+        dictatingPattern = HapticPatternPreset.CRISP_TICK,
+        geminiResponsePattern = HapticPatternPreset.CALM_SETTLE,
+        errorTimingsMs = longArrayOf(0L, 28L, 48L, 28L),
+        errorAmplitudes = intArrayOf(0, 125, 0, 145)
+    ),
+    STANDARD(
+        id = "standard",
+        displayName = "Standard",
+        subtitle = "Balanced dual-beat confirmation across phone & tablet",
+        amplitudeMultiplier = 1.00f,
+        durationMultiplier = 1.00f,
+        listeningPattern = HapticPatternPreset.RISING_WAVE,
+        wakeConfirmedPattern = HapticPatternPreset.DOUBLE_PULSE,
+        dictatingPattern = HapticPatternPreset.SOFT_BREATH,
+        geminiResponsePattern = HapticPatternPreset.CALM_SETTLE,
+        errorTimingsMs = longArrayOf(0L, 42L, 52L, 42L, 52L, 64L),
+        errorAmplitudes = intArrayOf(0, 190, 0, 190, 0, 235)
+    ),
+    SHARP(
+        id = "sharp",
+        displayName = "Sharp",
+        subtitle = "Crisp high-contrast linear snaps for noisy or pocketed carry",
+        amplitudeMultiplier = 1.18f,
+        durationMultiplier = 0.92f,
+        listeningPattern = HapticPatternPreset.CRISP_TICK,
+        wakeConfirmedPattern = HapticPatternPreset.CYBER_SURGE,
+        dictatingPattern = HapticPatternPreset.DOUBLE_PULSE,
+        geminiResponsePattern = HapticPatternPreset.DOUBLE_PULSE,
+        errorTimingsMs = longArrayOf(0L, 30L, 34L, 30L, 34L, 76L),
+        errorAmplitudes = intArrayOf(0, 235, 0, 235, 0, 255)
+    ),
+    EXTENDED(
+        id = "extended",
+        displayName = "Extended",
+        subtitle = "Sustained multi-pulse cadences for far-field & accessibility clarity",
+        amplitudeMultiplier = 1.12f,
+        durationMultiplier = 1.35f,
+        listeningPattern = HapticPatternPreset.RISING_WAVE,
+        wakeConfirmedPattern = HapticPatternPreset.RISING_WAVE,
+        dictatingPattern = HapticPatternPreset.DOUBLE_PULSE,
+        geminiResponsePattern = HapticPatternPreset.CYBER_SURGE,
+        errorTimingsMs = longArrayOf(0L, 65L, 60L, 65L, 60L, 110L),
+        errorAmplitudes = intArrayOf(0, 205, 0, 220, 0, 255)
+    );
+
+    companion object {
+        fun fromId(id: String?): HapticProfilePreset =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: STANDARD
+    }
+}
+
+/**
+ * Differentiates wake-word confidence levels via distinct tactile signatures.
+ */
+enum class WakeConfidenceHapticTier(val label: String) {
+    PARTIAL_MATCH("Partial Match"),
+    CONFIRMED_TRIGGER("Confirmed Trigger")
+}
+
+/**
+ * Hardware motor capability tier used to normalize haptic intensity consistently
+ * across Samsung Galaxy Note 20 5G (`SM-N981U` LRA) and Lenovo IdeaTab Gen 2.
+ */
+enum class DeviceMotorCapabilityProfile(
+    val id: String,
+    val displayLabel: String,
+    val gainScale: Float,
+    val minEffectiveAmplitude: Int
+) {
+    SAMSUNG_LRA_PRECISION(
+        id = "samsung_lra",
+        displayLabel = "Samsung LRA Linear Actuator",
+        gainScale = 0.94f,
+        minEffectiveAmplitude = 28
+    ),
+    TABLET_OR_ERM_BOOSTED(
+        id = "tablet_erm",
+        displayLabel = "Tablet / Standard Motor Curve",
+        gainScale = 1.16f,
+        minEffectiveAmplitude = 58
+    ),
+    VISUAL_FALLBACK_NO_MOTOR(
+        id = "visual_only",
+        displayLabel = "Visual Halo Fallback (No Vibrator)",
+        gainScale = 0.0f,
+        minEffectiveAmplitude = 0
+    )
+}
+
+/**
  * Curated AMOLED luminous accent color choices for Light Feedback & Light Borders.
  */
 enum class LightColorChoice(
@@ -403,6 +517,39 @@ data class GeneralElementLink(
     val linkedWakeWord: String = ""
 )
 
+@Immutable
+data class CustomHapticRhythm(
+    val id: String,
+    val name: String,
+    val tapIntervalsMs: List<Long>,
+    val timingsMs: List<Long>,
+    val amplitudes: List<Int>,
+    val createdAtMs: Long = System.currentTimeMillis()
+) {
+    val beatCount: Int
+        get() = amplitudes.count { it > 0 }.coerceAtLeast(1)
+
+    val totalDurationMs: Long
+        get() = timingsMs.sum()
+
+    val isValidWaveform: Boolean
+        get() = timingsMs.size >= 2 &&
+            timingsMs.size == amplitudes.size &&
+            amplitudes.any { it > 0 }
+}
+
+@Immutable
+data class DeviceHapticOffsetProfile(
+    val profileKey: String,
+    val deviceDisplayName: String,
+    val hardwareTargetName: String,
+    val audioRouteTag: String = "BUILTIN_SPEAKER",
+    val latencyOffsetMs: Int,
+    val calibrationSource: String = "MANUAL_WIZARD",
+    val aiSummary: String = "",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
 /**
  * Full persisted Haptic & Light Manager configuration stored asynchronously in
  * Jetpack DataStore (`gemi_studio_settings`), leaving locked Room v29 untouched.
@@ -428,8 +575,69 @@ data class HapticLightConfig(
     val generalElementLinks: Map<String, GeneralElementLink> = defaultGeneralElementLinks(),
     val lightBordersMasterEnabled: Boolean = true,
     val enabledLightBorderTargets: Set<String> = LightBorderSurfaceTarget.entries.map { it.id }.toSet(),
-    val lightBorderPulseOnVoice: Boolean = true
+    val lightBorderPulseOnVoice: Boolean = true,
+    val wakeWordDetectedHapticEnabled: Boolean = true,
+    val systemErrorHapticEnabled: Boolean = true,
+    val hapticProfileId: String = HapticProfilePreset.STANDARD.id,
+    val hapticAudioSyncOffsetMs: Int = DEFAULT_AUDIO_SYNC_OFFSET_MS,
+    val useCustomWakeHapticPattern: Boolean = false,
+    val customWakeTimingsMs: List<Long> = emptyList(),
+    val customWakeAmplitudes: List<Int> = emptyList(),
+    val diagnosticHudOverlayEnabled: Boolean = false,
+    val hudExpanded: Boolean = true,
+    val hudDebugModeEnabled: Boolean = false,
+    val hudNormX: Float = DEFAULT_HUD_NORM_X,
+    val hudNormY: Float = DEFAULT_HUD_NORM_Y,
+    val customRhythmLibrary: List<CustomHapticRhythm> = emptyList(),
+    val selectedCustomWakeRhythmId: String = "",
+    val deviceHapticOffsetProfiles: Map<String, DeviceHapticOffsetProfile> = emptyMap()
 ) {
+    val activeProfile: HapticProfilePreset
+        get() = HapticProfilePreset.fromId(hapticProfileId)
+
+    val activeCustomWakeRhythm: CustomHapticRhythm?
+        get() = customRhythmLibrary.firstOrNull {
+            it.id == selectedCustomWakeRhythmId && it.isValidWaveform
+        } ?: customRhythmLibrary.firstOrNull { it.isValidWaveform }.takeIf { selectedCustomWakeRhythmId.isNotBlank() }
+
+    val effectiveCustomWakeWaveform: Pair<List<Long>, List<Int>>?
+        get() {
+            val selectedRhythm = customRhythmLibrary.firstOrNull {
+                it.id == selectedCustomWakeRhythmId && it.isValidWaveform
+            }
+            if (selectedRhythm != null) {
+                return selectedRhythm.timingsMs to selectedRhythm.amplitudes
+            }
+            if (customWakeTimingsMs.size >= 2 &&
+                customWakeTimingsMs.size == customWakeAmplitudes.size &&
+                customWakeAmplitudes.any { it > 0 }
+            ) {
+                return customWakeTimingsMs to customWakeAmplitudes
+            }
+            return null
+        }
+
+    val hasValidCustomWakePattern: Boolean
+        get() = effectiveCustomWakeWaveform != null
+
+    fun resolveDeviceOffsetProfile(hardwareKeyName: String): DeviceHapticOffsetProfile? {
+        val clean = hardwareKeyName.trim().uppercase()
+        return deviceHapticOffsetProfiles[clean]
+            ?: deviceHapticOffsetProfiles.values.firstOrNull {
+                it.hardwareTargetName.equals(clean, ignoreCase = true)
+            }
+    }
+
+    fun resolveEffectiveWakeOffsetMs(hardwareKeyName: String? = null): Int {
+        if (!hardwareKeyName.isNullOrBlank()) {
+            val matched = resolveDeviceOffsetProfile(hardwareKeyName)
+            if (matched != null) {
+                return matched.latencyOffsetMs.coerceIn(MIN_AUDIO_SYNC_OFFSET_MS, MAX_AUDIO_SYNC_OFFSET_MS)
+            }
+        }
+        return hapticAudioSyncOffsetMs.coerceIn(MIN_AUDIO_SYNC_OFFSET_MS, MAX_AUDIO_SYNC_OFFSET_MS)
+    }
+
     val activePattern: HapticPatternPreset
         get() = HapticPatternPreset.fromId(if (vividModeEnabled) activeVividPatternId else selectedPatternId)
 
@@ -483,6 +691,12 @@ data class HapticLightConfig(
         const val BASELINE_INTENSITY = 0.55f
         const val DEFAULT_BRIGHTNESS = 0.78f
         const val BASELINE_BRIGHTNESS = 0.62f
+        const val MIN_AUDIO_SYNC_OFFSET_MS = -100
+        const val MAX_AUDIO_SYNC_OFFSET_MS = 250
+        const val DEFAULT_AUDIO_SYNC_OFFSET_MS = 18
+        const val DEFAULT_HUD_NORM_X = 0.50f
+        const val DEFAULT_HUD_NORM_Y = 0.08f
+        const val MAX_CUSTOM_RHYTHMS = 16
 
         fun defaultColorLinks(): Map<String, ColorPatternWakeLink> = mapOf(
             LightColorChoice.ELECTRIC_CYAN.id to ColorPatternWakeLink(

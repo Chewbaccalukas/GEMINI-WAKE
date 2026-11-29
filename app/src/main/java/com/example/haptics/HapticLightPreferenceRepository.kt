@@ -48,6 +48,20 @@ object HapticLightPreferenceRepository {
     const val KEY_LIGHT_BORDERS_MASTER_ENABLED = "haptic_mgr_light_borders_master_enabled_v1"
     const val KEY_ENABLED_LIGHT_BORDER_TARGETS = "haptic_mgr_enabled_light_border_targets_v1"
     const val KEY_LIGHT_BORDER_PULSE_ON_VOICE = "haptic_mgr_light_border_pulse_on_voice_v1"
+    const val KEY_WAKE_WORD_DETECTED_HAPTIC = "wake_word_detected_haptic_enabled_v53"
+    const val KEY_SYSTEM_ERROR_HAPTIC = "haptic_mgr_system_error_enabled_v68"
+    const val KEY_HAPTIC_PROFILE_ID = "haptic_mgr_profile_id_v68"
+    const val KEY_HAPTIC_AUDIO_SYNC_OFFSET_MS = "haptic_mgr_audio_sync_offset_ms_v68"
+    const val KEY_USE_CUSTOM_WAKE_PATTERN = "haptic_mgr_use_custom_wake_pattern_v68"
+    const val KEY_CUSTOM_WAKE_WAVEFORM_JSON = "haptic_mgr_custom_wake_waveform_json_v68"
+    const val KEY_DIAGNOSTIC_HUD_OVERLAY = "haptic_mgr_diagnostic_hud_overlay_v68"
+    const val KEY_HUD_EXPANDED = "haptic_mgr_hud_expanded_v69"
+    const val KEY_HUD_DEBUG_MODE = "haptic_mgr_hud_debug_mode_v69"
+    const val KEY_HUD_NORM_X = "haptic_mgr_hud_norm_x_v69"
+    const val KEY_HUD_NORM_Y = "haptic_mgr_hud_norm_y_v69"
+    const val KEY_CUSTOM_RHYTHM_LIBRARY_JSON = "haptic_mgr_custom_rhythm_library_json_v69"
+    const val KEY_SELECTED_CUSTOM_RHYTHM_ID = "haptic_mgr_selected_custom_rhythm_id_v69"
+    const val KEY_DEVICE_OFFSET_PROFILES_JSON = "haptic_mgr_device_offset_profiles_json_v69"
 
     private val VIBRATION_ENABLED_PREF = booleanPreferencesKey(KEY_VIBRATION_ENABLED)
     private val VIBRATION_INTENSITY_ENABLED_PREF = booleanPreferencesKey(KEY_VIBRATION_INTENSITY_ENABLED)
@@ -69,6 +83,20 @@ object HapticLightPreferenceRepository {
     private val LIGHT_BORDERS_MASTER_PREF = booleanPreferencesKey(KEY_LIGHT_BORDERS_MASTER_ENABLED)
     private val ENABLED_LIGHT_BORDER_TARGETS_PREF = stringPreferencesKey(KEY_ENABLED_LIGHT_BORDER_TARGETS)
     private val LIGHT_BORDER_PULSE_ON_VOICE_PREF = booleanPreferencesKey(KEY_LIGHT_BORDER_PULSE_ON_VOICE)
+    private val WAKE_DETECTED_HAPTIC_PREF = booleanPreferencesKey(KEY_WAKE_WORD_DETECTED_HAPTIC)
+    private val SYSTEM_ERROR_HAPTIC_PREF = booleanPreferencesKey(KEY_SYSTEM_ERROR_HAPTIC)
+    private val HAPTIC_PROFILE_ID_PREF = stringPreferencesKey(KEY_HAPTIC_PROFILE_ID)
+    private val HAPTIC_AUDIO_SYNC_OFFSET_PREF = androidx.datastore.preferences.core.intPreferencesKey(KEY_HAPTIC_AUDIO_SYNC_OFFSET_MS)
+    private val USE_CUSTOM_WAKE_PATTERN_PREF = booleanPreferencesKey(KEY_USE_CUSTOM_WAKE_PATTERN)
+    private val CUSTOM_WAKE_WAVEFORM_JSON_PREF = stringPreferencesKey(KEY_CUSTOM_WAKE_WAVEFORM_JSON)
+    private val DIAGNOSTIC_HUD_OVERLAY_PREF = booleanPreferencesKey(KEY_DIAGNOSTIC_HUD_OVERLAY)
+    private val HUD_EXPANDED_PREF = booleanPreferencesKey(KEY_HUD_EXPANDED)
+    private val HUD_DEBUG_MODE_PREF = booleanPreferencesKey(KEY_HUD_DEBUG_MODE)
+    private val HUD_NORM_X_PREF = floatPreferencesKey(KEY_HUD_NORM_X)
+    private val HUD_NORM_Y_PREF = floatPreferencesKey(KEY_HUD_NORM_Y)
+    private val CUSTOM_RHYTHM_LIBRARY_JSON_PREF = stringPreferencesKey(KEY_CUSTOM_RHYTHM_LIBRARY_JSON)
+    private val SELECTED_CUSTOM_RHYTHM_ID_PREF = stringPreferencesKey(KEY_SELECTED_CUSTOM_RHYTHM_ID)
+    private val DEVICE_OFFSET_PROFILES_JSON_PREF = stringPreferencesKey(KEY_DEVICE_OFFSET_PROFILES_JSON)
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -125,6 +153,21 @@ object HapticLightPreferenceRepository {
                     else raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
                 } ?: defaultBorders
 
+                val (customTimings, customAmps) = prefs[CUSTOM_WAKE_WAVEFORM_JSON_PREF]?.let { raw ->
+                    runCatching { decodeCustomWaveformJson(raw) }.getOrNull()
+                } ?: (emptyList<Long>() to emptyList<Int>())
+
+                val rhythmLibrary = prefs[CUSTOM_RHYTHM_LIBRARY_JSON_PREF]?.let { raw ->
+                    runCatching { decodeCustomRhythmLibraryJson(raw) }.getOrNull()
+                } ?: emptyList()
+
+                val deviceOffsetProfiles = prefs[DEVICE_OFFSET_PROFILES_JSON_PREF]?.let { raw ->
+                    runCatching { decodeDeviceOffsetProfilesJson(raw) }.getOrNull()
+                } ?: emptyMap()
+
+                val rawNormX = prefs[HUD_NORM_X_PREF] ?: HapticLightConfig.DEFAULT_HUD_NORM_X
+                val rawNormY = prefs[HUD_NORM_Y_PREF] ?: HapticLightConfig.DEFAULT_HUD_NORM_Y
+
                 HapticLightConfig(
                     vibrationEnabled = prefs[VIBRATION_ENABLED_PREF] ?: true,
                     vibrationIntensityEnabled = prefs[VIBRATION_INTENSITY_ENABLED_PREF] ?: true,
@@ -151,7 +194,24 @@ object HapticLightPreferenceRepository {
                     generalElementLinks = generalLinks,
                     lightBordersMasterEnabled = prefs[LIGHT_BORDERS_MASTER_PREF] ?: true,
                     enabledLightBorderTargets = enabledBorders,
-                    lightBorderPulseOnVoice = prefs[LIGHT_BORDER_PULSE_ON_VOICE_PREF] ?: true
+                    lightBorderPulseOnVoice = prefs[LIGHT_BORDER_PULSE_ON_VOICE_PREF] ?: true,
+                    wakeWordDetectedHapticEnabled = prefs[WAKE_DETECTED_HAPTIC_PREF] ?: true,
+                    systemErrorHapticEnabled = prefs[SYSTEM_ERROR_HAPTIC_PREF] ?: true,
+                    hapticProfileId = HapticProfilePreset.fromId(prefs[HAPTIC_PROFILE_ID_PREF]).id,
+                    hapticAudioSyncOffsetMs = (prefs[HAPTIC_AUDIO_SYNC_OFFSET_PREF]
+                        ?: HapticLightConfig.DEFAULT_AUDIO_SYNC_OFFSET_MS)
+                        .coerceIn(HapticLightConfig.MIN_AUDIO_SYNC_OFFSET_MS, HapticLightConfig.MAX_AUDIO_SYNC_OFFSET_MS),
+                    useCustomWakeHapticPattern = prefs[USE_CUSTOM_WAKE_PATTERN_PREF] ?: false,
+                    customWakeTimingsMs = customTimings,
+                    customWakeAmplitudes = customAmps,
+                    diagnosticHudOverlayEnabled = prefs[DIAGNOSTIC_HUD_OVERLAY_PREF] ?: false,
+                    hudExpanded = prefs[HUD_EXPANDED_PREF] ?: true,
+                    hudDebugModeEnabled = prefs[HUD_DEBUG_MODE_PREF] ?: false,
+                    hudNormX = if (rawNormX.isFinite()) rawNormX.coerceIn(0f, 1f) else HapticLightConfig.DEFAULT_HUD_NORM_X,
+                    hudNormY = if (rawNormY.isFinite()) rawNormY.coerceIn(0f, 1f) else HapticLightConfig.DEFAULT_HUD_NORM_Y,
+                    customRhythmLibrary = rhythmLibrary,
+                    selectedCustomWakeRhythmId = prefs[SELECTED_CUSTOM_RHYTHM_ID_PREF].orEmpty(),
+                    deviceHapticOffsetProfiles = deviceOffsetProfiles
                 )
             }
             .distinctUntilChanged()
@@ -191,6 +251,23 @@ object HapticLightPreferenceRepository {
                 normalized.enabledLightBorderTargets.joinToString(",")
             }
             prefs[LIGHT_BORDER_PULSE_ON_VOICE_PREF] = normalized.lightBorderPulseOnVoice
+            prefs[WAKE_DETECTED_HAPTIC_PREF] = normalized.wakeWordDetectedHapticEnabled
+            prefs[SYSTEM_ERROR_HAPTIC_PREF] = normalized.systemErrorHapticEnabled
+            prefs[HAPTIC_PROFILE_ID_PREF] = normalized.hapticProfileId
+            prefs[HAPTIC_AUDIO_SYNC_OFFSET_PREF] = normalized.hapticAudioSyncOffsetMs
+            prefs[USE_CUSTOM_WAKE_PATTERN_PREF] = normalized.useCustomWakeHapticPattern
+            prefs[CUSTOM_WAKE_WAVEFORM_JSON_PREF] = encodeCustomWaveformJson(
+                normalized.customWakeTimingsMs,
+                normalized.customWakeAmplitudes
+            )
+            prefs[DIAGNOSTIC_HUD_OVERLAY_PREF] = normalized.diagnosticHudOverlayEnabled
+            prefs[HUD_EXPANDED_PREF] = normalized.hudExpanded
+            prefs[HUD_DEBUG_MODE_PREF] = normalized.hudDebugModeEnabled
+            prefs[HUD_NORM_X_PREF] = normalized.hudNormX
+            prefs[HUD_NORM_Y_PREF] = normalized.hudNormY
+            prefs[CUSTOM_RHYTHM_LIBRARY_JSON_PREF] = encodeCustomRhythmLibraryJson(normalized.customRhythmLibrary)
+            prefs[SELECTED_CUSTOM_RHYTHM_ID_PREF] = normalized.selectedCustomWakeRhythmId
+            prefs[DEVICE_OFFSET_PROFILES_JSON_PREF] = encodeDeviceOffsetProfilesJson(normalized.deviceHapticOffsetProfiles)
         }
         return normalized
     }
@@ -488,6 +565,209 @@ object HapticLightPreferenceRepository {
         updateConfigAsync(context) { it.copy(lightBorderPulseOnVoice = enabled) }
     }
 
+    fun setWakeWordDetectedHapticEnabled(context: Context, enabled: Boolean) {
+        com.example.util.AppSettingsManager.setWakeWordDetectedHapticEnabled(context, enabled)
+        updateConfigAsync(context) { it.copy(wakeWordDetectedHapticEnabled = enabled) }
+    }
+
+    fun setSystemErrorHapticEnabled(context: Context, enabled: Boolean) {
+        com.example.util.AppSettingsManager.setSystemErrorHapticEnabled(context, enabled)
+        updateConfigAsync(context) { it.copy(systemErrorHapticEnabled = enabled) }
+    }
+
+    fun selectHapticProfile(context: Context, profileId: String) {
+        val resolved = HapticProfilePreset.fromId(profileId)
+        updateConfigAsync(context) {
+            it.copy(
+                hapticProfileId = resolved.id,
+                selectedPatternId = resolved.wakeConfirmedPattern.id
+            )
+        }
+    }
+
+    fun setHapticAudioSyncOffsetMs(context: Context, offsetMs: Int) {
+        val clamped = offsetMs.coerceIn(
+            HapticLightConfig.MIN_AUDIO_SYNC_OFFSET_MS,
+            HapticLightConfig.MAX_AUDIO_SYNC_OFFSET_MS
+        )
+        updateConfigAsync(context) { it.copy(hapticAudioSyncOffsetMs = clamped) }
+    }
+
+    fun saveCustomWakeWaveform(
+        context: Context,
+        timingsMs: List<Long>,
+        amplitudes: List<Int>,
+        enableCustomPattern: Boolean = true
+    ) {
+        val pairCount = minOf(timingsMs.size, amplitudes.size)
+        val cleanTimings = timingsMs.take(pairCount).map { it.coerceIn(0L, 1200L) }
+        val cleanAmps = amplitudes.take(pairCount).map { it.coerceIn(0, 255) }
+        updateConfigAsync(context) {
+            it.copy(
+                customWakeTimingsMs = cleanTimings,
+                customWakeAmplitudes = cleanAmps,
+                useCustomWakeHapticPattern = enableCustomPattern && cleanTimings.size >= 2
+            )
+        }
+    }
+
+    fun setUseCustomWakeHapticPattern(context: Context, enabled: Boolean) {
+        updateConfigAsync(context) {
+            it.copy(useCustomWakeHapticPattern = enabled && it.hasValidCustomWakePattern)
+        }
+    }
+
+    fun setDiagnosticHudOverlayEnabled(context: Context, enabled: Boolean) {
+        updateConfigAsync(context) { it.copy(diagnosticHudOverlayEnabled = enabled) }
+    }
+
+    fun setHudExpanded(context: Context, expanded: Boolean) {
+        updateConfigAsync(context) { it.copy(hudExpanded = expanded) }
+    }
+
+    fun setHudDebugModeEnabled(context: Context, enabled: Boolean) {
+        updateConfigAsync(context) { it.copy(hudDebugModeEnabled = enabled) }
+    }
+
+    fun setHudNormalizedPosition(context: Context, normX: Float, normY: Float) {
+        val safeX = if (normX.isFinite()) normX.coerceIn(0f, 1f) else HapticLightConfig.DEFAULT_HUD_NORM_X
+        val safeY = if (normY.isFinite()) normY.coerceIn(0f, 1f) else HapticLightConfig.DEFAULT_HUD_NORM_Y
+        updateConfigAsync(context) { it.copy(hudNormX = safeX, hudNormY = safeY) }
+    }
+
+    fun resetHudNormalizedPosition(context: Context) {
+        updateConfigAsync(context) {
+            it.copy(
+                hudNormX = HapticLightConfig.DEFAULT_HUD_NORM_X,
+                hudNormY = HapticLightConfig.DEFAULT_HUD_NORM_Y
+            )
+        }
+    }
+
+    fun saveCustomRhythmToLab(
+        context: Context,
+        rhythm: CustomHapticRhythm,
+        selectAsPrimaryWake: Boolean = true
+    ): CustomHapticRhythm {
+        val pairCount = minOf(rhythm.timingsMs.size, rhythm.amplitudes.size)
+        val cleanTimings = rhythm.timingsMs.take(pairCount).map { it.coerceIn(0L, 2500L) }
+        val cleanAmps = rhythm.amplitudes.take(pairCount).map { it.coerceIn(0, 255) }
+        val cleanIntervals = rhythm.tapIntervalsMs.map { it.coerceIn(18L, 2500L) }
+        val cleanId = rhythm.id.trim().ifBlank { "rhythm_${System.currentTimeMillis()}" }
+        val cleanName = rhythm.name.trim().ifBlank { "Custom Rhythm" }.take(40)
+        val sanitized = CustomHapticRhythm(
+            id = cleanId,
+            name = cleanName,
+            tapIntervalsMs = cleanIntervals,
+            timingsMs = cleanTimings,
+            amplitudes = cleanAmps,
+            createdAtMs = rhythm.createdAtMs
+        )
+        updateConfigAsync(context) { current ->
+            val updatedList = (listOf(sanitized) + current.customRhythmLibrary.filterNot { it.id == cleanId })
+                .take(HapticLightConfig.MAX_CUSTOM_RHYTHMS)
+            if (selectAsPrimaryWake && sanitized.isValidWaveform) {
+                current.copy(
+                    customRhythmLibrary = updatedList,
+                    selectedCustomWakeRhythmId = cleanId,
+                    customWakeTimingsMs = cleanTimings,
+                    customWakeAmplitudes = cleanAmps,
+                    useCustomWakeHapticPattern = true
+                )
+            } else {
+                current.copy(customRhythmLibrary = updatedList)
+            }
+        }
+        return sanitized
+    }
+
+    fun selectPrimaryWakeCustomRhythm(context: Context, rhythmId: String) {
+        val cleanId = rhythmId.trim()
+        updateConfigAsync(context) { current ->
+            val chosen = current.customRhythmLibrary.firstOrNull { it.id == cleanId && it.isValidWaveform }
+            if (chosen != null) {
+                current.copy(
+                    selectedCustomWakeRhythmId = chosen.id,
+                    customWakeTimingsMs = chosen.timingsMs,
+                    customWakeAmplitudes = chosen.amplitudes,
+                    useCustomWakeHapticPattern = true
+                )
+            } else {
+                current
+            }
+        }
+    }
+
+    fun deleteCustomRhythmFromLab(context: Context, rhythmId: String) {
+        val cleanId = rhythmId.trim()
+        if (cleanId.isEmpty()) return
+        updateConfigAsync(context) { current ->
+            val remaining = current.customRhythmLibrary.filterNot { it.id == cleanId }
+            val wasSelected = current.selectedCustomWakeRhythmId == cleanId
+            val nextFallback = if (wasSelected) remaining.firstOrNull { it.isValidWaveform } else null
+            current.copy(
+                customRhythmLibrary = remaining,
+                selectedCustomWakeRhythmId = when {
+                    !wasSelected -> current.selectedCustomWakeRhythmId
+                    nextFallback != null -> nextFallback.id
+                    else -> ""
+                },
+                customWakeTimingsMs = when {
+                    !wasSelected -> current.customWakeTimingsMs
+                    nextFallback != null -> nextFallback.timingsMs
+                    else -> emptyList()
+                },
+                customWakeAmplitudes = when {
+                    !wasSelected -> current.customWakeAmplitudes
+                    nextFallback != null -> nextFallback.amplitudes
+                    else -> emptyList()
+                },
+                useCustomWakeHapticPattern = if (wasSelected && nextFallback == null) {
+                    false
+                } else {
+                    current.useCustomWakeHapticPattern
+                }
+            )
+        }
+    }
+
+    fun saveDeviceHapticOffsetProfile(
+        context: Context,
+        profile: DeviceHapticOffsetProfile,
+        applyAsActiveOffset: Boolean = true
+    ): DeviceHapticOffsetProfile {
+        val cleanKey = profile.profileKey.trim().uppercase().ifBlank { "GENERAL_ANDROID" }
+        val clampedOffset = profile.latencyOffsetMs.coerceIn(
+            HapticLightConfig.MIN_AUDIO_SYNC_OFFSET_MS,
+            HapticLightConfig.MAX_AUDIO_SYNC_OFFSET_MS
+        )
+        val sanitized = profile.copy(
+            profileKey = cleanKey,
+            hardwareTargetName = profile.hardwareTargetName.trim().uppercase().ifBlank { cleanKey },
+            deviceDisplayName = profile.deviceDisplayName.trim().ifBlank { cleanKey },
+            latencyOffsetMs = clampedOffset
+        )
+        updateConfigAsync(context) { current ->
+            val nextMap = current.deviceHapticOffsetProfiles.toMutableMap()
+            nextMap[cleanKey] = sanitized
+            current.copy(
+                deviceHapticOffsetProfiles = nextMap,
+                hapticAudioSyncOffsetMs = if (applyAsActiveOffset) clampedOffset else current.hapticAudioSyncOffsetMs
+            )
+        }
+        return sanitized
+    }
+
+    fun deleteDeviceHapticOffsetProfile(context: Context, profileKey: String) {
+        val cleanKey = profileKey.trim().uppercase()
+        if (cleanKey.isEmpty()) return
+        updateConfigAsync(context) { current ->
+            val nextMap = current.deviceHapticOffsetProfiles.toMutableMap()
+            nextMap.remove(cleanKey)
+            current.copy(deviceHapticOffsetProfiles = nextMap)
+        }
+    }
+
     suspend fun resetToDefaults(context: Context): HapticLightConfig {
         return saveConfig(context, HapticLightConfig())
     }
@@ -512,6 +792,14 @@ object HapticLightPreferenceRepository {
             activeVividPatternId = HapticPatternPreset.fromId(config.activeVividPatternId).id,
             activeVividColorId = LightColorChoice.fromId(config.activeVividColorId).id,
             wakeWordPatternSetId = WakeWordPatternSet.fromId(config.wakeWordPatternSetId).id,
+            hapticProfileId = HapticProfilePreset.fromId(config.hapticProfileId).id,
+            hapticAudioSyncOffsetMs = config.hapticAudioSyncOffsetMs.coerceIn(
+                HapticLightConfig.MIN_AUDIO_SYNC_OFFSET_MS,
+                HapticLightConfig.MAX_AUDIO_SYNC_OFFSET_MS
+            ),
+            hudNormX = if (config.hudNormX.isFinite()) config.hudNormX.coerceIn(0f, 1f) else HapticLightConfig.DEFAULT_HUD_NORM_X,
+            hudNormY = if (config.hudNormY.isFinite()) config.hudNormY.coerceIn(0f, 1f) else HapticLightConfig.DEFAULT_HUD_NORM_Y,
+            customRhythmLibrary = config.customRhythmLibrary.take(HapticLightConfig.MAX_CUSTOM_RHYTHMS),
             colorLinks = HapticLightConfig.defaultColorLinks() + config.colorLinks,
             generalElementLinks = HapticLightConfig.defaultGeneralElementLinks() + config.generalElementLinks
         )
@@ -658,6 +946,145 @@ object HapticLightPreferenceRepository {
                 patternId = patternId,
                 lightColorId = colorId,
                 linkedWakeWord = linkedWake
+            )
+        }
+        return out
+    }
+
+    private fun encodeCustomWaveformJson(timings: List<Long>, amplitudes: List<Int>): String {
+        val count = minOf(timings.size, amplitudes.size)
+        val tArr = org.json.JSONArray()
+        val aArr = org.json.JSONArray()
+        for (i in 0 until count) {
+            tArr.put(timings[i])
+            aArr.put(amplitudes[i])
+        }
+        return JSONObject()
+            .put("timingsMs", tArr)
+            .put("amplitudes", aArr)
+            .toString()
+    }
+
+    private fun decodeCustomWaveformJson(raw: String): Pair<List<Long>, List<Int>> {
+        if (raw.isBlank()) return emptyList<Long>() to emptyList<Int>()
+        val obj = JSONObject(raw)
+        val tArr = obj.optJSONArray("timingsMs") ?: return emptyList<Long>() to emptyList<Int>()
+        val aArr = obj.optJSONArray("amplitudes") ?: return emptyList<Long>() to emptyList<Int>()
+        val count = minOf(tArr.length(), aArr.length())
+        val timings = ArrayList<Long>(count)
+        val amps = ArrayList<Int>(count)
+        for (i in 0 until count) {
+            timings.add(tArr.optLong(i, 0L).coerceIn(0L, 2500L))
+            amps.add(aArr.optInt(i, 0).coerceIn(0, 255))
+        }
+        return timings to amps
+    }
+
+    private fun encodeCustomRhythmLibraryJson(rhythms: List<CustomHapticRhythm>): String {
+        val arr = org.json.JSONArray()
+        rhythms.take(HapticLightConfig.MAX_CUSTOM_RHYTHMS).forEach { r ->
+            val intervalsArr = org.json.JSONArray()
+            r.tapIntervalsMs.forEach { intervalsArr.put(it) }
+            val timingsArr = org.json.JSONArray()
+            val ampsArr = org.json.JSONArray()
+            val count = minOf(r.timingsMs.size, r.amplitudes.size)
+            for (i in 0 until count) {
+                timingsArr.put(r.timingsMs[i])
+                ampsArr.put(r.amplitudes[i])
+            }
+            arr.put(
+                JSONObject()
+                    .put("id", r.id)
+                    .put("name", r.name)
+                    .put("tapIntervalsMs", intervalsArr)
+                    .put("timingsMs", timingsArr)
+                    .put("amplitudes", ampsArr)
+                    .put("createdAtMs", r.createdAtMs)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeCustomRhythmLibraryJson(raw: String): List<CustomHapticRhythm> {
+        if (raw.isBlank()) return emptyList()
+        val arr = org.json.JSONArray(raw)
+        val out = ArrayList<CustomHapticRhythm>(arr.length())
+        for (idx in 0 until arr.length()) {
+            val obj = arr.optJSONObject(idx) ?: continue
+            val id = obj.optString("id").trim()
+            if (id.isEmpty()) continue
+            val name = obj.optString("name", "Custom Rhythm").trim().ifBlank { "Custom Rhythm" }
+            val intervalsArr = obj.optJSONArray("tapIntervalsMs")
+            val intervals = ArrayList<Long>(intervalsArr?.length() ?: 0)
+            if (intervalsArr != null) {
+                for (i in 0 until intervalsArr.length()) {
+                    intervals.add(intervalsArr.optLong(i, 120L).coerceIn(18L, 2500L))
+                }
+            }
+            val tArr = obj.optJSONArray("timingsMs") ?: continue
+            val aArr = obj.optJSONArray("amplitudes") ?: continue
+            val count = minOf(tArr.length(), aArr.length())
+            if (count < 2) continue
+            val timings = ArrayList<Long>(count)
+            val amps = ArrayList<Int>(count)
+            for (i in 0 until count) {
+                timings.add(tArr.optLong(i, 0L).coerceIn(0L, 2500L))
+                amps.add(aArr.optInt(i, 0).coerceIn(0, 255))
+            }
+            out.add(
+                CustomHapticRhythm(
+                    id = id,
+                    name = name,
+                    tapIntervalsMs = intervals,
+                    timingsMs = timings,
+                    amplitudes = amps,
+                    createdAtMs = obj.optLong("createdAtMs", 0L)
+                )
+            )
+        }
+        return out.take(HapticLightConfig.MAX_CUSTOM_RHYTHMS)
+    }
+
+    private fun encodeDeviceOffsetProfilesJson(profiles: Map<String, DeviceHapticOffsetProfile>): String {
+        val root = JSONObject()
+        profiles.forEach { (key, p) ->
+            root.put(
+                key,
+                JSONObject()
+                    .put("profileKey", p.profileKey)
+                    .put("deviceDisplayName", p.deviceDisplayName)
+                    .put("hardwareTargetName", p.hardwareTargetName)
+                    .put("audioRouteTag", p.audioRouteTag)
+                    .put("latencyOffsetMs", p.latencyOffsetMs)
+                    .put("calibrationSource", p.calibrationSource)
+                    .put("aiSummary", p.aiSummary)
+                    .put("updatedAtMs", p.updatedAtMs)
+            )
+        }
+        return root.toString()
+    }
+
+    private fun decodeDeviceOffsetProfilesJson(raw: String): Map<String, DeviceHapticOffsetProfile> {
+        if (raw.isBlank()) return emptyMap()
+        val root = JSONObject(raw)
+        val out = LinkedHashMap<String, DeviceHapticOffsetProfile>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val obj = root.optJSONObject(key) ?: continue
+            val cleanKey = obj.optString("profileKey", key).trim().uppercase()
+            if (cleanKey.isEmpty()) continue
+            val clampedOffset = obj.optInt("latencyOffsetMs", HapticLightConfig.DEFAULT_AUDIO_SYNC_OFFSET_MS)
+                .coerceIn(HapticLightConfig.MIN_AUDIO_SYNC_OFFSET_MS, HapticLightConfig.MAX_AUDIO_SYNC_OFFSET_MS)
+            out[cleanKey] = DeviceHapticOffsetProfile(
+                profileKey = cleanKey,
+                deviceDisplayName = obj.optString("deviceDisplayName", cleanKey),
+                hardwareTargetName = obj.optString("hardwareTargetName", cleanKey),
+                audioRouteTag = obj.optString("audioRouteTag", "BUILTIN_SPEAKER"),
+                latencyOffsetMs = clampedOffset,
+                calibrationSource = obj.optString("calibrationSource", "MANUAL_WIZARD"),
+                aiSummary = obj.optString("aiSummary", ""),
+                updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         }
         return out

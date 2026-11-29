@@ -296,8 +296,8 @@ class VoiceUpgradeV68UnitTest {
 
     @Test
     fun `play store v68 release metadata and manifest permissions remain compliant`() {
-        assertEquals(68, BuildConfig.VERSION_CODE)
-        assertEquals("68.0", BuildConfig.VERSION_NAME)
+        assertEquals(69, BuildConfig.VERSION_CODE)
+        assertEquals("69.0", BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
         assertEquals("Gemi", context.getString(R.string.app_name))
         assertTrue("Play Store targetSdk must be >= 36", context.applicationInfo.targetSdkVersion >= 36)
