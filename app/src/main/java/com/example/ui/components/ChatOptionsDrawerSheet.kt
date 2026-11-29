@@ -100,7 +100,9 @@ fun ChatSecondaryControlsStrip(
     isSleepMode: Boolean,
     isNexusTabVisible: Boolean,
     onOpenDrawer: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trailingVoiceBadge: (@Composable () -> Unit)? = null,
+    trailingSyncAction: (@Composable () -> Unit)? = null
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -145,22 +147,15 @@ fun ChatSecondaryControlsStrip(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "Chat Options",
+                            text = "Options",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
                         )
-                        Text(
-                            text = "Swipe \u2192",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accentColor,
-                            maxLines = 1,
-                            modifier = Modifier.testTag("chat_options_swipe_hint")
-                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Row(
                     modifier = Modifier
@@ -169,16 +164,21 @@ fun ChatSecondaryControlsStrip(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (trailingVoiceBadge != null) {
+                        trailingVoiceBadge()
+                    }
                     StripStatusBadge(
                         label = if (isAutoSpeakEnabled) "TTS On" else "TTS Off",
                         highlighted = isAutoSpeakEnabled,
                         accentColor = accentColor
                     )
-                    StripStatusBadge(
-                        label = if (isSleepMode) "Sleeping" else "Theme: ${chat.themeMode.displayName}",
-                        highlighted = !isSleepMode && chat.themeMode != AppTheme.SYSTEM,
-                        accentColor = accentColor
-                    )
+                    if (isSleepMode || chat.themeMode != AppTheme.SYSTEM) {
+                        StripStatusBadge(
+                            label = if (isSleepMode) "Sleeping" else "Theme: ${chat.themeMode.displayName}",
+                            highlighted = !isSleepMode,
+                            accentColor = accentColor
+                        )
+                    }
                     if (isNexusTabVisible) {
                         StripStatusBadge(
                             label = "Nexus",
@@ -186,6 +186,11 @@ fun ChatSecondaryControlsStrip(
                             accentColor = accentColor
                         )
                     }
+                }
+
+                if (trailingSyncAction != null) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    trailingSyncAction()
                 }
             }
             HorizontalDivider(

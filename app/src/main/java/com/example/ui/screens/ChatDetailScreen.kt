@@ -1583,8 +1583,6 @@ fun ChatDetailScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 )
             )
-                            val globalOfflineQueueing by com.example.util.AppSettingsManager.offlineQuestQueueingEnabled.collectAsState()
-                            val isOfflineCacheMode = activeAdventureState.offlineQueueingModeEnabled || globalOfflineQueueing
                             val effectiveChatActivityState = voiceActivityState
                                 ?: com.example.voice.VoiceActivityStateResolver.resolve(
                                     isHandsFreeEnabled = isHandsFreeActive,
@@ -1604,7 +1602,7 @@ fun ChatDetailScreen(
                                 }
                             }
                             if (isImeOpen) {
-                                // Keyboard open: collapse secondary toolbars into a single compact icon-strip header (~32dp)
+                                // Keyboard open: keep single compact strip with >= 48dp drawer button
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     modifier = Modifier.fillMaxWidth()
@@ -1624,14 +1622,15 @@ fun ChatDetailScreen(
                                             IconButton(
                                                 onClick = openChatOptionsDrawer,
                                                 modifier = Modifier
-                                                    .size(36.dp)
+                                                    .size(48.dp)
+                                                    .minimumInteractiveComponentSize()
                                                     .testTag("chat_options_drawer_toggle_button")
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.Tune,
                                                     contentDescription = "Open Chat Options",
                                                     tint = accentColor,
-                                                    modifier = Modifier.size(18.dp)
+                                                    modifier = Modifier.size(20.dp)
                                                 )
                                             }
                                             com.example.ui.components.TopBarVoiceActivityBadge(
@@ -1640,20 +1639,6 @@ fun ChatDetailScreen(
                                                 onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
                                                 onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
                                                 testTag = "chat_top_bar_voice_activity_badge"
-                                            )
-                                            com.example.ui.components.TopBarSyncModeStatusIndicator(
-                                                isOfflineCacheMode = isOfflineCacheMode,
-                                                pendingQueuedCount = activeAdventureState.pendingOfflineSyncCount,
-                                                onToggleMode = {
-                                                    if (viewModel != null) {
-                                                        viewModel.toggleOfflineQuestQueueingMode()
-                                                    } else {
-                                                        val next = !isOfflineCacheMode
-                                                        com.example.util.AppSettingsManager.setOfflineQuestQueueingEnabled(context, next)
-                                                        com.example.game.AdventureEngine.playSyncModeSwitchHaptic(context, next)
-                                                    }
-                                                },
-                                                testTag = "chat_top_bar_sync_mode_indicator"
                                             )
                                         }
                                         com.example.ui.components.CollapsibleSyncNowPill(
@@ -1665,44 +1650,23 @@ fun ChatDetailScreen(
                                     }
                                 }
                             } else {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.weight(1f, fill = false),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            com.example.ui.components.TopBarVoiceActivityBadge(
-                                                activityState = effectiveChatActivityState,
-                                                onToggleListening = toggleChatActivity,
-                                                onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
-                                                onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
-                                                testTag = "chat_top_bar_voice_activity_badge"
-                                            )
-                                            com.example.ui.components.TopBarSyncModeStatusIndicator(
-                                                isOfflineCacheMode = isOfflineCacheMode,
-                                                pendingQueuedCount = activeAdventureState.pendingOfflineSyncCount,
-                                                onToggleMode = {
-                                                    if (viewModel != null) {
-                                                        viewModel.toggleOfflineQuestQueueingMode()
-                                                    } else {
-                                                        val next = !isOfflineCacheMode
-                                                        com.example.util.AppSettingsManager.setOfflineQuestQueueingEnabled(context, next)
-                                                        com.example.game.AdventureEngine.playSyncModeSwitchHaptic(context, next)
-                                                    }
-                                                },
-                                                testTag = "chat_top_bar_sync_mode_indicator"
-                                            )
-                                        }
+                                ChatSecondaryControlsStrip(
+                                    chat = chat,
+                                    accentColor = accentColor,
+                                    isAutoSpeakEnabled = isAutoSpeakEnabled,
+                                    isSleepMode = isSleepMode,
+                                    isNexusTabVisible = isNexusTabVisible,
+                                    onOpenDrawer = openChatOptionsDrawer,
+                                    trailingVoiceBadge = {
+                                        com.example.ui.components.TopBarVoiceActivityBadge(
+                                            activityState = effectiveChatActivityState,
+                                            onToggleListening = toggleChatActivity,
+                                            onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
+                                            onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
+                                            testTag = "chat_top_bar_voice_activity_badge"
+                                        )
+                                    },
+                                    trailingSyncAction = {
                                         com.example.ui.components.CollapsibleSyncNowPill(
                                             isFlushing = isCloudSyncFlushing,
                                             onFlush = onFlushToCloud,
@@ -1710,14 +1674,6 @@ fun ChatDetailScreen(
                                             testTag = "chat_top_bar_sync_now_button"
                                         )
                                     }
-                                }
-                                ChatSecondaryControlsStrip(
-                                    chat = chat,
-                                    accentColor = accentColor,
-                                    isAutoSpeakEnabled = isAutoSpeakEnabled,
-                                    isSleepMode = isSleepMode,
-                                    isNexusTabVisible = isNexusTabVisible,
-                                    onOpenDrawer = openChatOptionsDrawer
                                 )
                             }
                         }
@@ -2680,7 +2636,6 @@ fun ChatDetailScreen(
                         message = message,
                         messageCategory = effectiveMessageCategory,
                         isJumpHighlighted = pulsingJumpMessageId == message.id,
-                        onCopy = {},
                         onSpeak = {
                             onSpeakText(message.content)
                         },
@@ -2974,7 +2929,7 @@ fun ChatDetailScreen(
 fun ChatMessageBubble(
     message: ChatMessage,
     messageCategory: String? = null,
-    onCopy: () -> Unit,
+    onCopy: () -> Unit = {},
     onSpeak: () -> Unit,
     onOpenLink: (String, String?) -> Unit = { _, _ -> },
     onOpenAdventureTab: (com.example.game.AdventureDrawerTab) -> Unit = {},
@@ -3683,14 +3638,15 @@ fun ChatMessageBubble(
                                 IconButton(
                                     onClick = onSpeak,
                                     modifier = Modifier
-                                        .size(24.dp)
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .minimumInteractiveComponentSize()
                                         .testTag("speak_message_button_${message.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                                         contentDescription = "Read message aloud",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
 

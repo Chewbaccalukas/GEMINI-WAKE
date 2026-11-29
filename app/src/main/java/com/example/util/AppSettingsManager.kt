@@ -148,6 +148,12 @@ object AppSettingsManager {
     const val MAX_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT = 30.0f
     const val DEFAULT_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT = 8.0f
     const val KEY_LISTENING_WAVEFORM_THEME = "listening_waveform_theme_v1"
+    const val KEY_POST_WAKE_LISTENING_TIMEOUT_SEC = "post_wake_listening_timeout_sec_v68"
+    const val MIN_POST_WAKE_LISTENING_TIMEOUT_SEC = 5
+    const val MAX_POST_WAKE_LISTENING_TIMEOUT_SEC = 60
+    const val DEFAULT_POST_WAKE_LISTENING_TIMEOUT_SEC = 15
+    const val KEY_PROXIMITY_GESTURE_MUTE_ENABLED = "proximity_gesture_mute_enabled_v68"
+    const val DEFAULT_PROXIMITY_GESTURE_MUTE_ENABLED = false
     const val STUDIO_SETTINGS_DATASTORE_NAME = "gemi_studio_settings"
     const val KEY_LOCAL_STUDIO_STORAGE_LIMIT_MB = "local_studio_storage_limit_mb"
     const val DEFAULT_LOCAL_STUDIO_STORAGE_LIMIT_MB = 1536L
@@ -254,6 +260,16 @@ object AppSettingsManager {
     const val DEFAULT_OFFLINE_VOICE_SYNTHESIS_MODE = false
     const val KEY_BACKUP_RETENTION_DAYS = "backup_retention_days_v56"
     const val DEFAULT_BACKUP_RETENTION_DAYS = 30
+    const val KEY_ASSISTANT_SPEAKING_HAPTIC_ENABLED = "assistant_speaking_haptic_enabled_v68"
+    const val DEFAULT_ASSISTANT_SPEAKING_HAPTIC_ENABLED = true
+    const val KEY_HAS_COMPLETED_VOICE_GESTURE_TUTORIAL = "has_completed_voice_gesture_tutorial_v68"
+    const val DEFAULT_HAS_COMPLETED_VOICE_GESTURE_TUTORIAL = false
+    const val KEY_BACKGROUND_SYNC_THROTTLE_ENABLED = "background_sync_throttle_enabled_v68"
+    const val DEFAULT_BACKGROUND_SYNC_THROTTLE_ENABLED = true
+    const val KEY_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT = "background_sync_battery_threshold_pct_v68"
+    const val MIN_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT = 10
+    const val MAX_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT = 50
+    const val DEFAULT_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT = 20
 
     const val DEFAULT_BATTERY_CAPACITY_MAH = 4300f
     const val BASE_IDLE_APP_DRAIN_MA = 145f
@@ -641,6 +657,24 @@ object AppSettingsManager {
 
     private val _listeningWaveformThemeState = MutableStateFlow(ListeningWaveformTheme.HARMONIC_BARS)
     val listeningWaveformThemeState: StateFlow<ListeningWaveformTheme> = _listeningWaveformThemeState.asStateFlow()
+
+    private val _postWakeListeningTimeoutSecState = MutableStateFlow(DEFAULT_POST_WAKE_LISTENING_TIMEOUT_SEC)
+    val postWakeListeningTimeoutSecState: StateFlow<Int> = _postWakeListeningTimeoutSecState.asStateFlow()
+
+    private val _proximityGestureMuteEnabledState = MutableStateFlow(DEFAULT_PROXIMITY_GESTURE_MUTE_ENABLED)
+    val proximityGestureMuteEnabledState: StateFlow<Boolean> = _proximityGestureMuteEnabledState.asStateFlow()
+
+    private val _assistantSpeakingHapticEnabled = MutableStateFlow(DEFAULT_ASSISTANT_SPEAKING_HAPTIC_ENABLED)
+    val assistantSpeakingHapticEnabled: StateFlow<Boolean> = _assistantSpeakingHapticEnabled.asStateFlow()
+
+    private val _hasCompletedVoiceGestureTutorial = MutableStateFlow(DEFAULT_HAS_COMPLETED_VOICE_GESTURE_TUTORIAL)
+    val hasCompletedVoiceGestureTutorial: StateFlow<Boolean> = _hasCompletedVoiceGestureTutorial.asStateFlow()
+
+    private val _backgroundSyncThrottleEnabled = MutableStateFlow(DEFAULT_BACKGROUND_SYNC_THROTTLE_ENABLED)
+    val backgroundSyncThrottleEnabled: StateFlow<Boolean> = _backgroundSyncThrottleEnabled.asStateFlow()
+
+    private val _backgroundSyncBatteryThresholdPct = MutableStateFlow(DEFAULT_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT)
+    val backgroundSyncBatteryThresholdPct: StateFlow<Int> = _backgroundSyncBatteryThresholdPct.asStateFlow()
 
     private val settingsIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -1690,6 +1724,27 @@ object AppSettingsManager {
     @Volatile
     private var isInitialized = false
 
+    @androidx.annotation.VisibleForTesting
+    fun resetForTest(context: Context? = null) {
+        synchronized(this) {
+            isInitialized = false
+            val targetContext = (context?.applicationContext ?: context) ?: appContextRef
+            targetContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ?.edit()
+                ?.clear()
+                ?.commit()
+            _postWakeListeningTimeoutSecState.value = DEFAULT_POST_WAKE_LISTENING_TIMEOUT_SEC
+            _proximityGestureMuteEnabledState.value = DEFAULT_PROXIMITY_GESTURE_MUTE_ENABLED
+            _ttsSpeechPitch.value = DEFAULT_TTS_SPEECH_PITCH
+            _listeningWaveformThemeState.value = ListeningWaveformTheme.HARMONIC_BARS
+            _adaptiveSamplingModeState.value = AdaptiveSamplingMode.BALANCED_ADAPTIVE
+            _assistantSpeakingHapticEnabled.value = DEFAULT_ASSISTANT_SPEAKING_HAPTIC_ENABLED
+            _hasCompletedVoiceGestureTutorial.value = DEFAULT_HAS_COMPLETED_VOICE_GESTURE_TUTORIAL
+            _backgroundSyncThrottleEnabled.value = DEFAULT_BACKGROUND_SYNC_THROTTLE_ENABLED
+            _backgroundSyncBatteryThresholdPct.value = DEFAULT_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT
+        }
+    }
+
     private fun prefs(context: Context): SharedPreferences {
         val appContext = context.applicationContext ?: context
         appContextRef = appContext
@@ -2014,6 +2069,32 @@ object AppSettingsManager {
             com.example.voice.WakeWordVoiceService.setAdaptiveBackgroundSamplingPaused(savedAdaptivePaused, context)
             _listeningWaveformThemeState.value = ListeningWaveformTheme.fromName(
                 sp.getString(KEY_LISTENING_WAVEFORM_THEME, ListeningWaveformTheme.HARMONIC_BARS.name)
+            )
+            _postWakeListeningTimeoutSecState.value = clampPostWakeListeningTimeoutSec(
+                sp.getInt(KEY_POST_WAKE_LISTENING_TIMEOUT_SEC, DEFAULT_POST_WAKE_LISTENING_TIMEOUT_SEC)
+            )
+            _proximityGestureMuteEnabledState.value = sp.getBoolean(
+                KEY_PROXIMITY_GESTURE_MUTE_ENABLED,
+                DEFAULT_PROXIMITY_GESTURE_MUTE_ENABLED
+            )
+            _assistantSpeakingHapticEnabled.value = sp.getBoolean(
+                KEY_ASSISTANT_SPEAKING_HAPTIC_ENABLED,
+                DEFAULT_ASSISTANT_SPEAKING_HAPTIC_ENABLED
+            )
+            _hasCompletedVoiceGestureTutorial.value = sp.getBoolean(
+                KEY_HAS_COMPLETED_VOICE_GESTURE_TUTORIAL,
+                DEFAULT_HAS_COMPLETED_VOICE_GESTURE_TUTORIAL
+            )
+            _backgroundSyncThrottleEnabled.value = sp.getBoolean(
+                KEY_BACKGROUND_SYNC_THROTTLE_ENABLED,
+                DEFAULT_BACKGROUND_SYNC_THROTTLE_ENABLED
+            )
+            _backgroundSyncBatteryThresholdPct.value = sp.getInt(
+                KEY_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT,
+                DEFAULT_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT
+            ).coerceIn(
+                MIN_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT,
+                MAX_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT
             )
             val savedStartupLock = sp.getBoolean(KEY_REQUIRE_STARTUP_LOCK, false)
             val savedVaultLock = sp.getBoolean(KEY_REQUIRE_VAULT_LOCK, false)
@@ -2788,6 +2869,90 @@ object AppSettingsManager {
         ensureInitialized(context)
         _listeningWaveformThemeState.value = theme
         prefs(context).edit().putString(KEY_LISTENING_WAVEFORM_THEME, theme.name).apply()
+    }
+
+    fun clampPostWakeListeningTimeoutSec(seconds: Int): Int {
+        return seconds.coerceIn(
+            MIN_POST_WAKE_LISTENING_TIMEOUT_SEC,
+            MAX_POST_WAKE_LISTENING_TIMEOUT_SEC
+        )
+    }
+
+    fun getPostWakeListeningTimeoutSec(context: Context): Int {
+        ensureInitialized(context)
+        return _postWakeListeningTimeoutSecState.value
+    }
+
+    fun getPostWakeListeningTimeoutMs(context: Context): Long {
+        return getPostWakeListeningTimeoutSec(context) * 1000L
+    }
+
+    fun setPostWakeListeningTimeoutSec(context: Context, seconds: Int): Int {
+        ensureInitialized(context)
+        val clamped = clampPostWakeListeningTimeoutSec(seconds)
+        _postWakeListeningTimeoutSecState.value = clamped
+        prefs(context).edit().putInt(KEY_POST_WAKE_LISTENING_TIMEOUT_SEC, clamped).apply()
+        return clamped
+    }
+
+    fun isProximityGestureMuteEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _proximityGestureMuteEnabledState.value
+    }
+
+    fun setProximityGestureMuteEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _proximityGestureMuteEnabledState.value = enabled
+        prefs(context).edit().putBoolean(KEY_PROXIMITY_GESTURE_MUTE_ENABLED, enabled).apply()
+    }
+
+    fun isAssistantSpeakingHapticEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _assistantSpeakingHapticEnabled.value
+    }
+
+    fun setAssistantSpeakingHapticEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _assistantSpeakingHapticEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_ASSISTANT_SPEAKING_HAPTIC_ENABLED, enabled).apply()
+    }
+
+    fun hasCompletedVoiceGestureTutorial(context: Context): Boolean {
+        ensureInitialized(context)
+        return _hasCompletedVoiceGestureTutorial.value
+    }
+
+    fun setVoiceGestureTutorialCompleted(context: Context, completed: Boolean) {
+        ensureInitialized(context)
+        _hasCompletedVoiceGestureTutorial.value = completed
+        prefs(context).edit().putBoolean(KEY_HAS_COMPLETED_VOICE_GESTURE_TUTORIAL, completed).apply()
+    }
+
+    fun isBackgroundSyncThrottleEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _backgroundSyncThrottleEnabled.value
+    }
+
+    fun setBackgroundSyncThrottleEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _backgroundSyncThrottleEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_BACKGROUND_SYNC_THROTTLE_ENABLED, enabled).apply()
+    }
+
+    fun getBackgroundSyncBatteryThresholdPct(context: Context): Int {
+        ensureInitialized(context)
+        return _backgroundSyncBatteryThresholdPct.value
+    }
+
+    fun setBackgroundSyncBatteryThresholdPct(context: Context, thresholdPct: Int): Int {
+        ensureInitialized(context)
+        val clamped = thresholdPct.coerceIn(
+            MIN_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT,
+            MAX_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT
+        )
+        _backgroundSyncBatteryThresholdPct.value = clamped
+        prefs(context).edit().putInt(KEY_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT, clamped).apply()
+        return clamped
     }
 
     /**
@@ -5459,7 +5624,10 @@ enum class ListeningWaveformTheme(
     SIGNAL_LINE("Signal Line", "Crisp single-line voice-activation trace with soft horizon glow"),
     AURORA_RIBBON("Aurora Ribbon", "Fluid layered aurora ribbon waves synced to voice RMS"),
     SPECTRUM_DOTS("Spectrum Dots", "Particle frequency matrix dancing across octaves"),
-    TACTICAL_SONAR("Tactical Sonar", "Concentric radar telemetry rings & signal core");
+    TACTICAL_SONAR("Tactical Sonar", "Concentric radar telemetry rings & signal core"),
+    MODERN_PULSE("Modern Pulse", "Clean expanding modern harmonic rings synced to voice energy"),
+    CLASSIC_WAVE("Classic Wave", "Timeless smooth symmetrical analog waveform oscillator"),
+    MINIMALIST_GLOW("Minimalist Glow", "Subtle serene breathing orb halo for low-distraction listening");
 
     companion object {
         fun fromName(raw: String?): ListeningWaveformTheme {
@@ -5476,6 +5644,9 @@ enum class ListeningWaveformTheme(
                 clean.equals("bars", ignoreCase = true) -> HARMONIC_BARS
                 clean.equals("dots", ignoreCase = true) -> SPECTRUM_DOTS
                 clean.equals("sonar", ignoreCase = true) -> TACTICAL_SONAR
+                clean.equals("modern", ignoreCase = true) -> MODERN_PULSE
+                clean.equals("classic", ignoreCase = true) -> CLASSIC_WAVE
+                clean.equals("minimalist", ignoreCase = true) || clean.equals("glow", ignoreCase = true) -> MINIMALIST_GLOW
                 else -> HARMONIC_BARS
             }
         }

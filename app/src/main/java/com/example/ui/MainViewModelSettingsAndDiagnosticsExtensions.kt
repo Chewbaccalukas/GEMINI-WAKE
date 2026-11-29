@@ -753,6 +753,47 @@ fun MainViewModel.executeInChatVoiceActionCommand(rawTranscript: String, targetC
                 toggleGeminiProcessingMode()
                 true
             }
+            com.example.voice.VoiceGestureActionType.OPEN_CHAT_AND_DICTATE -> {
+                val chats = allChats.value.filter { !it.isDeleted }
+                val targetChat = shortcut.targetChatId?.let { id ->
+                    chats.firstOrNull { it.id == id }
+                } ?: shortcut.targetChatTitle?.let { title ->
+                    chats.firstOrNull { it.title.equals(title.trim(), ignoreCase = true) }
+                } ?: chats.firstOrNull { it.id == (targetChatId ?: _currentChatId.value ?: -1L) }
+                    ?: chats.firstOrNull()
+                if (targetChat != null) {
+                    val contextApp = getApplication<android.app.Application>()
+                    val entry = com.example.voice.VoiceGestureLogEntry(
+                        timestamp = System.currentTimeMillis(),
+                        commandPhrase = shortcut.triggerPhrase,
+                        actionExecuted = "OPEN_CHAT_AND_DICTATE -> ${targetChat.title}",
+                        success = true,
+                        details = "Focused \"${targetChat.title}\" (#${targetChat.id}) and started live voice-to-text dictation"
+                    )
+                    com.example.voice.VoiceGestureManager.logReaction(contextApp, entry)
+                    com.example.voice.VoiceGestureManager.triggerVisualState(contextApp, shortcut)
+                    com.example.analytics.WakeAndCommandAnalyticsManager.recordCommandExecution(
+                        context = contextApp,
+                        commandText = rawTranscript,
+                        actionSummary = "Voice Shortcut: ${targetChat.title}",
+                        routeOrTarget = "chat/${targetChat.id}",
+                        matchedWakePhrase = shortcut.triggerPhrase,
+                        success = true
+                    )
+                    openChat(targetChat.id)
+                    _currentScreen.value = com.example.Screen.ChatDetail(targetChat.id)
+                    savedStateHandle[MainViewModel.KEY_SAVED_ACTIVE_CHAT_ID] = targetChat.id
+                    _currentDraftText.value = ""
+                    _dictationPreviewText.value = ""
+                    wakeWordManager.setStatusMessage("Switched to ${targetChat.title} — Dictating...")
+                    startHandsFreeInChatDictationAfterWake(
+                        matchedWakePhrase = shortcut.triggerPhrase,
+                        playHaptic = true
+                    )
+                    return true
+                }
+                false
+            }
             com.example.voice.VoiceGestureActionType.CUSTOM_ACTION -> {
                 true
             }
@@ -951,6 +992,71 @@ fun MainViewModel.retriggerVoiceCommandFromHistory(record: com.example.analytics
     )
     wakeWordManager.setStatusMessage("Target unavailable for \"$cleanCmd\"")
     return false
+}
+
+/**
+ * Manually simulates a specific recorded [VoiceInteractionLogEntry] wake event from the
+ * Wake Trigger Log screen so the user can test assistant routing, prompt dispatch, or vocal response.
+ */
+fun MainViewModel.retriggerWakeEventFromLog(
+    entry: com.example.voice.VoiceInteractionLogEntry
+): com.example.voice.WakeWordSimulationDiagnosticReport {
+    val cleanPhrase = entry.detectedWakePhrase.trim().ifBlank {
+        customWakeWordPhrase.value.ifBlank { "Hey Gemini" }
+    }
+    val followUp = entry.followUpQuery?.trim()?.takeIf { it.isNotBlank() }
+    val activeChats = allChats.value.filter { !it.isDeleted }
+    val targetChat = entry.targetChatId?.takeIf { it > 0L }?.let { tid ->
+        activeChats.firstOrNull { it.id == tid }
+    } ?: entry.targetChatTitle?.takeIf { it.isNotBlank() }?.let { title ->
+        activeChats.firstOrNull { it.title.equals(title.trim(), ignoreCase = true) }
+    }
+
+    val report = com.example.voice.WakeWordVoiceService.simulateWakeWordDetectionFlow(
+        context = getApplication(),
+        wakePhraseOverride = cleanPhrase,
+        simulatedFollowUpQuery = followUp,
+        configuredWakeWords = allWakeWords.value,
+        sensitivityOverride = _wakeWordSensitivity.value,
+        dispatchToDetectionCallbacks = false
+    )
+
+    com.example.voice.WakeWordRoutingEngine.recordVoiceInteraction(
+        context = getApplication(),
+        detectedWakePhrase = cleanPhrase,
+        rawTranscript = entry.rawTranscript.ifBlank { cleanPhrase },
+        followUpQuery = followUp,
+        confidenceScore = report.phraseSimilarityScore.coerceIn(0f, 1f),
+        acousticRmsDb = report.computedRmsDb,
+        routingOutcome = com.example.voice.VoiceRoutingOutcome.IN_MEMORY_SIMULATION,
+        targetChatId = targetChat?.id ?: entry.targetChatId,
+        targetChatTitle = targetChat?.title ?: entry.targetChatTitle,
+        routingDetail = "Re-triggered from Wake Trigger Log: \"${entry.detectedWakePhrase}\""
+    )
+
+    if (followUp != null && targetChat != null) {
+        handleIncomingBackgroundWakeIntent(
+            matchedPhrase = cleanPhrase,
+            explicitTargetChatId = targetChat.id,
+            initialQuery = followUp,
+            autoStartListening = false
+        )
+    } else {
+        val targetLabel = targetChat?.title ?: entry.targetChatTitle?.takeIf { it.isNotBlank() } ?: "default assistant chat"
+        val spokenTestReply = "Wake event re-triggered for $cleanPhrase, targeting $targetLabel."
+        wakeWordManager.setStatusMessage(spokenTestReply)
+        speakMessage(spokenTestReply)
+    }
+
+    com.example.analytics.WakeAndCommandAnalyticsManager.recordCommandExecution(
+        context = getApplication(),
+        commandText = entry.rawTranscript.ifBlank { cleanPhrase },
+        actionSummary = "Re-triggered Wake Event",
+        routeOrTarget = targetChat?.let { "chat/${it.id}" } ?: "",
+        matchedWakePhrase = cleanPhrase,
+        success = true
+    )
+    return report
 }
 
 fun MainViewModel.setSilentDebugOverlayEnabled(enabled: Boolean) {
@@ -1504,22 +1610,6 @@ suspend fun MainViewModel.searchHistoryMessages(
     return repository.searchHistoryMessages(query = query, senderFilter = senderFilter)
 }
 
-fun MainViewModel.searchAcrossAllChatHistories(rawQuery: String): List<com.example.voice.ChatHistorySearchSnippet> {
-    val query = rawQuery.trim()
-    if (query.isBlank()) return emptyList()
-    val (chatsSnapshot, messagesSnapshot) = kotlinx.coroutines.runBlocking {
-        val c = allChats.value.ifEmpty { repository.getAllChatsSync() }
-        val m = repository.getAllMessagesChronologicalSync()
-        c to m
-    }
-    return com.example.voice.WakeWordRoutingEngine.searchAcrossChatHistories(
-        rawQuery = query,
-        chats = chatsSnapshot,
-        messages = messagesSnapshot,
-        chatCategoryMap = chatCategoryMap.value
-    )
-}
-
 fun MainViewModel.setActiveLocationProfile(profile: com.example.util.ContextLocationProfile) {
     AppSettingsManager.setActiveLocationProfile(getApplication(), profile)
 }
@@ -2056,6 +2146,9 @@ fun MainViewModel.onWindowFocusChanged(hasFocus: Boolean) {
  */
 fun MainViewModel.onAppPaused() {
     isActivityResumed = false
+    if (isProximityGestureControllerInitialized) {
+        proximityGestureController.stopMonitoring()
+    }
     _isInChatDictationActive.value = false
     speechRecognitionCoordinator.setInChatDictationMode(false)
     if (_isHandsFreeActive.value &&
@@ -2077,6 +2170,9 @@ fun MainViewModel.onAppPaused() {
 fun MainViewModel.onAppBackgrounded() {
     isActivityResumed = false
     isAppInForeground = false
+    if (isProximityGestureControllerInitialized) {
+        proximityGestureController.stopMonitoring()
+    }
     com.example.voice.WakeWordVoiceService.isMainActivityInForeground = false
     com.example.voice.WakeWordVoiceService.isWindowFocusedGlobal = false
     com.example.voice.WakeWordVoiceService.isForegroundHandsFreeClientActive = false

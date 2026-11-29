@@ -147,7 +147,31 @@ object SettingsSearchMatcher {
             id = "voice_output_persistence",
             title = "Voice & TTS, Cloud Voice Packs, Built-In Mic & Haptics",
             categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.NOTIFICATIONS, SettingsFilterCategory.STORAGE_LOGS),
-            keywords = "voice output tts voice feedback pitch deep natural bright speech rate unified neural cloud voice packs download preview voice haptic feedback wake word engine switch orion fenrir charon aoede puck kore google speech services install voice data download required test voice prefer built in mic bluetooth sco microphone routing volume auto stop recording duration session persistence cache"
+            keywords = "voice output tts voice feedback pitch 0.5x 2.0x deep natural bright speech rate unified neural cloud voice packs download preview voice haptic feedback speaking haptic wake word engine switch orion fenrir charon aoede puck kore google speech services install voice data download required test voice prefer built in mic bluetooth sco microphone routing volume auto stop recording duration session persistence cache"
+        ),
+        SettingsCardMetadata(
+            id = "offline_keyword_processing",
+            title = "Offline Processing (Local Keyword Detection)",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.NOTIFICATIONS),
+            keywords = "offline processing local keyword detection spotter network unavailable gemini offline mode"
+        ),
+        SettingsCardMetadata(
+            id = "background_sync_battery_throttle",
+            title = "Battery-Aware Background Sync Throttling",
+            categories = setOf(SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.NOTIFICATIONS),
+            keywords = "battery observer threshold 10% 20% 50% throttle background sync chrome sync bridge worker conservation interval"
+        ),
+        SettingsCardMetadata(
+            id = "permissions_and_notifications",
+            title = "Notification Permission & Reply Alerts",
+            categories = setOf(SettingsFilterCategory.NOTIFICATIONS, SettingsFilterCategory.VOICE_AUDIO),
+            keywords = "notification permission post_notifications android 13 active chat reply alerts reset ask permissions"
+        ),
+        SettingsCardMetadata(
+            id = "voice_gesture_tutorial_replay",
+            title = "Voice Gestures Interactive Tutorial",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
+            keywords = "voice gestures interactive tutorial onboarding walkthrough replay guide"
         ),
         SettingsCardMetadata(
             id = "studio_storage_limit",
@@ -189,7 +213,19 @@ object SettingsSearchMatcher {
             id = "waveform_theme",
             title = "Listening Waveform Visual Theme",
             categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
-            keywords = "listening waveform visual style theme indicator voice activation pulse line aurora ribbon harmonic bars spectrum dots tactical sonar"
+            keywords = "listening waveform visual style theme indicator voice activation pulse line aurora ribbon harmonic bars spectrum dots tactical sonar modern pulse classic wave minimalist glow"
+        ),
+        SettingsCardMetadata(
+            id = "listening_timeout",
+            title = "Listening Timeout",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
+            keywords = "listening timeout post wake active idle revert seconds duration slider 5 15 30 45 60"
+        ),
+        SettingsCardMetadata(
+            id = "gesture_control",
+            title = "Gesture Control",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY),
+            keywords = "gesture control proximity sensor hand mute immediate toggle switch assistant"
         ),
         SettingsCardMetadata(
             id = "adaptive_sampling",
@@ -428,6 +464,8 @@ object UiRoutingDiagnosticScanner {
             "settings_analytics_gateway_card" to "General Settings Analytics Dashboard Gateway Card",
             "settings_hardware_shortcuts_card" to "General Settings Hardware Keyboard Shortcut Card",
             "settings_waveform_theme_card" to "General Settings Waveform Visual Theme Card",
+            "settings_listening_timeout_slider_touch_target" to "General Settings Listening Timeout Slider (>= 48dp)",
+            "settings_gesture_control_switch" to "General Settings Gesture Control Proximity Mute Toggle (>= 48dp)",
             "settings_adaptive_sampling_card" to "General Settings Adaptive Sampling Card",
             "settings_wake_keyword_cloud_sync_card" to "General Settings Wake & Keyword Cloud Sync Card",
             "settings_voice_pitch_slider" to "General Settings Synthesized Voice Feedback Pitch Slider",

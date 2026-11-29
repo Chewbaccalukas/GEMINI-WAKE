@@ -456,6 +456,217 @@ object WakeWordRoutingEngine {
     }
 
     /**
+     * Structured result produced by [parseAndNavigateChatIntentFromWake] after detecting a wake word
+     * and parsing the user's spoken post-wake chat intent (custom chat voice shortcut, explicit
+     * chat-switch command, or fallback contextual chat target).
+     */
+    data class ParsedVoiceChatIntent(
+        val targetChat: ChatSession?,
+        val matchedShortcut: VoiceGestureShortcut? = null,
+        val matchedWakePhrase: String,
+        val remainingQuery: String? = null,
+        val startImmediateDictation: Boolean = false,
+        val routingReason: String,
+        val intentDispatched: Boolean = false
+    )
+
+    /**
+     * Evaluates a post-wake transcript from Android's voice recognition API ([android.speech.SpeechRecognizer])
+     * to resolve any custom chat shortcut ([VoiceGestureActionType.OPEN_CHAT_AND_DICTATE]), spoken chat
+     * switch intent (`"open Work Chat"`), or configured wake-word target, and programmatically navigates
+     * to that chat session (in-foreground via [onForegroundNavigate] or from background via [buildChatRoutingIntent]).
+     */
+    fun parseAndNavigateChatIntentFromWake(
+        context: Context,
+        rawTranscript: String,
+        matchedWakePhrase: String = "Hey Gemini",
+        chats: List<ChatSession>,
+        shortcuts: List<VoiceGestureShortcut> = VoiceGestureManager.shortcuts.value,
+        customWakeWords: Collection<String> = emptyList(),
+        chatCategoryMap: Map<Long, String> = emptyMap(),
+        chatPriorityMap: Map<Long, com.example.util.ChatPriorityLevel> = emptyMap(),
+        configuredWakeWords: List<WakeWord> = emptyList(),
+        dispatchNavigation: Boolean = true,
+        isAppForegrounded: Boolean = WakeWordVoiceService.isMainActivityInForeground || WakeWordVoiceService.isWindowFocusedGlobal,
+        onForegroundNavigate: ((ChatSession, String?, Boolean) -> Unit)? = null
+    ): ParsedVoiceChatIntent {
+        val activeChats = chats.filter { !it.isDeleted }
+        if (activeChats.isEmpty()) {
+            return ParsedVoiceChatIntent(
+                targetChat = null,
+                matchedWakePhrase = matchedWakePhrase,
+                routingReason = "No active chats available for voice intent routing"
+            )
+        }
+
+        val wakeCandidates = (customWakeWords + GENERIC_WAKE_PHRASES + listOf(matchedWakePhrase))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+
+        val strippedAfterWake = AudioCommandSanitizer.stripWakeWordTrigger(
+            rawText = rawTranscript,
+            customWakeWords = wakeCandidates
+        ).trim().ifBlank { rawTranscript.trim() }
+
+        val normalizedPostWake = strippedAfterWake.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        // 1. Custom Voice Shortcuts bound to specific chat threads (OPEN_CHAT_AND_DICTATE)
+        val matchedChatShortcut = if (VoiceGestureManager.isMasterEnabled.value) {
+            shortcuts
+                .filter {
+                    it.isEnabled &&
+                        it.actionType == VoiceGestureActionType.OPEN_CHAT_AND_DICTATE &&
+                        it.triggerPhrase.isNotBlank()
+                }
+                .sortedByDescending { it.triggerPhrase.trim().length }
+                .firstOrNull { sc ->
+                    val triggerNorm = sc.triggerPhrase.lowercase(Locale.ROOT)
+                        .replace(Regex("[^a-z0-9\\s]"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                    triggerNorm.isNotBlank() && (
+                        normalizedPostWake == triggerNorm ||
+                            normalizedPostWake.startsWith("$triggerNorm ") ||
+                            normalizedPostWake.contains(triggerNorm)
+                        )
+                }
+        } else {
+            null
+        }
+
+        if (matchedChatShortcut != null) {
+            val resolvedChat = matchedChatShortcut.targetChatId?.let { targetId ->
+                activeChats.firstOrNull { it.id == targetId }
+            } ?: matchedChatShortcut.targetChatTitle?.let { targetTitle ->
+                activeChats.firstOrNull { it.title.equals(targetTitle.trim(), ignoreCase = true) }
+            } ?: resolveFallbackChat(activeChats, chatPriorityMap)
+
+            val trailingAfterShortcut = normalizedPostWake
+                .removePrefix(
+                    matchedChatShortcut.triggerPhrase.lowercase(Locale.ROOT)
+                        .replace(Regex("[^a-z0-9\\s]"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                )
+                .trim()
+                .takeIf { it.isNotBlank() }
+
+            val startDictation = trailingAfterShortcut == null
+            var dispatched = false
+            if (dispatchNavigation) {
+                if (isAppForegrounded && onForegroundNavigate != null) {
+                    onForegroundNavigate(resolvedChat, trailingAfterShortcut, startDictation)
+                    dispatched = true
+                } else {
+                    val navIntent = buildChatRoutingIntent(
+                        context = context,
+                        targetChatId = resolvedChat.id,
+                        matchedPhrase = matchedWakePhrase,
+                        initialQuery = trailingAfterShortcut,
+                        autoStartListening = startDictation
+                    )
+                    dispatched = runCatching {
+                        context.startActivity(navIntent)
+                        true
+                    }.getOrDefault(false)
+                }
+            }
+            return ParsedVoiceChatIntent(
+                targetChat = resolvedChat,
+                matchedShortcut = matchedChatShortcut,
+                matchedWakePhrase = matchedWakePhrase,
+                remainingQuery = trailingAfterShortcut,
+                startImmediateDictation = startDictation,
+                routingReason = "Custom voice shortcut \"${matchedChatShortcut.triggerPhrase}\" -> ${resolvedChat.title}",
+                intentDispatched = dispatched
+            )
+        }
+
+        // 2. Spoken chat-switch / open-chat command ("Hey Gemini, switch to Work Chat")
+        val explicitChatSwitchTarget = parseSpokenChatSwitchOrOpenCommand(
+            rawTranscript = strippedAfterWake,
+            chats = activeChats,
+            customWakeWords = wakeCandidates,
+            chatCategoryMap = chatCategoryMap,
+            chatPriorityMap = chatPriorityMap
+        )
+        if (explicitChatSwitchTarget != null) {
+            var dispatched = false
+            if (dispatchNavigation) {
+                if (isAppForegrounded && onForegroundNavigate != null) {
+                    onForegroundNavigate(explicitChatSwitchTarget, null, true)
+                    dispatched = true
+                } else {
+                    val navIntent = buildChatRoutingIntent(
+                        context = context,
+                        targetChatId = explicitChatSwitchTarget.id,
+                        matchedPhrase = matchedWakePhrase,
+                        initialQuery = null,
+                        autoStartListening = true
+                    )
+                    dispatched = runCatching {
+                        context.startActivity(navIntent)
+                        true
+                    }.getOrDefault(false)
+                }
+            }
+            return ParsedVoiceChatIntent(
+                targetChat = explicitChatSwitchTarget,
+                matchedWakePhrase = matchedWakePhrase,
+                remainingQuery = null,
+                startImmediateDictation = true,
+                routingReason = "Spoken chat intent -> ${explicitChatSwitchTarget.title}",
+                intentDispatched = dispatched
+            )
+        }
+
+        // 3. Fallback to general wake routing engine
+        val decision = resolveTargetChatForWakeWord(
+            spokenWakePhrase = matchedWakePhrase,
+            chats = activeChats,
+            configuredWakeWords = configuredWakeWords,
+            chatCategoryMap = chatCategoryMap,
+            chatPriorityMap = chatPriorityMap,
+            spokenContextOrTranscript = strippedAfterWake
+        )
+        val fallbackTarget = decision?.targetChat ?: resolveFallbackChat(activeChats, chatPriorityMap)
+        val remainingQuery = strippedAfterWake
+            .takeIf { it.isNotBlank() && !it.equals(matchedWakePhrase, ignoreCase = true) }
+        val startDictation = remainingQuery == null
+        var dispatched = false
+        if (dispatchNavigation) {
+            if (isAppForegrounded && onForegroundNavigate != null) {
+                onForegroundNavigate(fallbackTarget, remainingQuery, startDictation)
+                dispatched = true
+            } else {
+                val navIntent = buildChatRoutingIntent(
+                    context = context,
+                    targetChatId = fallbackTarget.id,
+                    matchedPhrase = matchedWakePhrase,
+                    initialQuery = remainingQuery,
+                    autoStartListening = startDictation
+                )
+                dispatched = runCatching {
+                    context.startActivity(navIntent)
+                    true
+                }.getOrDefault(false)
+            }
+        }
+        return ParsedVoiceChatIntent(
+            targetChat = fallbackTarget,
+            matchedWakePhrase = matchedWakePhrase,
+            remainingQuery = remainingQuery,
+            startImmediateDictation = startDictation,
+            routingReason = decision?.routingReason ?: "Fallback default chat",
+            intentDispatched = dispatched
+        )
+    }
+
+    /**
      * Resolves the best target chat and contextual suggestions when [spokenWakePhrase] is detected.
      *
      * Priority order:

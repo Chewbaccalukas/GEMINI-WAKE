@@ -74,20 +74,36 @@ class BridgeSyncWorker(
         const val FALLBACK_THREAD_USER_ID = "note20_5g_user"
         const val DEFAULT_SYNC_THREAD_ID = "multi_gemini_sync"
 
-        fun enqueueOneTimeSync(context: Context) {
+        fun enqueueOneTimeSync(
+            context: Context,
+            respectBatteryThrottle: Boolean = true
+        ) {
             runCatching {
+                val appCtx = context.applicationContext ?: context
+                val batteryState = com.example.voice.BatterySaverMonitorWorker.refreshBatterySaverStatus(appCtx)
+                val delayMinutes = if (respectBatteryThrottle && !batteryState.isCharging) {
+                    when (batteryState.syncThrottleTier) {
+                        com.example.voice.SyncThrottleTier.DEEP_CONSERVATION_120M -> 30L
+                        com.example.voice.SyncThrottleTier.THROTTLED_60M -> 15L
+                        com.example.voice.SyncThrottleTier.NORMAL_15M -> 0L
+                    }
+                } else {
+                    0L
+                }
                 val constraints = Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()
-                val request = OneTimeWorkRequestBuilder<BridgeSyncWorker>()
+                val builder = OneTimeWorkRequestBuilder<BridgeSyncWorker>()
                     .setConstraints(constraints)
                     .addTag(WM02_TAG)
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
-                    .build()
-                WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                if (delayMinutes > 0L) {
+                    builder.setInitialDelay(delayMinutes, TimeUnit.MINUTES)
+                }
+                WorkManager.getInstance(appCtx).enqueueUniqueWork(
                     UNIQUE_WORK_NAME,
                     ExistingWorkPolicy.REPLACE,
-                    request
+                    builder.build()
                 )
             }.onFailure { e ->
                 Log.w(TAG, "$WM02_TAG WorkManager enqueue skipped: ${e.message}")

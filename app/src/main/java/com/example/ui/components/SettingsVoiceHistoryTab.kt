@@ -316,6 +316,7 @@ fun SettingsVoiceHistoryTabContent(
     globalSearchQuery: String = "",
     selectedCategory: SettingsFilterCategory = SettingsFilterCategory.ALL,
     onResetGlobalFilter: (() -> Unit)? = null,
+    onRetriggerWakeEvent: ((VoiceInteractionLogEntry) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1070,16 +1071,53 @@ fun SettingsVoiceHistoryTabContent(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                         )
 
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    if (onRetriggerWakeEvent != null) {
+                                        onRetriggerWakeEvent(entry)
+                                    } else {
+                                        com.example.voice.WakeWordVoiceService.simulateWakeWordDetectionFlow(
+                                            context = context,
+                                            wakePhraseOverride = entry.detectedWakePhrase,
+                                            configuredWakeWords = configuredWakeWords,
+                                            dispatchToDetectionCallbacks = true
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            "Re-triggered \"${entry.detectedWakePhrase}\"",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_voice_history_retrigger_$index")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Re-trigger Wake Event",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Re-trigger",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+
                             if (resolvedTargetChatId != null) {
                                 FilledTonalButton(
                                     onClick = { onOpenChat(resolvedTargetChatId) },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                         .minimumInteractiveComponentSize()
                                         .testTag("settings_voice_history_open_chat_$index")
                                 ) {
@@ -1094,7 +1132,6 @@ fun SettingsVoiceHistoryTabContent(
                                         style = MaterialTheme.typography.labelMedium
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(8.dp))
                             }
 
                             OutlinedButton(
@@ -1107,6 +1144,7 @@ fun SettingsVoiceHistoryTabContent(
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     .minimumInteractiveComponentSize()
                                     .testTag("settings_voice_history_copy_item_$index")
                             ) {

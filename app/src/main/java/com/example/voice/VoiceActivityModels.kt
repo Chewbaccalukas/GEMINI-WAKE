@@ -104,7 +104,8 @@ object VoiceActivityStateResolver {
         recentErrorLabel: String? = null,
         isReconnectingHint: Boolean = false,
         rmsDb: Float = 0f,
-        pendingConfirmation: PendingDictionaryConfirmation? = null
+        pendingConfirmation: PendingDictionaryConfirmation? = null,
+        isOfflineProcessingMode: Boolean = false
     ): VoiceActivityIndicatorState {
         val isConnected = networkState.isConnected
         val activelyCapturing = !isSleepMode && !lowPowerModeEnabled && (
@@ -124,11 +125,11 @@ object VoiceActivityStateResolver {
                 VoiceActivityPhase.PROCESSING
             }
 
-            !recentErrorLabel.isNullOrBlank() && !activelyCapturing && (isHandsFreeActive || isInChatDictationActive) -> {
+            !isOfflineProcessingMode && !recentErrorLabel.isNullOrBlank() && !activelyCapturing && (isHandsFreeActive || isInChatDictationActive) -> {
                 VoiceActivityPhase.ERROR_OFFLINE
             }
 
-            !isConnected && (isHandsFreeActive || activelyCapturing || isInChatDictationActive) -> {
+            !isOfflineProcessingMode && !isConnected && (isHandsFreeActive || activelyCapturing || isInChatDictationActive) -> {
                 if (isReconnectingHint || serviceState.phase == ServiceRecognitionPhase.RECONNECTING) {
                     VoiceActivityPhase.RECONNECTING
                 } else {
@@ -173,6 +174,7 @@ object VoiceActivityStateResolver {
             phase == VoiceActivityPhase.PROCESSING -> "Processing speech"
             phase == VoiceActivityPhase.RECONNECTING -> serviceState.statusMessage.ifBlank { "Recovering mic session" }
             phase == VoiceActivityPhase.LISTENING && (isInChatDictationActive || serviceState.isDictating) -> "Active dictation"
+            phase == VoiceActivityPhase.LISTENING && !isConnected && isOfflineProcessingMode -> "Offline local keyword detection"
             phase == VoiceActivityPhase.LISTENING -> "Mic live"
             isSleepMode -> "Sleep mode"
             lowPowerModeEnabled -> "Low power standby"
@@ -202,12 +204,13 @@ object VoiceActivityStateResolver {
         audioRmsDb: Float = 0f,
         recentErrorLabel: String? = null,
         isReconnectingHint: Boolean = false,
-        pendingConfirmation: PendingDictionaryConfirmation? = null
+        pendingConfirmation: PendingDictionaryConfirmation? = null,
+        isOfflineProcessingMode: Boolean = false
     ): VoiceActivityIndicatorState {
         val phase = when {
             pendingConfirmation != null || isProcessing -> VoiceActivityPhase.PROCESSING
-            !recentErrorLabel.isNullOrBlank() && !isListening -> VoiceActivityPhase.ERROR_OFFLINE
-            !isNetworkConnected && (isHandsFreeEnabled || isListening) -> VoiceActivityPhase.ERROR_OFFLINE
+            !isOfflineProcessingMode && !recentErrorLabel.isNullOrBlank() && !isListening -> VoiceActivityPhase.ERROR_OFFLINE
+            !isOfflineProcessingMode && !isNetworkConnected && (isHandsFreeEnabled || isListening) -> VoiceActivityPhase.ERROR_OFFLINE
             isReconnectingHint -> VoiceActivityPhase.RECONNECTING
             isSleepMode -> VoiceActivityPhase.PAUSED
             isListening -> VoiceActivityPhase.LISTENING
@@ -215,7 +218,11 @@ object VoiceActivityStateResolver {
             else -> VoiceActivityPhase.PAUSED
         }
         val detail = when (phase) {
-            VoiceActivityPhase.LISTENING -> "Mic live"
+            VoiceActivityPhase.LISTENING -> if (!isNetworkConnected && isOfflineProcessingMode) {
+                "Offline local keyword detection"
+            } else {
+                "Mic live"
+            }
             VoiceActivityPhase.PROCESSING -> "Processing speech"
             VoiceActivityPhase.RECONNECTING -> "Recovering mic session"
             VoiceActivityPhase.ERROR_OFFLINE -> recentErrorLabel ?: "Network disconnected"

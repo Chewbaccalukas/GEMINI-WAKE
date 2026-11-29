@@ -136,6 +136,7 @@ fun SettingsDiagnosticsTabContent(
     globalSearchQuery: String = "",
     selectedCategory: SettingsFilterCategory = SettingsFilterCategory.ALL,
     onResetGlobalFilter: (() -> Unit)? = null,
+    availableChats: List<com.example.data.model.ChatSession> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -351,6 +352,7 @@ fun SettingsDiagnosticsTabContent(
     ) {
         item(key = "voice_gesture_settings_card") {
             VoiceGestureSettingsCard(
+                availableChats = availableChats,
                 modifier = Modifier.testTag("settings_voice_gesture_settings_card")
             )
         }
@@ -2516,7 +2518,7 @@ object DiagnosticsUnifiedLogExporter {
             val srTraceEntries = SpeechRecognitionCoordinator.getLatestSrTraceRingBufferSnapshot()
             if (srTraceEntries.isNotEmpty()) {
                 appendLine("--- [SR-Trace] Ring Buffer (${srTraceEntries.size}/${SpeechRecognitionCoordinator.MAX_DIAGNOSTIC_REPORT_ENTRIES}) ---")
-                srTraceEntries.takeLast(50).forEachIndexed { idx, traceLine ->
+                srTraceEntries.forEachIndexed { idx, traceLine ->
                     appendLine("  #${idx + 1} $traceLine")
                 }
             }

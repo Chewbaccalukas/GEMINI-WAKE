@@ -40,15 +40,23 @@ object VoiceActionCommandRouter {
 
         // 0. Customizable Voice Gestures (intercepted on final recognized transcripts before LLM dispatch)
         if (VoiceGestureManager.isMasterEnabled.value) {
-            for (shortcut in VoiceGestureManager.shortcuts.value) {
-                if (shortcut.isEnabled && shortcut.triggerPhrase.isNotBlank()) {
-                    val triggerLower = shortcut.triggerPhrase.lowercase(Locale.US)
-                    if (lower == triggerLower || lower.contains(triggerLower)) {
-                        return VoiceActionCommandAction.VoiceGestureTrigger(
-                            shortcut = shortcut,
-                            rawTranscript = trimmed
-                        )
-                    }
+            val cleanedWithoutWake = lower
+                .replace(Regex("^(?:hey|ok|okay|hi)\\s+(?:gemini|gemi)\\b[,:\\s.!?-]*"), "")
+                .trim()
+                .ifBlank { lower }
+            val activeShortcuts = VoiceGestureManager.shortcuts.value
+                .filter { it.isEnabled && it.triggerPhrase.isNotBlank() }
+                .sortedByDescending { it.triggerPhrase.length }
+            for (shortcut in activeShortcuts) {
+                val triggerLower = shortcut.triggerPhrase.trim().lowercase(Locale.US)
+                if (lower == triggerLower ||
+                    cleanedWithoutWake == triggerLower ||
+                    lower.contains(triggerLower)
+                ) {
+                    return VoiceActionCommandAction.VoiceGestureTrigger(
+                        shortcut = shortcut,
+                        rawTranscript = trimmed
+                    )
                 }
             }
         }

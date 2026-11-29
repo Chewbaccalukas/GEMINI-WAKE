@@ -165,65 +165,6 @@ import com.example.util.NetworkConnectionState
 import com.example.util.VoiceCommandHistoryEntry
 import com.example.util.WebLinkHistoryEntry
 
-@Composable
-fun CompactSettingRow(
-    title: String,
-    description: String? = null,
-    icon: ImageVector,
-    isChecked: Boolean,
-    onToggle: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            if (description != null) {
-                Text(description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Switch(
-            checked = isChecked,
-            onCheckedChange = onToggle,
-            modifier = Modifier.scale(0.8f)
-        )
-    }
-}
-
-@Composable
-fun CollapsibleSection(
-    title: String,
-    icon: ImageVector,
-    content: @Composable () -> Unit
-) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null,
-                modifier = Modifier.rotate(if (expanded) 180f else 0f))
-        }
-        AnimatedVisibility(visible = expanded) {
-            Column {
-                content()
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
@@ -916,32 +857,6 @@ fun HomeScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Wake Radar Panel") },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Hearing,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        toggleWakeRadarAction()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Analytics & Cloud Drawer") },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Tune,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        toggleAnalyticsDrawerAction()
-                                    }
-                                )
-                                DropdownMenuItem(
                                     text = { Text("Custom Wake Word Studio") },
                                     leadingIcon = {
                                         Icon(
@@ -1041,57 +956,6 @@ fun HomeScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = {
-                                        Text(if (isNexusTabVisible) "Hide Nexus Workspace Tab" else "Show Nexus Workspace Tab")
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Workspaces,
-                                            contentDescription = null,
-                                            tint = if (isNexusTabVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("home_menu_toggle_nexus_tab"),
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        com.example.util.AppSettingsManager.setNexusTabVisible(context, !isNexusTabVisible)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(if (isChatProfileTabVisible) "Hide Chat Profile Tab" else "Show Chat Profile Tab")
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Star,
-                                            contentDescription = null,
-                                            tint = if (isChatProfileTabVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("home_menu_toggle_profile_tab"),
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        com.example.util.AppSettingsManager.setChatProfileTabVisible(context, !isChatProfileTabVisible)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(if (isChatProfileTabPinned) "Unpin Chat Profile Tab (Auto-Hide)" else "Pin Chat Profile Tab Open")
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (isChatProfileTabPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
-                                            contentDescription = null,
-                                            tint = if (isChatProfileTabPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("home_menu_pin_profile_tab"),
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        com.example.util.AppSettingsManager.setChatProfileTabPinned(context, !isChatProfileTabPinned)
-                                    }
-                                )
-                                DropdownMenuItem(
                                     text = { Text("Gemini Control Sheet") },
                                     leadingIcon = {
                                         Icon(
@@ -1152,39 +1016,19 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f, fill = false),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                com.example.ui.components.TopBarVoiceActivityBadge(
-                                    activityState = effectiveHomeActivityState,
-                                    onToggleListening = {
-                                        if (onToggleActivityListening != null) {
-                                            onToggleActivityListening()
-                                        } else {
-                                            onToggleListening()
-                                        }
-                                    },
-                                    onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
-                                    onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
-                                    testTag = "home_top_bar_voice_activity_badge"
-                                )
-                                com.example.ui.components.TopBarSyncModeStatusIndicator(
-                                    isOfflineCacheMode = effectiveOfflineCacheMode,
-                                    pendingQueuedCount = pendingOfflineSyncCount,
-                                    onToggleMode = {
-                                        if (onToggleOfflineQuestQueueing != null) {
-                                            onToggleOfflineQuestQueueing()
-                                        } else {
-                                            val next = !effectiveOfflineCacheMode
-                                            com.example.util.AppSettingsManager.setOfflineQuestQueueingEnabled(context, next)
-                                            com.example.game.AdventureEngine.playSyncModeSwitchHaptic(context, next)
-                                        }
-                                    },
-                                    testTag = "top_bar_sync_mode_indicator"
-                                )
-                            }
+                            com.example.ui.components.TopBarVoiceActivityBadge(
+                                activityState = effectiveHomeActivityState,
+                                onToggleListening = {
+                                    if (onToggleActivityListening != null) {
+                                        onToggleActivityListening()
+                                    } else {
+                                        onToggleListening()
+                                    }
+                                },
+                                onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
+                                onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
+                                testTag = "home_top_bar_voice_activity_badge"
+                            )
                             com.example.ui.components.CollapsibleSyncNowPill(
                                 isFlushing = isCloudSyncFlushing,
                                 onFlush = onFlushToCloud,

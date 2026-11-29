@@ -222,7 +222,9 @@ class MainViewModel(
     val streamingVoicePlayer: com.example.voice.StreamingVoicePlayer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         isStreamingVoicePlayerInitialized = true
         com.example.voice.StreamingVoicePlayer(scope = viewModelScope).apply {
+            attachContext(application)
             setVolume(_assistantVoiceVolume.value)
+            setPlaybackPitch(com.example.util.AppSettingsManager.getTtsSpeechPitch(application))
             onPlaybackCompleted = {
                 completeVoiceTurnAndRearmIfIdle("post_orion_hands_free_rearm")
             }
@@ -250,6 +252,18 @@ class MainViewModel(
 
     val isTtsSpeaking: StateFlow<Boolean>
         get() = textToSpeechManager.isSpeaking
+    @Volatile
+    internal var isProximityGestureControllerInitialized: Boolean = false
+    val proximityGestureController: com.example.voice.ProximityGestureController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        isProximityGestureControllerInitialized = true
+        com.example.voice.ProximityGestureController(
+            context = getApplication(),
+            onProximityMuteTriggered = {
+                muteAssistantImmediatelyByProximityGesture()
+            }
+        )
+    }
+    internal var postWakeListeningTimeoutJob: Job? = null
     val chromeBridge: ChromeAppBridge by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         ChromeAppBridge(application)
     }
@@ -869,6 +883,12 @@ class MainViewModel(
                     isDictationSegment = isDictationSegment,
                     stabilizationSource = stabilizationSource
                 )
+            },
+            postWakeListeningTimeoutMsProvider = {
+                AppSettingsManager.getPostWakeListeningTimeoutMs(getApplication())
+            },
+            onPostWakeListeningTimeoutRevertedToIdle = {
+                handlePostWakeListeningTimeoutIdle()
             }
         )
     }
@@ -914,14 +934,20 @@ class MainViewModel(
         ) { svcState, loopState, handsFree, wmListening, srListening ->
             Tuple5(svcState, loopState, handsFree, wmListening, srListening)
         }
+        val networkAndOfflineFlow = combine(
+            networkStatusTracker.networkState,
+            _geminiProcessingMode
+        ) { netState, procMode ->
+            netState to (procMode == com.example.util.GeminiProcessingMode.OFFLINE)
+        }
         val modeStateFlow = combine(
-            _isGenerating,
+            isGenerating,
             _isSleepMode,
             lowPowerModeEnabled,
             _isInChatDictationActive,
-            networkStatusTracker.networkState
-        ) { generating, sleeping, lowPower, dictating, netState ->
-            Tuple5(generating, sleeping, lowPower, dictating, netState)
+            networkAndOfflineFlow
+        ) { generating, sleeping, lowPower, dictating, netOfflinePair ->
+            Tuple5(generating, sleeping, lowPower, dictating, netOfflinePair)
         }
         val healthStateFlow = combine(
             _recentVoiceErrorLabel,
@@ -942,11 +968,12 @@ class MainViewModel(
                 isSleepMode = mode.second,
                 lowPowerModeEnabled = mode.third,
                 isInChatDictationActive = mode.fourth,
-                networkState = mode.fifth,
+                networkState = mode.fifth.first,
                 recentErrorLabel = health.first,
                 isReconnectingHint = health.second,
                 rmsDb = health.third,
-                pendingConfirmation = health.fourth
+                pendingConfirmation = health.fourth,
+                isOfflineProcessingMode = mode.fifth.second
             )
         }.stateIn(
             scope = viewModelScope,
@@ -1527,6 +1554,29 @@ class MainViewModel(
     fun onAppResumed() {
         isActivityResumed = true
         syncClipboardNow("activity_on_resume")
+        if (AppSettingsManager.isProximityGestureMuteEnabled(getApplication()) || isProximityGestureControllerInitialized) {
+            proximityGestureController.refreshMonitoringState()
+        }
+    }
+
+    fun muteAssistantImmediatelyByProximityGesture() {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            if (isExoPlayerInitialized && exoPlayer.isPlaying) {
+                runCatching { exoPlayer.pause() }
+                _isAudioTrackPlaying.value = false
+                releaseExoPlaybackLease("proximity_gesture_mute")
+            }
+            if (isStreamingVoicePlayerInitialized) {
+                streamingVoicePlayer.stop()
+            }
+            if (isTextToSpeechManagerInitialized) {
+                textToSpeechManager.bargeInAndStop()
+            }
+            setVoiceEngineMode(com.example.voice.VoiceEngineMode.MUTED)
+            if (isWakeWordManagerInitialized) {
+                wakeWordManager.setStatusMessage("Assistant muted immediately via proximity gesture")
+            }
+        }
     }
 
     internal val _stagedPastedText = MutableStateFlow<String?>(null)
@@ -1979,6 +2029,17 @@ class MainViewModel(
             loadMessagesForChat = { chatId -> messageRepository.getMessagesForChatSync(chatId) },
             resolveChatIdForMessage = { messageId -> messageRepository.getMessageByIdSync(messageId)?.chatId }
         )
+        viewModelScope.launch {
+            AppSettingsManager.proximityGestureMuteEnabledState.collect { enabled ->
+                if (enabled) {
+                    if (isActivityResumed || isAppInForeground) {
+                        proximityGestureController.startMonitoring()
+                    }
+                } else if (isProximityGestureControllerInitialized) {
+                    proximityGestureController.stopMonitoring()
+                }
+            }
+        }
     }
 
     override fun onCleared() {
@@ -1994,7 +2055,11 @@ class MainViewModel(
         windowFocusDebounceJob?.cancel()
         wakeHandoffAutoHideJob?.cancel()
         wakeHandoffWatchdogJob?.cancel()
+        postWakeListeningTimeoutJob?.cancel()
         dictionaryConfirmationJob?.cancel()
+        if (isProximityGestureControllerInitialized) {
+            runCatching { proximityGestureController.stopMonitoring() }
+        }
         nonAuditoryNavigationGate.dispose()
         com.example.voice.AudioStateMediator.setNonAuditoryNavigationGateActive(false)
         audioSleepTimerJob?.cancel()

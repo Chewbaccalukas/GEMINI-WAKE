@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
@@ -444,6 +445,9 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
             composeTestRule.waitForIdle()
 
             // 1. Open dedicated Wake Word & Sensitivity screen from Settings gateway and verify Sensitivity, Preset chips, and Alias controls
+            composeTestRule.onNodeWithTag("settings_lazy_column")
+                .performScrollToKey("settings_wake_word_gateway_item")
+            composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("settings_open_wake_word_settings_button").performClick()
             composeTestRule.waitForIdle()
 
@@ -508,8 +512,8 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
 
     @Test
     fun invariants_version34PackageRoomSchema29AndZeroProhibitedPermissionsIntact() {
-        assertEquals(67, BuildConfig.VERSION_CODE)
-        assertEquals("67.0", BuildConfig.VERSION_NAME)
+        assertEquals(68, BuildConfig.VERSION_CODE)
+        assertEquals("68.0", BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
 
         val memDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)

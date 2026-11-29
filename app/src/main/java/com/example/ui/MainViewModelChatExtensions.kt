@@ -362,13 +362,7 @@ fun MainViewModel.resolveChatForScreen(chatId: Long): ChatSession? {
         cachedActiveChatSession = it
         return it
     }
-    wakeWordManager.getActiveChats().firstOrNull { it.id == chatId }?.let {
-        cachedActiveChatSession = it
-        return it
-    }
-    return runCatching {
-        kotlinx.coroutines.runBlocking { repository.getChatByIdSync(chatId) }
-    }.getOrNull()?.also {
+    return wakeWordManager.getActiveChats().firstOrNull { it.id == chatId }?.also {
         cachedActiveChatSession = it
     }
 }

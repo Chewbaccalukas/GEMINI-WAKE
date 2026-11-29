@@ -113,8 +113,8 @@ class BuildConfigVersionValidationTest {
     @Test
     fun buildConfigConstants_reportVersion37_0_packageId_andRoomSchema29() {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(67, BuildConfig.VERSION_CODE)
-        assertEquals("67.0", BuildConfig.VERSION_NAME)
+        assertEquals(68, BuildConfig.VERSION_CODE)
+        assertEquals("68.0", BuildConfig.VERSION_NAME)
         assertTrue(BuildConfig.BUILD_TYPE.isNotBlank())
 
         val memDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
@@ -154,12 +154,12 @@ class BuildConfigVersionValidationTest {
             }
             composeTestRule.waitForIdle()
 
-            // 1. Scroll LazyColumn to Play Store Readiness card (below 60m telemetry & packet flow cards) and verify v67.0 (versionCode 67)
+            // 1. Scroll LazyColumn to Play Store Readiness card (below 60m telemetry & packet flow cards) and verify v68.0 (versionCode 68)
             composeTestRule.onNodeWithTag("settings_diagnostics_tab_content")
                 .performScrollToKey("diagnostics_play_store_readiness_card")
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("diagnostics_play_store_version_text")
-                .assertTextContains("Version: 67.0 (versionCode 67)", substring = true)
+                .assertTextContains("Version: 68.0 (versionCode 68)", substring = true)
 
             // 2. Scroll LazyColumn to the Session & SpeechRecognizer Diagnostic Logs card
             composeTestRule.onNodeWithTag("settings_diagnostics_tab_content")
@@ -176,7 +176,7 @@ class BuildConfigVersionValidationTest {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
             assertTrue("Clipboard must contain unified report header", clipText.contains("=== GEMI UNIFIED DIAGNOSTIC LOG REPORT ==="))
-            assertTrue("Clipboard must contain version 67.0 (versionCode 67)", clipText.contains("Version: 67.0 (versionCode 67)"))
+            assertTrue("Clipboard must contain version 68.0 (versionCode 68)", clipText.contains("Version: 68.0 (versionCode 68)"))
             assertTrue("Clipboard must contain session section", clipText.contains("Active Chats: 3"))
             assertTrue("Clipboard must contain SR trace breadcrumb", clipText.contains("CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP"))
 
@@ -197,7 +197,7 @@ class BuildConfigVersionValidationTest {
             assertTrue("Saved diagnostic snapshot file must exist", savedFile.exists())
             val savedText = savedFile.readText()
             assertTrue(savedText.contains("Application ID: com.aistudio.geminiwake.vztrkq"))
-            assertTrue(savedText.contains("Version: 67.0 (versionCode 67)"))
+            assertTrue(savedText.contains("Version: 68.0 (versionCode 68)"))
             assertTrue(savedText.contains("CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP"))
 
             // 4. Share Log button dispatches ACTION_CHOOSER wrapping ACTION_SEND with plain-text & FileProvider stream
@@ -215,7 +215,7 @@ class BuildConfigVersionValidationTest {
             assertNotNull("Chooser must wrap ACTION_SEND intent", wrappedSend)
             assertEquals(Intent.ACTION_SEND, wrappedSend?.action)
             val sharedBody = wrappedSend?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-            assertTrue(sharedBody.contains("Version: 67.0 (versionCode 67)"))
+            assertTrue(sharedBody.contains("Version: 68.0 (versionCode 68)"))
             assertTrue(sharedBody.contains("CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP"))
         } finally {
             activityController.pause().stop().destroy()
@@ -259,6 +259,9 @@ class BuildConfigVersionValidationTest {
             composeTestRule.waitForIdle()
 
             // 1. General Settings exposes single Wake Word & Sensitivity gateway card and purges duplicate wake cards
+            composeTestRule.onNodeWithTag("settings_lazy_column")
+                .performScrollToKey("settings_wake_word_gateway_item")
+            composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("settings_open_wake_word_settings_card").assertIsDisplayed()
             composeTestRule.onNodeWithTag("settings_open_wake_word_settings_button").assertIsDisplayed()
             assertEquals(
@@ -296,6 +299,9 @@ class BuildConfigVersionValidationTest {
 
             // 3. Tap back button -> returns cleanly to General Settings
             composeTestRule.onNodeWithTag("wake_word_settings_back_button").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("settings_lazy_column")
+                .performScrollToKey("settings_wake_word_gateway_item")
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("settings_open_wake_word_settings_card").assertIsDisplayed()
         } finally {

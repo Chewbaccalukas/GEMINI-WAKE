@@ -271,7 +271,13 @@ fun SettingsScreen(
     onInstallKeywordPresets: (() -> Unit)? = null,
     onEvaluateKeywordDryRun: ((String) -> com.example.voice.KeywordDictionaryEvaluationResult)? = null,
     onClearKeywordLogs: (() -> Unit)? = null,
-    onSaveCustomWakeWordAssociation: ((phrase: String, targetChatId: Long?) -> Unit)? = null
+    onSaveCustomWakeWordAssociation: ((phrase: String, targetChatId: Long?) -> Unit)? = null,
+    notifyActiveChatReplies: Boolean? = null,
+    onToggleNotifyActiveChatReplies: ((Boolean) -> Unit)? = null,
+    permissionsResetCount: Int = 0,
+    onResetPermissions: (() -> Unit)? = null,
+    onRetriggerWakeEvent: ((com.example.voice.VoiceInteractionLogEntry) -> Unit)? = null,
+    onReplayVoiceGestureTutorial: (() -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -624,21 +630,6 @@ fun SettingsScreen(
                         },
                         testTag = "settings_top_bar_voice_activity_badge"
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    com.example.ui.components.TopBarSyncModeStatusIndicator(
-                        isOfflineCacheMode = effectiveOfflineQueueing,
-                        pendingQueuedCount = pendingOfflineSyncCount,
-                        onToggleMode = {
-                            val next = !effectiveOfflineQueueing
-                            if (onToggleOfflineQuestQueueing != null) {
-                                onToggleOfflineQuestQueueing(next)
-                            } else {
-                                com.example.util.AppSettingsManager.setOfflineQuestQueueingEnabled(context, next)
-                                com.example.game.AdventureEngine.playSyncModeSwitchHaptic(context, next)
-                            }
-                        },
-                        testTag = "settings_top_bar_sync_mode_indicator"
-                    )
                     com.example.ui.components.TopBarClockTrackerDrawerButton()
                     IconButton(
                         onClick = {
@@ -782,6 +773,7 @@ fun SettingsScreen(
                             fallbackWakeWordLogs = wakeWordLogs,
                             availableChats = chats,
                             onOpenChat = onOpenChat,
+                            onRetriggerWakeEvent = onRetriggerWakeEvent,
                             onClearVoiceHistory = {
                                 if (onClearVoiceHistory != null) {
                                     onClearVoiceHistory()
@@ -824,6 +816,7 @@ fun SettingsScreen(
                                 localSimulationReport = report
                             },
                             activeSimulationReport = activeSimulationReport,
+                            availableChats = chats,
                             globalSearchQuery = settingsSearchQuery,
                             selectedCategory = selectedFilterCategory,
                             onResetGlobalFilter = resetSettingsSearchAndCategory,
@@ -1058,14 +1051,6 @@ fun SettingsScreen(
                             }
                         }
 
-                        if (matchesGeneral("analytics_gateway", "")) {
-                            item(key = "settings_analytics_gateway_item") {
-                                com.example.ui.components.AnalyticsDashboardGatewayCard(
-                                    onOpenAnalyticsDashboard = onOpenAnalyticsDashboard
-                                )
-                            }
-                        }
-
                         // Dedicated Wake Word & Voice Sensitivity Gateway Card (Replaces all duplicate wake/sensitivity/routing/trigger cards)
                         if (matchesGeneral("wake_word_gateway", configuredWakeWordsExtra)) {
                             item(key = "settings_wake_word_gateway_item") {
@@ -1214,6 +1199,14 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        if (matchesGeneral("analytics_gateway", "")) {
+                            item(key = "settings_analytics_gateway_item") {
+                                com.example.ui.components.AnalyticsDashboardGatewayCard(
+                                    onOpenAnalyticsDashboard = onOpenAnalyticsDashboard
+                                )
                             }
                         }
 
@@ -1417,6 +1410,46 @@ fun SettingsScreen(
                             )
                         }
 
+                        // Android 13+ POST_NOTIFICATIONS Permission & Reply Alert Delivery Card
+                        if (matchesGeneral("permissions_and_notifications", "")) item(key = "settings_permissions_notifications_item") {
+                            val fallbackNotifyReplies by remember {
+                                mutableStateOf(
+                                    context.getSharedPreferences("app_settings", android.content.Context.MODE_PRIVATE)
+                                        .getBoolean("notify_active_chat_replies", true)
+                                )
+                            }
+                            var localNotifyReplies by remember(notifyActiveChatReplies) {
+                                mutableStateOf(notifyActiveChatReplies ?: fallbackNotifyReplies)
+                            }
+                            var localResetCount by remember(permissionsResetCount) {
+                                mutableStateOf(permissionsResetCount)
+                            }
+                            com.example.ui.components.PermissionsAndNotificationSettingsCard(
+                                notifyActiveChatReplies = notifyActiveChatReplies ?: localNotifyReplies,
+                                onToggleNotifyActiveChatReplies = { enabled ->
+                                    localNotifyReplies = enabled
+                                    if (onToggleNotifyActiveChatReplies != null) {
+                                        onToggleNotifyActiveChatReplies(enabled)
+                                    } else {
+                                        context.getSharedPreferences("app_settings", android.content.Context.MODE_PRIVATE)
+                                            .edit()
+                                            .putBoolean("notify_active_chat_replies", enabled)
+                                            .apply()
+                                    }
+                                },
+                                permissionsResetCount = localResetCount,
+                                onResetPermissions = {
+                                    if (onResetPermissions != null) {
+                                        onResetPermissions()
+                                    } else {
+                                        com.example.util.AppSettingsManager.resetRecordAudioPermissionRequested(context)
+                                        localResetCount += 1
+                                    }
+                                },
+                                onRequestRequiredPermissions = onRequestLocationPermissions
+                            )
+                        }
+
                         // Optional Hardware Vault Security Card (Google Login relocated to Left Main Side Panel)
                         if (matchesGeneral("hardware_vault", "")) item {
                             com.example.nexus.ui.GemiHardwareVaultSettingsCard(
@@ -1481,6 +1514,90 @@ fun SettingsScreen(
                                 },
                                 testTagPrefix = "settings"
                             )
+                        }
+
+                        // Dedicated Offline Processing Toggle (keeps local keyword spotter running even without Gemini network)
+                        if (matchesGeneral("offline_keyword_processing", effectiveGeminiProcessingMode.displayLabel)) item(key = "settings_offline_processing_item") {
+                            val isOfflineProcessingActive = effectiveGeminiProcessingMode == com.example.util.GeminiProcessingMode.OFFLINE
+                            val isLocalSpotterRunningOffline = com.example.voice.WakeWordVoiceService.isOfflineLocalKeywordDetectionActive(context)
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_offline_processing_card"),
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                ),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isOfflineProcessingActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stringResource(R.string.settings_offline_processing_title),
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.settings_offline_processing_subtitle),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Switch(
+                                            checked = isOfflineProcessingActive,
+                                            onCheckedChange = { enabled ->
+                                                val nextMode = if (enabled) {
+                                                    com.example.util.GeminiProcessingMode.OFFLINE
+                                                } else {
+                                                    com.example.util.GeminiProcessingMode.ONLINE
+                                                }
+                                                if (onSetGeminiProcessingMode != null) {
+                                                    onSetGeminiProcessingMode(nextMode)
+                                                } else {
+                                                    com.example.util.AppSettingsManager.setGeminiProcessingMode(context, nextMode)
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("settings_offline_processing_switch")
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (isOfflineProcessingActive || isLocalSpotterRunningOffline) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (isOfflineProcessingActive) {
+                                                "Offline local keyword detection enabled"
+                                            } else {
+                                                "Online Gemini active • Local wake fallback standby"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                .testTag("settings_offline_processing_status_badge")
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         // Chat Text Size & Stream Density Selector
@@ -1938,6 +2055,100 @@ fun SettingsScreen(
                         if (matchesGeneral("adaptive_sampling", "")) {
                             item(key = "settings_adaptive_sampling_item") {
                                 com.example.ui.components.AdaptiveSamplingSettingsCard()
+                            }
+                        }
+
+                        // User-Configurable Battery Observer Threshold for Background Sync Throttling (10% - 50%)
+                        if (matchesGeneral("background_sync_battery_throttle", "")) item(key = "settings_background_sync_battery_throttle_item") {
+                            val batteryUiState by com.example.voice.BatterySaverMonitorWorker.batterySaverUiState.collectAsStateWithLifecycle()
+                            LaunchedEffect(context) {
+                                com.example.voice.BatterySaverMonitorWorker.refreshBatterySaverStatus(context)
+                            }
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_battery_sync_throttle_card"),
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stringResource(R.string.settings_battery_sync_throttle_title),
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.settings_battery_sync_throttle_subtitle),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Switch(
+                                            checked = batteryUiState.backgroundSyncThrottleEnabled,
+                                            onCheckedChange = { enabled ->
+                                                com.example.voice.BatterySaverMonitorWorker.setBackgroundSyncThrottleSettings(
+                                                    context = context,
+                                                    enabled = enabled,
+                                                    thresholdPercent = batteryUiState.syncBatteryThresholdPercent
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("settings_battery_sync_throttle_switch")
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Throttle Threshold: ${batteryUiState.syncBatteryThresholdPercent}%",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            modifier = Modifier.testTag("settings_battery_sync_threshold_label")
+                                        )
+                                        Text(
+                                            text = "Battery ${batteryUiState.batteryPercent}% • ${batteryUiState.syncThrottleTier.displayLabel}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.testTag("settings_battery_sync_tier_badge")
+                                        )
+                                    }
+
+                                    Slider(
+                                        value = batteryUiState.syncBatteryThresholdPercent.toFloat().coerceIn(10f, 50f),
+                                        onValueChange = { rawPct ->
+                                            val snappedPct = ((rawPct / 5f).roundToInt() * 5).coerceIn(10, 50)
+                                            com.example.voice.BatterySaverMonitorWorker.setBackgroundSyncThrottleSettings(
+                                                context = context,
+                                                enabled = batteryUiState.backgroundSyncThrottleEnabled,
+                                                thresholdPercent = snappedPct
+                                            )
+                                        },
+                                        enabled = batteryUiState.backgroundSyncThrottleEnabled,
+                                        valueRange = 10f..50f,
+                                        steps = 7,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("settings_battery_sync_threshold_slider")
+                                    )
+                                }
                             }
                         }
 
@@ -2698,7 +2909,7 @@ fun SettingsScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "Voice Feedback Pitch",
+                                                text = "Voice Feedback Pitch (0.5x – 2.0x)",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                                 color = if (assistantVoiceEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                                             )
@@ -2946,6 +3157,66 @@ fun SettingsScreen(
                         if (matchesGeneral("waveform_theme", "")) {
                             item(key = "settings_waveform_theme_item") {
                                 com.example.ui.components.WaveformThemeSettingsCard()
+                            }
+                        }
+
+                        if (matchesGeneral("listening_timeout", "")) {
+                            item(key = "settings_listening_timeout_item") {
+                                com.example.ui.components.ListeningTimeoutSettingsCard()
+                            }
+                        }
+
+                        if (matchesGeneral("gesture_control", "")) {
+                            item(key = "settings_gesture_control_item") {
+                                com.example.ui.components.GestureControlSettingsCard()
+                            }
+                        }
+
+                        if (matchesGeneral("voice_gesture_tutorial_replay", "")) {
+                            item(key = "settings_voice_gesture_tutorial_replay_item") {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_voice_tutorial_replay_card"),
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stringResource(R.string.settings_replay_voice_tutorial_title),
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.settings_replay_voice_tutorial_subtitle),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        FilledTonalButton(
+                                            onClick = {
+                                                com.example.util.AppSettingsManager.setVoiceGestureTutorialCompleted(context, false)
+                                                onReplayVoiceGestureTutorial?.invoke()
+                                            },
+                                            modifier = Modifier
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("settings_replay_voice_tutorial_button")
+                                        ) {
+                                            Text(stringResource(R.string.settings_replay_voice_tutorial_button))
+                                        }
+                                    }
+                                }
                             }
                         }
 

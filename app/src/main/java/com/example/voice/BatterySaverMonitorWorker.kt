@@ -25,6 +25,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
 
+enum class SyncThrottleTier(
+    val displayLabel: String,
+    val intervalMinutes: Long
+) {
+    NORMAL_15M("Normal (15m)", 15L),
+    THROTTLED_60M("Throttled (60m)", 60L),
+    DEEP_CONSERVATION_120M("Conservation (120m)", 120L)
+}
+
 /**
  * Snapshot of the real-time wake-word detection battery-saver state exposed to Settings UI
  * and diagnostic monitors.
@@ -37,7 +46,10 @@ data class WakeBatterySaverUiState(
     val isBelowThresholdUnplugged: Boolean = false,
     val isWakeBatterySaverActive: Boolean = false,
     val isSmartBatterySaverEnabled: Boolean = false,
-    val isSmartBatterySaverThrottled: Boolean = false
+    val isSmartBatterySaverThrottled: Boolean = false,
+    val syncThrottleTier: SyncThrottleTier = SyncThrottleTier.NORMAL_15M,
+    val syncBatteryThresholdPercent: Int = 20,
+    val backgroundSyncThrottleEnabled: Boolean = true
 ) {
     val statusBadgeLabel: String
         get() = if (isWakeBatterySaverActive) {
@@ -309,6 +321,38 @@ class BatterySaverMonitorWorker(
             return resolvedPct to (resolvedCharging ?: false)
         }
 
+        fun resolveSyncThrottleTier(
+            batteryPercent: Int,
+            isCharging: Boolean,
+            isSystemPowerSaveMode: Boolean,
+            throttleEnabled: Boolean,
+            userThresholdPercent: Int
+        ): SyncThrottleTier {
+            if (!throttleEnabled || isCharging) return SyncThrottleTier.NORMAL_15M
+            val safeThreshold = userThresholdPercent.coerceIn(
+                com.example.util.AppSettingsManager.MIN_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT,
+                com.example.util.AppSettingsManager.MAX_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT
+            )
+            return when {
+                isSystemPowerSaveMode || batteryPercent in 0..LOW_BATTERY_PAUSE_THRESHOLD_PCT ->
+                    SyncThrottleTier.DEEP_CONSERVATION_120M
+                batteryPercent in 0..safeThreshold ->
+                    SyncThrottleTier.THROTTLED_60M
+                else -> SyncThrottleTier.NORMAL_15M
+            }
+        }
+
+        fun setBackgroundSyncThrottleSettings(
+            context: Context,
+            enabled: Boolean,
+            thresholdPercent: Int
+        ): WakeBatterySaverUiState {
+            val appCtx = context.applicationContext ?: context
+            com.example.util.AppSettingsManager.setBackgroundSyncThrottleEnabled(appCtx, enabled)
+            com.example.util.AppSettingsManager.setBackgroundSyncBatteryThresholdPct(appCtx, thresholdPercent)
+            return evaluateAndApplyBatteryState(appCtx)
+        }
+
         /**
          * Refreshes [batterySaverUiState] without mutating active pause state unless needed.
          */
@@ -326,6 +370,15 @@ class BatterySaverMonitorWorker(
             val smartEnabled = com.example.util.AppSettingsManager.isSmartBatterySaverEnabled(context)
             val smartThrottled = smartEnabled && !charging &&
                 pct in 0 until com.example.util.AppSettingsManager.SMART_BATTERY_SAVER_THRESHOLD_PCT
+            val syncThrottleEnabled = com.example.util.AppSettingsManager.isBackgroundSyncThrottleEnabled(context)
+            val syncThresholdPct = com.example.util.AppSettingsManager.getBackgroundSyncBatteryThresholdPct(context)
+            val syncTier = resolveSyncThrottleTier(
+                batteryPercent = pct,
+                isCharging = charging,
+                isSystemPowerSaveMode = powerSave,
+                throttleEnabled = syncThrottleEnabled,
+                userThresholdPercent = syncThresholdPct
+            )
             val updated = WakeBatterySaverUiState(
                 batteryPercent = pct,
                 thresholdPercent = LOW_BATTERY_PAUSE_THRESHOLD_PCT,
@@ -334,7 +387,10 @@ class BatterySaverMonitorWorker(
                 isBelowThresholdUnplugged = belowThresholdUnplugged,
                 isWakeBatterySaverActive = activePause,
                 isSmartBatterySaverEnabled = smartEnabled,
-                isSmartBatterySaverThrottled = smartThrottled
+                isSmartBatterySaverThrottled = smartThrottled,
+                syncThrottleTier = syncTier,
+                syncBatteryThresholdPercent = syncThresholdPct,
+                backgroundSyncThrottleEnabled = syncThrottleEnabled
             )
             _batterySaverUiState.value = updated
             return updated
@@ -342,8 +398,8 @@ class BatterySaverMonitorWorker(
 
         /**
          * Evaluates both the `< 15%` low-battery threshold and Android Battery Saver state,
-         * as well as the `< 20%` Smart Battery Saver adaptive throttling mode,
-         * pausing or auto-resuming the wake-word detection service and coordinator accordingly.
+         * as well as the `< 20%` Smart Battery Saver adaptive throttling mode and configurable
+         * background sync throttling tier, pausing or auto-resuming accordingly.
          */
         fun evaluateAndApplyBatteryState(
             context: Context,
@@ -356,6 +412,15 @@ class BatterySaverMonitorWorker(
             val smartSaverEnabled = com.example.util.AppSettingsManager.isSmartBatterySaverEnabled(appCtx)
             val smartSaverThrottledNow = smartSaverEnabled && !charging &&
                 pct in 0 until com.example.util.AppSettingsManager.SMART_BATTERY_SAVER_THRESHOLD_PCT
+            val syncThrottleEnabled = com.example.util.AppSettingsManager.isBackgroundSyncThrottleEnabled(appCtx)
+            val syncThresholdPct = com.example.util.AppSettingsManager.getBackgroundSyncBatteryThresholdPct(appCtx)
+            val syncTier = resolveSyncThrottleTier(
+                batteryPercent = pct,
+                isCharging = charging,
+                isSystemPowerSaveMode = isPowerSaveActive,
+                throttleEnabled = syncThrottleEnabled,
+                userThresholdPercent = syncThresholdPct
+            )
             val shouldConservePower = isPowerSaveActive || isBelowThresholdUnplugged
             val inActiveUse = isInActiveVoiceUse()
 
@@ -369,10 +434,18 @@ class BatterySaverMonitorWorker(
             }
             lastSmartSaverThrottledState = smartSaverThrottledNow
 
+            runCatching {
+                com.example.bridge.ChromeSyncWorker.applyBatteryThrottleInterval(
+                    context = appCtx,
+                    intervalMinutes = syncTier.intervalMinutes
+                )
+            }
+
             Log.d(
                 TAG,
                 "Battery check: pct=$pct%, charging=$charging, below15=$isBelowThresholdUnplugged, " +
-                    "smartSaver20=$smartSaverThrottledNow, powerSave=$isPowerSaveActive, inActiveUse=$inActiveUse, wasPaused=${_isPausedByBatterySaver.value}"
+                    "smartSaver20=$smartSaverThrottledNow, syncTier=${syncTier.name}(thresh=$syncThresholdPct%), " +
+                    "powerSave=$isPowerSaveActive, inActiveUse=$inActiveUse, wasPaused=${_isPausedByBatterySaver.value}"
             )
 
             if (shouldConservePower && !inActiveUse) {
@@ -397,7 +470,10 @@ class BatterySaverMonitorWorker(
                 isBelowThresholdUnplugged = isBelowThresholdUnplugged,
                 isWakeBatterySaverActive = _isPausedByBatterySaver.value || WakeWordVoiceService.isBatterySaverPausedGlobal.value,
                 isSmartBatterySaverEnabled = smartSaverEnabled,
-                isSmartBatterySaverThrottled = smartSaverThrottledNow
+                isSmartBatterySaverThrottled = smartSaverThrottledNow,
+                syncThrottleTier = syncTier,
+                syncBatteryThresholdPercent = syncThresholdPct,
+                backgroundSyncThrottleEnabled = syncThrottleEnabled
             )
             _batterySaverUiState.value = updated
             return updated

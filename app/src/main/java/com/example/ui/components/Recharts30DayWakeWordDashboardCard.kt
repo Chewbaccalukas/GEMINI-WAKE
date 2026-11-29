@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.analytics.WakeWord30DayUsageSnapshot
+import com.example.analytics.WakeWordAnalyticsGranularity
 import com.example.analytics.WakeWordSeriesMeta
 import com.example.haptics.LightBorderSurfaceTarget
 import java.util.Locale
@@ -107,14 +108,22 @@ fun Recharts30DayWakeWordUsageCard(
     onOpenExport: ((selectedPhraseKey: String?) -> Unit)? = null
 ) {
     var chartModeName by rememberSaveable { mutableStateOf(Recharts30DayWakeChartMode.STACKED_BARS.name) }
+    var granularityName by rememberSaveable { mutableStateOf(WakeWordAnalyticsGranularity.DAILY.name) }
     var selectedWakeKey by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedDayIndex by rememberSaveable {
         mutableStateOf((snapshot.dailyPoints.lastIndex).coerceAtLeast(0))
+    }
+    var selectedWeekIndex by rememberSaveable {
+        mutableStateOf((snapshot.weeklyPoints.lastIndex).coerceAtLeast(0))
     }
 
     val chartMode = remember(chartModeName) {
         Recharts30DayWakeChartMode.entries.firstOrNull { it.name == chartModeName }
             ?: Recharts30DayWakeChartMode.STACKED_BARS
+    }
+    val granularity = remember(granularityName) {
+        WakeWordAnalyticsGranularity.entries.firstOrNull { it.name == granularityName }
+            ?: WakeWordAnalyticsGranularity.DAILY
     }
 
     // Resolve active color palette (first series uses theme primary for seamless palette harmony)
@@ -147,8 +156,37 @@ fun Recharts30DayWakeWordUsageCard(
         visibleSeries.map { it.normalizedKey }.toSet()
     }
 
-    val dayCountsForVisible = remember(snapshot.dailyPoints, activeWakeKey, visibleKeys) {
-        snapshot.dailyPoints.map { pt ->
+    data class PlotBucketPoint(
+        val shortLabel: String,
+        val detailLabel: String,
+        val totalHits: Int,
+        val countsByNormalizedPhrase: Map<String, Int>
+    )
+
+    val plotBuckets = remember(snapshot.dailyPoints, snapshot.weeklyPoints, granularity) {
+        if (granularity == WakeWordAnalyticsGranularity.WEEKLY && snapshot.weeklyPoints.isNotEmpty()) {
+            snapshot.weeklyPoints.map { wk ->
+                PlotBucketPoint(
+                    shortLabel = wk.weekLabel,
+                    detailLabel = wk.rangeLabel,
+                    totalHits = wk.totalHits,
+                    countsByNormalizedPhrase = wk.countsByNormalizedPhrase
+                )
+            }
+        } else {
+            snapshot.dailyPoints.map { pt ->
+                PlotBucketPoint(
+                    shortLabel = pt.shortLabel,
+                    detailLabel = pt.dateLabel,
+                    totalHits = pt.totalHits,
+                    countsByNormalizedPhrase = pt.countsByNormalizedPhrase
+                )
+            }
+        }
+    }
+
+    val bucketCountsForVisible = remember(plotBuckets, activeWakeKey, visibleKeys) {
+        plotBuckets.map { pt ->
             if (activeWakeKey != null) {
                 pt.countsByNormalizedPhrase[activeWakeKey] ?: 0
             } else if (visibleKeys.isEmpty()) {
@@ -162,12 +200,12 @@ fun Recharts30DayWakeWordUsageCard(
         }
     }
 
-    val activeTotalHits = remember(dayCountsForVisible) { dayCountsForVisible.sum() }
-    val activeMaxDailyHits = remember(dayCountsForVisible, visibleSeries, chartMode) {
+    val activeTotalHits = remember(bucketCountsForVisible) { bucketCountsForVisible.sum() }
+    val activeMaxBucketHits = remember(bucketCountsForVisible, plotBuckets, visibleSeries, chartMode) {
         val rawMax = when (chartMode) {
-            Recharts30DayWakeChartMode.STACKED_BARS -> dayCountsForVisible.maxOrNull() ?: 0
+            Recharts30DayWakeChartMode.STACKED_BARS -> bucketCountsForVisible.maxOrNull() ?: 0
             Recharts30DayWakeChartMode.TREND_LINES -> {
-                snapshot.dailyPoints.maxOfOrNull { pt ->
+                plotBuckets.maxOfOrNull { pt ->
                     visibleSeries.maxOfOrNull { s -> pt.countsByNormalizedPhrase[s.normalizedKey] ?: 0 } ?: 0
                 } ?: 0
             }
@@ -179,8 +217,17 @@ fun Recharts30DayWakeWordUsageCard(
         activeWakeKey?.let { key -> snapshot.series.firstOrNull { it.normalizedKey == key } }
     }
 
-    val safeDayIndex = selectedDayIndex.coerceIn(0, (snapshot.dailyPoints.size - 1).coerceAtLeast(0))
-    val inspectedDay = snapshot.dailyPoints.getOrNull(safeDayIndex)
+    val safeBucketIndex = if (granularity == WakeWordAnalyticsGranularity.WEEKLY && snapshot.weeklyPoints.isNotEmpty()) {
+        selectedWeekIndex.coerceIn(0, (plotBuckets.size - 1).coerceAtLeast(0))
+    } else {
+        selectedDayIndex.coerceIn(0, (plotBuckets.size - 1).coerceAtLeast(0))
+    }
+    val inspectedBucket = plotBuckets.getOrNull(safeBucketIndex)
+    val peakBucketIdx = remember(bucketCountsForVisible) {
+        bucketCountsForVisible.indices.maxByOrNull { bucketCountsForVisible[it] } ?: 0
+    }
+    val peakWeekMetaLabel = plotBuckets.getOrNull(peakBucketIdx)?.shortLabel ?: snapshot.peakWeekLabel
+    val peakWeekMetaHits = bucketCountsForVisible.getOrNull(peakBucketIdx) ?: snapshot.peakWeekHits
 
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)
     val cursorHighlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
@@ -236,7 +283,11 @@ fun Recharts30DayWakeWordUsageCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Recharts 30-day daily frequency • Tap any day or phrase",
+                            text = if (granularity == WakeWordAnalyticsGranularity.WEEKLY) {
+                                "Recharts weekly activation trends (30D) • Tap any week or phrase"
+                            } else {
+                                "Recharts 30-day daily frequency • Tap any day or phrase"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -263,15 +314,20 @@ fun Recharts30DayWakeWordUsageCard(
                 }
             }
 
-            // Summary KPI Row (30D Hits, Top/Selected Wake Word, Peak Day)
+            // Summary KPI Row (30D Hits, Top/Selected Wake Word, Peak Day/Week)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val weekCount = plotBuckets.size.coerceAtLeast(1)
                 Wake30DayMiniStatTile(
                     label = if (activeSeriesMeta != null) "Phrase Hits" else "30D Wake Hits",
                     value = "$activeTotalHits",
-                    subtext = String.format(Locale.US, "%.1f / day avg", activeTotalHits / 30f),
+                    subtext = if (granularity == WakeWordAnalyticsGranularity.WEEKLY) {
+                        String.format(Locale.US, "%.1f / wk avg", activeTotalHits.toFloat() / weekCount.toFloat())
+                    } else {
+                        String.format(Locale.US, "%.1f / day avg", activeTotalHits / 30f)
+                    },
                     modifier = Modifier.weight(1f),
                     testTag = "wake_30d_kpi_hits"
                 )
@@ -291,19 +347,47 @@ fun Recharts30DayWakeWordUsageCard(
                     testTag = "wake_30d_kpi_top"
                 )
                 Wake30DayMiniStatTile(
-                    label = "Peak Day",
-                    value = activeSeriesMeta?.peakDayLabel ?: snapshot.peakDayLabel,
-                    subtext = "${activeSeriesMeta?.peakDayHits ?: snapshot.peakDayHits} hits",
+                    label = if (granularity == WakeWordAnalyticsGranularity.WEEKLY) "Peak Week" else "Peak Day",
+                    value = if (granularity == WakeWordAnalyticsGranularity.WEEKLY) {
+                        peakWeekMetaLabel
+                    } else {
+                        activeSeriesMeta?.peakDayLabel ?: snapshot.peakDayLabel
+                    },
+                    subtext = if (granularity == WakeWordAnalyticsGranularity.WEEKLY) {
+                        "$peakWeekMetaHits hits"
+                    } else {
+                        "${activeSeriesMeta?.peakDayHits ?: snapshot.peakDayHits} hits"
+                    },
                     modifier = Modifier.weight(1f),
                     testTag = "wake_30d_kpi_peak"
                 )
             }
 
-            // Chart Mode Switcher (Stacked Bars vs Trend Lines) + Wake Word Export Action
+            // Granularity (Daily vs Weekly) + Chart Mode Switcher (Stacked Bars vs Trend Lines) + Export Action
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                WakeWordAnalyticsGranularity.entries.forEach { grain ->
+                    val isGrainSelected = granularity == grain
+                    FilterChip(
+                        selected = isGrainSelected,
+                        onClick = { granularityName = grain.name },
+                        label = {
+                            Text(
+                                text = grain.displayLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isGrainSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            )
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("wake_30d_granularity_${grain.name.lowercase(Locale.US)}")
+                    )
+                }
+
                 Recharts30DayWakeChartMode.entries.forEach { mode ->
                     val isSelected = chartMode == mode
                     FilterChip(
@@ -480,7 +564,7 @@ fun Recharts30DayWakeWordUsageCard(
                                 horizontalAlignment = Alignment.End
                             ) {
                                 Text(
-                                    text = activeMaxDailyHits.toString(),
+                                    text = activeMaxBucketHits.toString(),
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 9.sp,
                                         fontFamily = FontFamily.Monospace
@@ -488,7 +572,7 @@ fun Recharts30DayWakeWordUsageCard(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = (activeMaxDailyHits / 2).toString(),
+                                    text = (activeMaxBucketHits / 2).toString(),
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 9.sp,
                                         fontFamily = FontFamily.Monospace
@@ -507,23 +591,27 @@ fun Recharts30DayWakeWordUsageCard(
 
                             Spacer(modifier = Modifier.width(6.dp))
 
-                            // Interactive 30-Day Recharts Canvas
-                            val dayCount = snapshot.dailyPoints.size.coerceAtLeast(1)
+                            // Interactive Daily / Weekly Recharts Canvas
+                            val bucketCount = plotBuckets.size.coerceAtLeast(1)
                             Canvas(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
                                     .semantics {
-                                        contentDescription = "Recharts 30-day wake word usage frequency chart showing $activeTotalHits triggers across 30 days"
+                                        contentDescription = "Recharts ${granularity.displayLabel.lowercase(Locale.US)} wake word usage chart showing $activeTotalHits triggers"
                                     }
-                                    .pointerInput(snapshot.dailyPoints, visibleSeries, chartMode) {
+                                    .pointerInput(plotBuckets, visibleSeries, chartMode, granularity) {
                                         detectTapGestures { offset ->
                                             if (size.width <= 0) return@detectTapGestures
                                             val padX = 6.dp.toPx()
                                             val plotW = (size.width - padX * 2f).coerceAtLeast(10f)
                                             val relX = ((offset.x - padX) / plotW).coerceIn(0f, 0.9999f)
-                                            val tappedDay = (relX * dayCount).toInt().coerceIn(0, dayCount - 1)
-                                            selectedDayIndex = tappedDay
+                                            val tappedIdx = (relX * bucketCount).toInt().coerceIn(0, bucketCount - 1)
+                                            if (granularity == WakeWordAnalyticsGranularity.WEEKLY) {
+                                                selectedWeekIndex = tappedIdx
+                                            } else {
+                                                selectedDayIndex = tappedIdx
+                                            }
                                         }
                                     }
                                     .testTag("recharts_30d_wake_canvas")
@@ -550,10 +638,10 @@ fun Recharts30DayWakeWordUsageCard(
                                     )
                                 }
 
-                                val slotW = plotW / dayCount.toFloat()
+                                val slotW = plotW / bucketCount.toFloat()
 
-                                // Highlight cursor column for inspected day
-                                val cursorLeft = padX + safeDayIndex * slotW
+                                // Highlight cursor column for inspected bucket
+                                val cursorLeft = padX + safeBucketIndex * slotW
                                 drawRoundRect(
                                     color = cursorHighlightColor,
                                     topLeft = Offset(cursorLeft, padY),
@@ -562,16 +650,20 @@ fun Recharts30DayWakeWordUsageCard(
                                 )
 
                                 if (chartMode == Recharts30DayWakeChartMode.STACKED_BARS) {
-                                    val barW = (slotW * 0.66f).coerceIn(3.dp.toPx(), 14.dp.toPx())
-                                    snapshot.dailyPoints.forEachIndexed { dayIdx, pt ->
-                                        val cx = padX + (dayIdx + 0.5f) * slotW
+                                    val barW = if (granularity == WakeWordAnalyticsGranularity.WEEKLY) {
+                                        (slotW * 0.56f).coerceIn(10.dp.toPx(), 32.dp.toPx())
+                                    } else {
+                                        (slotW * 0.66f).coerceIn(3.dp.toPx(), 14.dp.toPx())
+                                    }
+                                    plotBuckets.forEachIndexed { idx, pt ->
+                                        val cx = padX + (idx + 0.5f) * slotW
                                         var currentBottomY = padY + plotH
                                         val activeSlices = visibleSeries.mapNotNull { meta ->
                                             val count = pt.countsByNormalizedPhrase[meta.normalizedKey] ?: 0
                                             if (count > 0) meta to count else null
                                         }
                                         activeSlices.forEachIndexed { sliceIdx, (meta, count) ->
-                                            val segH = ((count.toFloat() / activeMaxDailyHits.toFloat()) * plotH)
+                                            val segH = ((count.toFloat() / activeMaxBucketHits.toFloat()) * plotH)
                                                 .coerceAtLeast(3.dp.toPx())
                                             val segTop = (currentBottomY - segH).coerceAtLeast(padY)
                                             val actualH = (currentBottomY - segTop).coerceAtLeast(1f)
@@ -579,7 +671,7 @@ fun Recharts30DayWakeWordUsageCard(
                                             val isTopSlice = sliceIdx == activeSlices.lastIndex
                                             val corner = if (isTopSlice) CornerRadius(3.dp.toPx(), 3.dp.toPx()) else CornerRadius.Zero
                                             drawRoundRect(
-                                                color = if (dayIdx == safeDayIndex) color else color.copy(alpha = 0.86f),
+                                                color = if (idx == safeBucketIndex) color else color.copy(alpha = 0.86f),
                                                 topLeft = Offset(cx - barW / 2f, segTop),
                                                 size = Size(barW, actualH),
                                                 cornerRadius = corner
@@ -591,10 +683,10 @@ fun Recharts30DayWakeWordUsageCard(
                                     // Recharts Trend Lines (smooth monotone cubic curves per wake word)
                                     visibleSeries.forEach { meta ->
                                         val color = seriesColors[meta.normalizedKey] ?: primaryColor
-                                        val points = snapshot.dailyPoints.mapIndexed { dayIdx, pt ->
+                                        val points = plotBuckets.mapIndexed { idx, pt ->
                                             val count = pt.countsByNormalizedPhrase[meta.normalizedKey] ?: 0
-                                            val x = padX + (dayIdx + 0.5f) * slotW
-                                            val y = padY + plotH * (1f - (count.toFloat() / activeMaxDailyHits.toFloat()).coerceIn(0f, 1f))
+                                            val x = padX + (idx + 0.5f) * slotW
+                                            val y = padY + plotH * (1f - (count.toFloat() / activeMaxBucketHits.toFloat()).coerceIn(0f, 1f))
                                             Offset(x, y) to count
                                         }
 
@@ -634,8 +726,8 @@ fun Recharts30DayWakeWordUsageCard(
                                         }
 
                                         points.forEachIndexed { idx, (pt, count) ->
-                                            if (count > 0 || idx == safeDayIndex) {
-                                                val isSel = idx == safeDayIndex
+                                            if (count > 0 || idx == safeBucketIndex) {
+                                                val isSel = idx == safeBucketIndex
                                                 drawCircle(
                                                     color = Color.White,
                                                     radius = if (isSel) 5.dp.toPx() else 3.2.dp.toPx(),
@@ -653,32 +745,32 @@ fun Recharts30DayWakeWordUsageCard(
                             }
                         }
 
-                        // Sparse XAxis ticks across 30 days (Day 1, Day 10, Day 20, Today)
+                        // Sparse XAxis ticks across 30 days or all weekly buckets
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 32.dp),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            val tickIndices = remember(snapshot.dailyPoints) {
-                                if (snapshot.dailyPoints.size >= 30) {
+                            val tickIndices = remember(plotBuckets, granularity) {
+                                if (granularity == WakeWordAnalyticsGranularity.DAILY && plotBuckets.size >= 30) {
                                     listOf(0, 9, 19, 29)
                                 } else {
-                                    snapshot.dailyPoints.indices.toList()
+                                    plotBuckets.indices.toList()
                                 }
                             }
                             tickIndices.forEach { idx ->
-                                val pt = snapshot.dailyPoints.getOrNull(idx)
+                                val pt = plotBuckets.getOrNull(idx)
                                 if (pt != null) {
                                     Text(
                                         text = pt.shortLabel,
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = if (idx == safeDayIndex) {
+                                        color = if (idx == safeBucketIndex) {
                                             MaterialTheme.colorScheme.primary
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
-                                        fontWeight = if (idx == safeDayIndex) FontWeight.Bold else FontWeight.Normal,
+                                        fontWeight = if (idx == safeBucketIndex) FontWeight.Bold else FontWeight.Normal,
                                         maxLines = 1
                                     )
                                 }
@@ -687,13 +779,13 @@ fun Recharts30DayWakeWordUsageCard(
                     }
                 }
 
-                // Interactive Recharts Tooltip Card for Inspected Day (with >=48dp prev/next steppers)
-                if (inspectedDay != null) {
-                    val dayVisiblePairs = visibleSeries.mapNotNull { meta ->
-                        val count = inspectedDay.countsByNormalizedPhrase[meta.normalizedKey] ?: 0
+                // Interactive Recharts Tooltip Card for Inspected Day / Week (with >=48dp prev/next steppers)
+                if (inspectedBucket != null) {
+                    val bucketVisiblePairs = visibleSeries.mapNotNull { meta ->
+                        val count = inspectedBucket.countsByNormalizedPhrase[meta.normalizedKey] ?: 0
                         if (count > 0 || activeWakeKey != null) meta to count else null
                     }
-                    val inspectedDayTotal = dayCountsForVisible.getOrElse(safeDayIndex) { 0 }
+                    val inspectedBucketTotal = bucketCountsForVisible.getOrElse(safeBucketIndex) { 0 }
 
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -712,9 +804,14 @@ fun Recharts30DayWakeWordUsageCard(
                         ) {
                             IconButton(
                                 onClick = {
-                                    selectedDayIndex = (safeDayIndex - 1).coerceAtLeast(0)
+                                    val prevIdx = (safeBucketIndex - 1).coerceAtLeast(0)
+                                    if (granularity == WakeWordAnalyticsGranularity.WEEKLY) {
+                                        selectedWeekIndex = prevIdx
+                                    } else {
+                                        selectedDayIndex = prevIdx
+                                    }
                                 },
-                                enabled = safeDayIndex > 0,
+                                enabled = safeBucketIndex > 0,
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     .minimumInteractiveComponentSize()
@@ -722,7 +819,7 @@ fun Recharts30DayWakeWordUsageCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                    contentDescription = "Inspect previous day"
+                                    contentDescription = "Inspect previous interval"
                                 )
                             }
 
@@ -733,15 +830,19 @@ fun Recharts30DayWakeWordUsageCard(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = "${inspectedDay.shortLabel} (${inspectedDay.dateLabel}) • $inspectedDayTotal wake hits",
+                                    text = "${inspectedBucket.shortLabel} (${inspectedBucket.detailLabel}) • $inspectedBucketTotal wake hits",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val breakdownText = if (dayVisiblePairs.isEmpty()) {
-                                    "No wake triggers recorded on this day"
+                                val breakdownText = if (bucketVisiblePairs.isEmpty()) {
+                                    if (granularity == WakeWordAnalyticsGranularity.WEEKLY) {
+                                        "No wake triggers recorded during this week"
+                                    } else {
+                                        "No wake triggers recorded on this day"
+                                    }
                                 } else {
-                                    dayVisiblePairs.joinToString(" • ") { (meta, count) ->
+                                    bucketVisiblePairs.joinToString(" • ") { (meta, count) ->
                                         "${meta.phrase}: $count"
                                     }
                                 }
@@ -756,9 +857,14 @@ fun Recharts30DayWakeWordUsageCard(
 
                             IconButton(
                                 onClick = {
-                                    selectedDayIndex = (safeDayIndex + 1).coerceAtMost(snapshot.dailyPoints.lastIndex.coerceAtLeast(0))
+                                    val nextIdx = (safeBucketIndex + 1).coerceAtMost(plotBuckets.lastIndex.coerceAtLeast(0))
+                                    if (granularity == WakeWordAnalyticsGranularity.WEEKLY) {
+                                        selectedWeekIndex = nextIdx
+                                    } else {
+                                        selectedDayIndex = nextIdx
+                                    }
                                 },
-                                enabled = safeDayIndex < snapshot.dailyPoints.lastIndex,
+                                enabled = safeBucketIndex < plotBuckets.lastIndex,
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     .minimumInteractiveComponentSize()
@@ -766,7 +872,7 @@ fun Recharts30DayWakeWordUsageCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = "Inspect next day"
+                                    contentDescription = "Inspect next interval"
                                 )
                             }
                         }

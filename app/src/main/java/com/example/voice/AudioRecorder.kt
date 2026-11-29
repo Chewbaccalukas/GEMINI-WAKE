@@ -302,6 +302,9 @@ class AudioRecorder(private val context: Context) {
                 return Result.failure(err)
             }
 
+            if (accumulatorJob?.isActive != true) {
+                startInternalSnippetDrainer()
+            }
             if (isRecording) {
                 cancel()
             }
@@ -449,6 +452,7 @@ class AudioRecorder(private val context: Context) {
             }
 
             this.mediaRecorder = recorder
+            WakeWordVoiceService.isAppRecordingActive = true
             _state.value = State.Recording(outputFile, System.currentTimeMillis())
             Log.d(TAG, "AudioRecorder started MediaRecorder fallback: ${outputFile.name}")
             Result.success(Unit)
@@ -658,6 +662,8 @@ class AudioRecorder(private val context: Context) {
     @Synchronized
     fun release() {
         cancel()
+        accumulatorJob?.cancel()
+        accumulatorJob = null
     }
 
     private fun releaseRecorder() {

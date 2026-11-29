@@ -127,6 +127,7 @@ class WakeWordManager(
     }
 
     private val audioRecordMutex = Any()
+    private val recordingLoopWaitLock = Object()
     private var audioRecord: AudioRecord? = null
     private var acousticEchoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
@@ -307,6 +308,9 @@ class WakeWordManager(
         isIntentionallyPaused = paused
         if (paused) {
             isRecording = false
+            synchronized(recordingLoopWaitLock) {
+                recordingLoopWaitLock.notifyAll()
+            }
             releaseAudioRecordHardware(stopForegroundService = false)
         }
     }
@@ -795,6 +799,8 @@ class WakeWordManager(
     private var isSpeechActive = false
     @Volatile
     private var silenceStartTimestamp = 0L
+    @Volatile
+    internal var activeStreamingStartedAtMs = 0L
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val windowFocusScope = kotlinx.coroutines.CoroutineScope(
@@ -1489,6 +1495,7 @@ class WakeWordManager(
             _handsFreeState.value = HandsFreeVoiceState.LISTENING
             isSpeechActive = false
             silenceStartTimestamp = 0L
+            activeStreamingStartedAtMs = 0L
         } else if (_handsFreeState.value != HandsFreeVoiceState.LISTENING) {
             _handsFreeState.value = HandsFreeVoiceState.LISTENING
         }
@@ -1501,8 +1508,14 @@ class WakeWordManager(
             _handsFreeState.value = HandsFreeVoiceState.TRANSCRIBING
             isSpeechActive = false
             silenceStartTimestamp = 0L
-        } else if (_handsFreeState.value != HandsFreeVoiceState.TRANSCRIBING) {
-            _handsFreeState.value = HandsFreeVoiceState.TRANSCRIBING
+            activeStreamingStartedAtMs = System.currentTimeMillis()
+        } else {
+            if (_handsFreeState.value != HandsFreeVoiceState.TRANSCRIBING) {
+                _handsFreeState.value = HandsFreeVoiceState.TRANSCRIBING
+            }
+            if (activeStreamingStartedAtMs <= 0L) {
+                activeStreamingStartedAtMs = System.currentTimeMillis()
+            }
         }
     }
 
@@ -1660,6 +1673,7 @@ class WakeWordManager(
      */
     fun completeChatTurnAndReleaseMic() {
         _isUserVoiceTurn.value = false
+        activeStreamingStartedAtMs = 0L
         onChatTurnCompleted?.invoke()
         isTransitioningAudioState = true
         WakeWordVoiceService.isTransitioningAudioState = true
@@ -2633,6 +2647,34 @@ class WakeWordManager(
     }
 
     /**
+     * Checks whether the assistant has remained in post-wake active listening past the configured
+     * Listening Timeout without active speech and reverts to idle/standby when exceeded.
+     */
+    fun checkPostWakeListeningTimeout(
+        nowMs: Long = System.currentTimeMillis(),
+        timeoutMs: Long = com.example.util.AppSettingsManager.getPostWakeListeningTimeoutMs(context)
+    ): Boolean {
+        val isStreamingOrTranscribing =
+            _engineState.value == WakeWordManagerState.ACTIVE_STREAMING ||
+                _handsFreeState.value == HandsFreeVoiceState.TRANSCRIBING
+        if (!isStreamingOrTranscribing || isSpeechActive || activeStreamingStartedAtMs <= 0L) {
+            return false
+        }
+        val minTimeoutMs = com.example.util.AppSettingsManager.MIN_POST_WAKE_LISTENING_TIMEOUT_SEC * 1000L
+        val maxTimeoutMs = com.example.util.AppSettingsManager.MAX_POST_WAKE_LISTENING_TIMEOUT_SEC * 1000L
+        val safeTimeoutMs = timeoutMs.coerceIn(minTimeoutMs, maxTimeoutMs)
+        val elapsedMs = (nowMs - activeStreamingStartedAtMs).coerceAtLeast(0L)
+        if (elapsedMs >= safeTimeoutMs) {
+            Log.d(TAG, "Post-wake listening timeout reached (${elapsedMs}ms >= ${safeTimeoutMs}ms); reverting to idle")
+            activeStreamingStartedAtMs = 0L
+            completeChatTurnAndReleaseMic()
+            _statusMessage.value = "Listening timed out — returned to idle"
+            return true
+        }
+        return false
+    }
+
+    /**
      * Converts a non-empty, non-silent 16-bit PCM short buffer into a timestamped AudioPacket
      * and dispatches it to active listeners. Returns null if bytesRead <= 0 or buffer is silent.
      */
@@ -2751,6 +2793,11 @@ class WakeWordManager(
         val recordToRelease: AudioRecord?
         val aecToRelease: AcousticEchoCanceler?
         val nsToRelease: NoiseSuppressor?
+
+        synchronized(recordingLoopWaitLock) {
+            isRecording = false
+            recordingLoopWaitLock.notifyAll()
+        }
 
         synchronized(audioRecordMutex) {
             isRecording = false
@@ -3070,9 +3117,7 @@ class WakeWordManager(
                                     }
 
                                     if (readSize == 0) {
-                                        try {
-                                            Thread.sleep(20)
-                                        } catch (_: InterruptedException) {
+                                        if (!waitInterruptiblyOnLoopLock(20L)) {
                                             break
                                         }
                                         continue
@@ -3103,9 +3148,7 @@ class WakeWordManager(
                                             TAG,
                                             "AudioRecord read/init error ($readSize). Backing off for ${backoffMs}ms (attempt $initRetryAttempt/$MAX_AUDIO_RECORD_INIT_RETRIES)"
                                         )
-                                        try {
-                                            Thread.sleep(backoffMs)
-                                        } catch (_: InterruptedException) {
+                                        if (!waitInterruptiblyOnLoopLock(backoffMs)) {
                                             break
                                         }
 
@@ -3241,8 +3284,12 @@ class WakeWordManager(
                                     }
                                 }
 
-                                // 4. Auto-silence cutoff logic: in Live Duplex / Hands-Free mode, keep the mic stream alive
+                                // 4. Auto-silence cutoff logic & post-wake listening timeout
                                 if (processRmsFrame(db, System.currentTimeMillis())) {
+                                    if (!_isLiveDuplexMode.value && !_isHandsFreeMode.value) {
+                                        break
+                                    }
+                                } else if (checkPostWakeListeningTimeout(nowMs = System.currentTimeMillis())) {
                                     if (!_isLiveDuplexMode.value && !_isHandsFreeMode.value) {
                                         break
                                     }
@@ -3296,9 +3343,7 @@ class WakeWordManager(
                                 break
                             } catch (loopEx: Throwable) {
                                 Log.w(TAG, "Recovered from exception in background AudioRecord loop: ${loopEx.message}")
-                                try {
-                                    Thread.sleep(250)
-                                } catch (_: InterruptedException) {
+                                if (!waitInterruptiblyOnLoopLock(250L)) {
                                     break
                                 }
                             }
@@ -3320,6 +3365,26 @@ class WakeWordManager(
             lastStateTransitionMs = System.currentTimeMillis()
             isTransitioningAudioState = false
             WakeWordVoiceService.isTransitioningAudioState = false
+        }
+    }
+
+    private fun waitInterruptiblyOnLoopLock(timeoutMs: Long): Boolean {
+        if (timeoutMs <= 0L) {
+            return isRecording && !isIntentionallyPaused && !_isSleepMode.value && !isExternalSpeechRecognizerActive
+        }
+        return try {
+            synchronized(recordingLoopWaitLock) {
+                if (isRecording && !isIntentionallyPaused && !_isSleepMode.value && !isExternalSpeechRecognizerActive) {
+                    recordingLoopWaitLock.wait(timeoutMs)
+                }
+            }
+            !Thread.currentThread().isInterrupted &&
+                isRecording &&
+                !isIntentionallyPaused &&
+                !_isSleepMode.value &&
+                !isExternalSpeechRecognizerActive
+        } catch (_: InterruptedException) {
+            false
         }
     }
 

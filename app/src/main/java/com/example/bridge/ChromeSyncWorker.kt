@@ -183,6 +183,7 @@ class ChromeSyncWorker(
         private const val PREFS_NAME = "gemini_wake_settings"
         const val KEY_CHROME_SYNC_WIFI_ONLY = "chrome_sync_wifi_only"
         const val KEY_CHROME_SYNC_NETWORK_MODE = "chrome_sync_network_mode"
+        const val KEY_ACTIVE_SYNC_INTERVAL_MINUTES = "chrome_sync_active_interval_minutes"
 
         const val PERIODIC_WORK_NAME = "gemi_chrome_periodic_sync_relay"
         const val OPPORTUNISTIC_WORK_PREFIX = "gemi_chrome_fifo_eviction_sync_"
@@ -210,6 +211,46 @@ class ChromeSyncWorker(
 
         private val _isWifiOnlySyncEnabled = MutableStateFlow(false)
         val isWifiOnlySyncEnabled: StateFlow<Boolean> = _isWifiOnlySyncEnabled.asStateFlow()
+
+        private val _activeSyncIntervalMinutes = MutableStateFlow(15L)
+        val activeSyncIntervalMinutes: StateFlow<Long> = _activeSyncIntervalMinutes.asStateFlow()
+
+        fun loadSavedSyncIntervalMinutes(context: Context): Long {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val saved = prefs.getLong(KEY_ACTIVE_SYNC_INTERVAL_MINUTES, 15L).coerceAtLeast(15L)
+            _activeSyncIntervalMinutes.value = saved
+            return saved
+        }
+
+        /**
+         * Adjusts the periodic background sync interval based on battery level throttling
+         * (e.g. 15m normal, 60m throttled, 120m deep conservation) and updates WorkManager
+         * immediately when the interval changes.
+         */
+        fun applyBatteryThrottleInterval(context: Context, intervalMinutes: Long): Long {
+            val safeInterval = intervalMinutes.coerceIn(15L, 120L)
+            val appCtx = context.applicationContext ?: context
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val previousInterval = _activeSyncIntervalMinutes.value
+            val savedInterval = prefs.getLong(KEY_ACTIVE_SYNC_INTERVAL_MINUTES, 15L)
+            _activeSyncIntervalMinutes.value = safeInterval
+            if (savedInterval != safeInterval || previousInterval != safeInterval) {
+                prefs.edit().putLong(KEY_ACTIVE_SYNC_INTERVAL_MINUTES, safeInterval).apply()
+                val mode = loadSavedNetworkMode(appCtx)
+                runCatching {
+                    WorkManager.getInstance(appCtx)
+                        .enqueueUniquePeriodicWork(
+                            PERIODIC_WORK_NAME,
+                            ExistingPeriodicWorkPolicy.UPDATE,
+                            buildPeriodicSyncRequest(
+                                repeatIntervalMinutes = safeInterval,
+                                networkMode = mode
+                            )
+                        )
+                }
+            }
+            return safeInterval
+        }
 
         /**
          * Reads the persisted [ChromeSyncNetworkMode] from SharedPreferences and hydrates
@@ -253,12 +294,16 @@ class ChromeSyncWorker(
                 .putString(KEY_CHROME_SYNC_NETWORK_MODE, mode.name)
                 .apply()
 
+            val intervalMinutes = loadSavedSyncIntervalMinutes(context)
             runCatching {
                 WorkManager.getInstance(context.applicationContext)
                     .enqueueUniquePeriodicWork(
                         PERIODIC_WORK_NAME,
                         ExistingPeriodicWorkPolicy.UPDATE,
-                        buildPeriodicSyncRequest(networkMode = mode)
+                        buildPeriodicSyncRequest(
+                            repeatIntervalMinutes = intervalMinutes,
+                            networkMode = mode
+                        )
                     )
             }
             return mode
@@ -333,12 +378,16 @@ class ChromeSyncWorker(
          */
         fun enqueuePeriodicSync(context: Context) {
             val savedMode = loadSavedNetworkMode(context)
+            val savedInterval = loadSavedSyncIntervalMinutes(context)
             runCatching {
                 WorkManager.getInstance(context.applicationContext)
                     .enqueueUniquePeriodicWork(
                         PERIODIC_WORK_NAME,
                         ExistingPeriodicWorkPolicy.KEEP,
-                        buildPeriodicSyncRequest(networkMode = savedMode)
+                        buildPeriodicSyncRequest(
+                            repeatIntervalMinutes = savedInterval,
+                            networkMode = savedMode
+                        )
                     )
             }
         }

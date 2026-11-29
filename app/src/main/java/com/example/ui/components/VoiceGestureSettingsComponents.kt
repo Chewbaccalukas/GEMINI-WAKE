@@ -18,6 +18,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.example.data.model.ChatSession
 import com.example.voice.VoiceGestureManager
 import com.example.voice.VoiceGestureShortcut
 import com.example.voice.VoiceGestureActionType
@@ -37,7 +40,8 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoiceGestureSettingsCard(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    availableChats: List<ChatSession> = emptyList()
 ) {
     val context = LocalContext.current
     val isMasterEnabled by VoiceGestureManager.isMasterEnabled.collectAsState()
@@ -179,9 +183,20 @@ fun VoiceGestureSettingsCard(
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                                         )
                                         Text(
-                                            text = "Action: ${sc.actionType.name}",
+                                            text = if (sc.actionType == VoiceGestureActionType.OPEN_CHAT_AND_DICTATE) {
+                                                val chatLabel = sc.targetChatTitle?.takeIf { it.isNotBlank() }
+                                                    ?: sc.targetChatId?.let { id -> "Chat #$id" }
+                                                    ?: "Active/Default Chat"
+                                                "Action: Switch to \"$chatLabel\" & Dictate"
+                                            } else {
+                                                "Action: ${sc.actionType.name}"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (sc.actionType == VoiceGestureActionType.OPEN_CHAT_AND_DICTATE) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
                                         )
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -225,6 +240,20 @@ fun VoiceGestureSettingsCard(
     if (showAddDialog || editShortcut != null) {
         var phraseInput by remember(editShortcut) { mutableStateOf(editShortcut?.triggerPhrase ?: "") }
         var selectedAction by remember(editShortcut) { mutableStateOf(editShortcut?.actionType ?: VoiceGestureActionType.CUSTOM_ACTION) }
+        var selectedChatId by remember(editShortcut, availableChats) {
+            mutableStateOf(
+                editShortcut?.targetChatId
+                    ?: availableChats.firstOrNull { it.isDefaultWakeChat }?.id
+                    ?: availableChats.firstOrNull()?.id
+            )
+        }
+        var selectedChatTitle by remember(editShortcut, availableChats) {
+            mutableStateOf(
+                editShortcut?.targetChatTitle
+                    ?: availableChats.firstOrNull { it.id == selectedChatId }?.title
+            )
+        }
+        var chatPickerQuery by remember(editShortcut) { mutableStateOf("") }
         var validationError by remember { mutableStateOf<String?>(null) }
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -241,9 +270,10 @@ fun VoiceGestureSettingsCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(24.dp)
                     .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -354,7 +384,17 @@ fun VoiceGestureSettingsCard(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { selectedAction = action }
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clickable {
+                                    selectedAction = action
+                                    validationError = null
+                                    if (action == VoiceGestureActionType.OPEN_CHAT_AND_DICTATE && selectedChatId == null && availableChats.isNotEmpty()) {
+                                        val fallbackChat = availableChats.firstOrNull { it.isDefaultWakeChat } ?: availableChats.first()
+                                        selectedChatId = fallbackChat.id
+                                        selectedChatTitle = fallbackChat.title
+                                    }
+                                }
+                                .testTag("voice_gesture_action_${action.name.lowercase(Locale.US)}")
                         ) {
                             Row(
                                 modifier = Modifier
@@ -365,7 +405,12 @@ fun VoiceGestureSettingsCard(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = action.name,
+                                        text = when (action) {
+                                            VoiceGestureActionType.OPEN_CHAT_AND_DICTATE -> "Open Chat Thread & Dictate"
+                                            VoiceGestureActionType.CUSTOM_ACTION -> "Custom Action / Prompt"
+                                            VoiceGestureActionType.CLEAR_DASHBOARD -> "Clear Chat Dashboard"
+                                            VoiceGestureActionType.TOGGLE_OFFLINE_ONLINE_AI -> "Toggle Offline / Online AI"
+                                        },
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                                     )
                                     Text(
@@ -373,6 +418,7 @@ fun VoiceGestureSettingsCard(
                                             VoiceGestureActionType.CUSTOM_ACTION -> "Triggers custom assistant action or LLM prompt dispatch"
                                             VoiceGestureActionType.CLEAR_DASHBOARD -> "Clears active conversation chat history"
                                             VoiceGestureActionType.TOGGLE_OFFLINE_ONLINE_AI -> "Switches between online and offline Gemini AI processing modes"
+                                            VoiceGestureActionType.OPEN_CHAT_AND_DICTATE -> "Switches focus to a bound chat thread and starts live dictation immediately"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -380,8 +426,111 @@ fun VoiceGestureSettingsCard(
                                 }
                                 RadioButton(
                                     selected = selectedAction == action,
-                                    onClick = { selectedAction = action }
+                                    onClick = {
+                                        selectedAction = action
+                                        validationError = null
+                                    }
                                 )
+                            }
+                        }
+                    }
+                }
+
+                if (selectedAction == VoiceGestureActionType.OPEN_CHAT_AND_DICTATE) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Text(
+                        text = "Bound Target Chat Thread",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (availableChats.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "No saved chat threads available yet. Create a chat first to bind this voice shortcut.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = chatPickerQuery,
+                            onValueChange = { chatPickerQuery = it },
+                            placeholder = { Text("Filter chat threads…") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("voice_gesture_chat_picker_search")
+                        )
+                        val matchingChats = remember(availableChats, chatPickerQuery) {
+                            val q = chatPickerQuery.trim()
+                            if (q.isEmpty()) availableChats else availableChats.filter {
+                                it.title.contains(q, ignoreCase = true) ||
+                                    it.wakeWord.contains(q, ignoreCase = true) ||
+                                    it.category.contains(q, ignoreCase = true)
+                            }
+                        }
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("voice_gesture_chat_picker_list")
+                        ) {
+                            matchingChats.take(8).forEach { chat ->
+                                val isChatSelected = selectedChatId == chat.id
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isChatSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                    else MaterialTheme.colorScheme.surface,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        width = if (isChatSelected) 1.5.dp else 1.dp,
+                                        color = if (isChatSelected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .clickable {
+                                            selectedChatId = chat.id
+                                            selectedChatTitle = chat.title
+                                            validationError = null
+                                        }
+                                        .testTag("voice_gesture_chat_option_${chat.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = chat.title,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                            )
+                                            Text(
+                                                text = "${chat.category} • Wake: \"${chat.wakeWord}\"",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        RadioButton(
+                                            selected = isChatSelected,
+                                            onClick = {
+                                                selectedChatId = chat.id
+                                                selectedChatTitle = chat.title
+                                                validationError = null
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -413,6 +562,14 @@ fun VoiceGestureSettingsCard(
                                 return@Button
                             }
 
+                            if (selectedAction == VoiceGestureActionType.OPEN_CHAT_AND_DICTATE &&
+                                availableChats.isNotEmpty() &&
+                                (selectedChatId == null || selectedChatId!! <= 0L)
+                            ) {
+                                validationError = "Please select a target chat thread for this voice shortcut."
+                                return@Button
+                            }
+
                             // Check duplicate against existing shortcuts (case-insensitive, excluding current editing shortcut)
                             val isDuplicate = shortcuts.any { sc ->
                                 sc.triggerPhrase.equals(trimmedPhrase, ignoreCase = true) &&
@@ -424,13 +581,22 @@ fun VoiceGestureSettingsCard(
                                 return@Button
                             }
 
+                            val boundChatId = if (selectedAction == VoiceGestureActionType.OPEN_CHAT_AND_DICTATE) selectedChatId else null
+                            val boundChatTitle = if (selectedAction == VoiceGestureActionType.OPEN_CHAT_AND_DICTATE) {
+                                selectedChatTitle ?: availableChats.firstOrNull { it.id == boundChatId }?.title
+                            } else {
+                                null
+                            }
+
                             val current = shortcuts.toMutableList()
                             if (editShortcut != null) {
                                 val idx = current.indexOfFirst { it.id == editShortcut!!.id }
                                 if (idx >= 0) {
                                     current[idx] = current[idx].copy(
                                         triggerPhrase = trimmedPhrase,
-                                        actionType = selectedAction
+                                        actionType = selectedAction,
+                                        targetChatId = boundChatId,
+                                        targetChatTitle = boundChatTitle
                                     )
                                 }
                             } else {
@@ -440,7 +606,9 @@ fun VoiceGestureSettingsCard(
                                         id = newId,
                                         triggerPhrase = trimmedPhrase,
                                         actionType = selectedAction,
-                                        isEnabled = true
+                                        isEnabled = true,
+                                        targetChatId = boundChatId,
+                                        targetChatTitle = boundChatTitle
                                     )
                                 )
                             }

@@ -435,6 +435,139 @@ fun VoiceWaveformVisualizer(
                     center = center
                 )
             }
+
+            ListeningWaveformTheme.MODERN_PULSE -> {
+                val energy = if (isListening) (0.28f + (springRms / 10f) * 0.72f).coerceIn(0.24f, 1f) else 0.14f
+                val center = Offset(canvasWidth / 2f, centerY)
+                val maxRadius = (minOf(canvasWidth, canvasHeight) * 0.48f).coerceAtLeast(4f)
+                // Soft concentric pulse halos
+                for (ring in 0..2) {
+                    val cycle = ((phase / 6.283185f) + ring * 0.33f) % 1f
+                    val ringR = maxRadius * (0.35f + 0.65f * cycle) * (0.78f + 0.25f * energy)
+                    val ringColor = if (ring % 2 == 0) primaryColor else secondaryColor
+                    drawCircle(
+                        color = ringColor.copy(alpha = if (isListening) (1f - cycle) * 0.65f else (1f - cycle) * 0.22f),
+                        radius = ringR,
+                        center = center,
+                        style = Stroke(width = (2.2.dp.toPx() * (1f - cycle * 0.4f)).coerceAtLeast(1f))
+                    )
+                }
+                // Symmetrical modern pulse wings
+                val wingSpan = ((canvasWidth / 2f) - maxRadius * 1.15f).coerceAtLeast(0f)
+                if (wingSpan > 6f) {
+                    val segs = (safeBars / 2).coerceIn(3, 10)
+                    val segStep = wingSpan / segs
+                    for (i in 0 until segs) {
+                        val pulseAmp = ((sin(phase * 1.8f - i * 0.8f) + 1f) / 2f)
+                        val barH = (canvasHeight * (0.18f + 0.68f * energy * pulseAmp) * (1f - i.toFloat() / (segs + 1)))
+                            .coerceIn(2.dp.toPx(), canvasHeight * 0.92f)
+                        val barW = (segStep * 0.45f).coerceIn(2f, 6.dp.toPx())
+                        val dx = maxRadius * 1.15f + i * segStep + segStep * 0.25f
+                        val tint = if (isListening && pulseAmp > 0.7f) rmsPeakTickColor else primaryColor.copy(alpha = if (isListening) 0.85f else 0.35f)
+                        drawRoundRect(
+                            color = tint,
+                            topLeft = Offset(canvasWidth / 2f - dx - barW / 2f, centerY - barH / 2f),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                        )
+                        drawRoundRect(
+                            color = tint,
+                            topLeft = Offset(canvasWidth / 2f + dx - barW / 2f, centerY - barH / 2f),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                        )
+                    }
+                }
+                // Luminous central core orb
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            if (isListening) rmsPeakTickColor else outlineColor.copy(alpha = 0.6f),
+                            primaryColor.copy(alpha = if (isListening) 0.35f else 0.12f),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = maxRadius * 0.75f
+                    ),
+                    radius = maxRadius * 0.75f,
+                    center = center
+                )
+            }
+
+            ListeningWaveformTheme.CLASSIC_WAVE -> {
+                val energy = if (isListening) (0.22f + (springRms / 10f) * 0.78f).coerceIn(0.20f, 1f) else 0.10f
+                val stepCount = (safeBars * 3).coerceAtLeast(28)
+                val primaryWave = Path()
+                val harmonicWave = Path()
+                for (step in 0..stepCount) {
+                    val t = step.toFloat() / stepCount
+                    val x = t * canvasWidth
+                    val env = sin(t * 3.14159f)
+                    val yMain = centerY + canvasHeight * 0.42f * energy * env * sin(phase * 1.6f + t * 12.566f)
+                    val yHarmonic = centerY + canvasHeight * 0.28f * energy * env * sin(phase * 1.15f + t * 8.4f + 1.2f)
+                    if (step == 0) {
+                        primaryWave.moveTo(x, yMain)
+                        harmonicWave.moveTo(x, yHarmonic)
+                    } else {
+                        primaryWave.lineTo(x, yMain)
+                        harmonicWave.lineTo(x, yHarmonic)
+                    }
+                }
+                drawLine(
+                    color = outlineColor.copy(alpha = 0.28f),
+                    start = Offset(0f, centerY),
+                    end = Offset(canvasWidth, centerY),
+                    strokeWidth = 1.dp.toPx()
+                )
+                drawPath(
+                    path = harmonicWave,
+                    color = (if (isListening) secondaryColor else outlineColor).copy(alpha = 0.50f),
+                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = primaryWave,
+                    color = if (isListening) primaryColor else outlineColor.copy(alpha = 0.65f),
+                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
+
+            ListeningWaveformTheme.MINIMALIST_GLOW -> {
+                val energy = if (isListening) (0.26f + (springRms / 10f) * 0.74f).coerceIn(0.24f, 1f) else 0.14f
+                val breath = ((sin(phase * 1.25f) + 1f) / 2f)
+                val pillWidth = (canvasWidth * (0.48f + 0.42f * energy * (0.7f + 0.3f * breath))).coerceAtLeast(16.dp.toPx())
+                val pillHeight = (canvasHeight * (0.22f + 0.32f * energy)).coerceIn(4.dp.toPx(), canvasHeight * 0.72f)
+                val leftX = (canvasWidth - pillWidth) / 2f
+                val auraR = (pillWidth * 0.55f).coerceAtLeast(12.dp.toPx())
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            (if (isListening) primaryColor else outlineColor).copy(alpha = if (isListening) 0.28f + 0.18f * energy else 0.10f),
+                            Color.Transparent
+                        ),
+                        center = Offset(canvasWidth / 2f, centerY),
+                        radius = auraR
+                    ),
+                    radius = auraR,
+                    center = Offset(canvasWidth / 2f, centerY)
+                )
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(
+                        colors = if (isListening) {
+                            listOf(
+                                primaryColor.copy(alpha = 0.35f),
+                                rmsPeakTickColor.copy(alpha = 0.95f),
+                                secondaryColor.copy(alpha = 0.85f),
+                                primaryColor.copy(alpha = 0.35f)
+                            )
+                        } else {
+                            listOf(outlineColor.copy(alpha = 0.30f), outlineColor.copy(alpha = 0.55f), outlineColor.copy(alpha = 0.30f))
+                        }
+                    ),
+                    topLeft = Offset(leftX, centerY - pillHeight / 2f),
+                    size = Size(pillWidth, pillHeight),
+                    cornerRadius = CornerRadius(pillHeight / 2f, pillHeight / 2f)
+                )
+            }
         }
     }
 }

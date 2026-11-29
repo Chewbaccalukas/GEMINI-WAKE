@@ -1304,6 +1304,8 @@ internal fun MainViewModel.startSpeechRecognizerInternal(userInitiated: Boolean 
 }
 
 internal fun MainViewModel.stopSpeechRecognizerInternal(markIntentionallyPaused: Boolean = false) {
+    postWakeListeningTimeoutJob?.cancel()
+    postWakeListeningTimeoutJob = null
     wakeWordManager.updateExternalListeningState(false)
     if (markIntentionallyPaused || (!speechRecognitionCoordinator.isInChatDictationMode && !_isWakeHandoffInProgress.value)) {
         wakeWordManager.isExternalSpeechRecognizerActive = false
@@ -1565,6 +1567,8 @@ fun MainViewModel.dismissWakeHandoffVisualIndicator() {
 }
 
 fun MainViewModel.enterSleepMode(reason: String = "Say \"Gemini, wake up\" or tap Wake Up to resume") {
+    postWakeListeningTimeoutJob?.cancel()
+    postWakeListeningTimeoutJob = null
     _isSleepMode.value = true
     _sleepModeReason.value = reason
     com.example.voice.AudioCommandSanitizer.playRadarToggleHaptic(
@@ -1990,27 +1994,52 @@ fun MainViewModel.handleIncomingBackgroundWakeIntent(
         return null
     }
 
-    val resolvedLoc = com.example.util.AppSettingsManager.resolveCurrentLocationContext(getApplication())
-    val routingDecision = com.example.voice.WakeWordRoutingEngine.resolveTargetChatForWakeWord(
-        spokenWakePhrase = cleanPhrase,
-        chats = availableChats,
-        configuredWakeWords = allWakeWords.value,
-        favoriteChatIds = favoriteChatIds.value,
-        chatCategoryMap = chatCategoryMap.value,
-        chatTagsMap = chatTagsMap.value,
-        chatPriorityMap = chatPriorityMap.value,
-        locationProfile = resolvedLoc.effectiveProfile,
-        contextTriggerRules = contextTriggerRules.value,
-        categoryWakeWordMap = categoryWakeWordMap.value,
-        wakeWordActionMap = wakeWordActionMap.value,
-        spokenContextOrTranscript = initialQuery.orEmpty(),
-        contextualRoutingEnabled = contextualRoutingEnabled.value,
-        promptFavoritesOnGeneralWake = promptFavoritesOnWake.value
-    )
-
-    val validTarget = explicitTargetChatId?.takeIf { it > 0L }?.let { id ->
-        availableChats.firstOrNull { it.id == id }
+    val shortcutIntentProbe = listOfNotNull(
+        initialQuery?.trim()?.takeIf { it.isNotBlank() },
+        cleanPhrase
+    ).joinToString(" ").trim()
+    val parsedChatIntent = if (shortcutIntentProbe.isNotBlank()) {
+        com.example.voice.WakeWordRoutingEngine.parseAndNavigateChatIntentFromWake(
+            context = getApplication(),
+            rawTranscript = shortcutIntentProbe,
+            matchedWakePhrase = cleanPhrase,
+            chats = availableChats,
+            configuredWakeWords = allWakeWords.value,
+            chatCategoryMap = chatCategoryMap.value,
+            chatPriorityMap = chatPriorityMap.value,
+            dispatchNavigation = false
+        )
+    } else {
+        null
     }
+    val customShortcutHit = parsedChatIntent?.matchedShortcut != null && parsedChatIntent.targetChat != null
+
+    val resolvedLoc = com.example.util.AppSettingsManager.resolveCurrentLocationContext(getApplication())
+    val routingDecision = if (customShortcutHit) {
+        null
+    } else {
+        com.example.voice.WakeWordRoutingEngine.resolveTargetChatForWakeWord(
+            spokenWakePhrase = cleanPhrase,
+            chats = availableChats,
+            configuredWakeWords = allWakeWords.value,
+            favoriteChatIds = favoriteChatIds.value,
+            chatCategoryMap = chatCategoryMap.value,
+            chatTagsMap = chatTagsMap.value,
+            chatPriorityMap = chatPriorityMap.value,
+            locationProfile = resolvedLoc.effectiveProfile,
+            contextTriggerRules = contextTriggerRules.value,
+            categoryWakeWordMap = categoryWakeWordMap.value,
+            wakeWordActionMap = wakeWordActionMap.value,
+            spokenContextOrTranscript = initialQuery.orEmpty(),
+            contextualRoutingEnabled = contextualRoutingEnabled.value,
+            promptFavoritesOnGeneralWake = promptFavoritesOnWake.value
+        )
+    }
+
+    val validTarget = (if (customShortcutHit) parsedChatIntent?.targetChat else null)
+        ?: explicitTargetChatId?.takeIf { it > 0L }?.let { id ->
+            availableChats.firstOrNull { it.id == id }
+        }
         ?: routingDecision?.targetChat
         ?: routingDecision?.fallbackChat
         ?: availableChats.firstOrNull { it.isDefaultWakeChat }
@@ -2045,31 +2074,105 @@ fun MainViewModel.handleIncomingBackgroundWakeIntent(
         return validTarget
     }
 
-    var effectiveTarget = validTarget
+    val effectivePrompt = if (customShortcutHit) {
+        parsedChatIntent?.remainingQuery
+    } else {
+        sanitizedQuery ?: routingDecision?.starterPrompt?.trim()?.takeIf { it.isNotBlank() }
+    }
+    val shouldStartDictationNow = if (customShortcutHit) {
+        parsedChatIntent?.startImmediateDictation == true
+    } else {
+        autoStartListening
+    }
+
     if (matchedAction == com.example.util.WakeWordActionType.START_NEW_CHAT) {
         val newTitle = routingDecision?.newChatTitle?.takeIf { it.isNotBlank() } ?: "$cleanPhrase Chat"
-        val createdId = kotlinx.coroutines.runBlocking {
-            repository.saveChat(
+        val nowMs = System.currentTimeMillis()
+        _triggerBanner.value = TriggerBanner(
+            chatTitle = newTitle,
+            matchedWord = cleanPhrase,
+            query = effectivePrompt
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val createdId = repository.saveChat(
                 ChatSession(
                     title = newTitle,
                     wakeWord = cleanPhrase,
                     systemInstruction = "You are Gemini, an intelligent and helpful AI assistant.",
                     isPersistent = true,
-                    createdAt = System.currentTimeMillis(),
-                    lastUpdatedAt = System.currentTimeMillis()
+                    createdAt = nowMs,
+                    lastUpdatedAt = nowMs
                 )
             )
+            val createdSession = if (createdId > 0L) {
+                repository.getChatByIdSync(createdId) ?: validTarget.copy(id = createdId, title = newTitle)
+            } else {
+                validTarget
+            }
+            if (createdId > 0L) {
+                syncChatToCloudIfSignedIn(createdId)
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                if (isWakeAutoNavigationBlockedOnCurrentScreen() &&
+                    com.example.voice.WakeWordVoiceService.isMainActivityInForeground
+                ) {
+                    _isWakeHandoffInProgress.value = false
+                    wakeWordManager.setUserVoiceTurn(false)
+                    return@withContext
+                }
+                _wakeReadyVisualCue.value = WakeReadyCueState(
+                    wakePhrase = cleanPhrase,
+                    chatId = createdSession.id,
+                    chatTitle = createdSession.title,
+                    followUpQuery = effectivePrompt,
+                    detectedInBackground = true
+                )
+                triggerWakeHandoffVisualIndicator(
+                    matchedPhrase = cleanPhrase,
+                    targetChatId = createdSession.id,
+                    targetChatTitle = createdSession.title,
+                    initialStage = com.example.ui.components.WakeHandoffStage.ROUTING_HANDOFF,
+                    detectedInBackground = true,
+                    followUpQuery = effectivePrompt
+                )
+                openChat(createdSession.id)
+                _currentScreen.value = com.example.Screen.ChatDetail(createdSession.id)
+                savedStateHandle[MainViewModel.KEY_SAVED_ACTIVE_CHAT_ID] = createdSession.id
+                _wakeRetriggerEventId.update { it + 1L }
+                if (effectivePrompt != null && !_isGenerating.value) {
+                    pendingBackgroundWakeDictationPhrase = null
+                    _pendingWakeQuery.value = null
+                    releaseMicAndAudioFocusForWakeHandoffAndTts("wake_word_detected", enterProcessing = true)
+                    updateWakeHandoffVisualStage(
+                        stage = com.example.ui.components.WakeHandoffStage.DISPATCHING_QUERY,
+                        targetChatId = createdSession.id,
+                        targetChatTitle = createdSession.title,
+                        followUpQuery = effectivePrompt,
+                        autoHideAfterMs = MainViewModel.WAKE_HANDOFF_QUERY_DISPATCH_AUTO_HIDE_MS
+                    )
+                    sendMessage(
+                        chatId = createdSession.id,
+                        text = effectivePrompt,
+                        triggeredByWakeWord = true
+                    )
+                } else if (shouldStartDictationNow && !_isSleepMode.value) {
+                    _pendingWakeQuery.value = null
+                    if (!_hasWindowFocus.value) {
+                        pendingBackgroundWakeDictationPhrase = cleanPhrase
+                    }
+                    startHandsFreeInChatDictationAfterWake(cleanPhrase)
+                } else {
+                    _pendingWakeQuery.value = null
+                    _isWakeHandoffInProgress.value = false
+                    wakeWordManager.setUserVoiceTurn(false)
+                    com.example.voice.WakeWordVoiceService.resumeAfterInternalDictationInMemory()
+                }
+            }
         }
-        if (createdId > 0L) {
-            effectiveTarget = kotlinx.coroutines.runBlocking {
-                repository.getChatByIdSync(createdId)
-            } ?: validTarget.copy(id = createdId, title = newTitle)
-            syncChatToCloudIfSignedIn(createdId)
-        }
+        return validTarget.copy(title = newTitle)
     }
 
-    val effectivePrompt = sanitizedQuery
-        ?: routingDecision?.starterPrompt?.trim()?.takeIf { it.isNotBlank() }
+    val effectiveTarget = validTarget
 
     _triggerBanner.value = TriggerBanner(
         chatTitle = effectiveTarget.title,
@@ -2133,7 +2236,7 @@ fun MainViewModel.handleIncomingBackgroundWakeIntent(
             text = effectivePrompt,
             triggeredByWakeWord = true
         )
-    } else if (autoStartListening && !_isSleepMode.value) {
+    } else if (shouldStartDictationNow && !_isSleepMode.value) {
         _pendingWakeQuery.value = null
         if (!_hasWindowFocus.value) {
             pendingBackgroundWakeDictationPhrase = cleanPhrase
@@ -2288,8 +2391,45 @@ fun MainViewModel.startHandsFreeInChatDictationAfterWake(
             targetChatTitle = targetChat?.title ?: "Active Chat",
             quickActions = quickActions
         )
+        armPostWakeListeningTimeoutWatchdog()
     }
     return true
+}
+
+internal fun MainViewModel.armPostWakeListeningTimeoutWatchdog() {
+    postWakeListeningTimeoutJob?.cancel()
+    val timeoutMs = com.example.util.AppSettingsManager.getPostWakeListeningTimeoutMs(getApplication())
+    postWakeListeningTimeoutJob = viewModelScope.launch {
+        kotlinx.coroutines.delay(timeoutMs)
+        val hasBufferedOrDraftSpeech = _currentDraftText.value.isNotBlank() ||
+            _dictationPreviewText.value.isNotBlank() ||
+            speechRecognitionCoordinator.getAccumulatedDictationSegments().isNotEmpty()
+        if (_isInChatDictationActive.value &&
+            !_isGenerating.value &&
+            !speechRecognitionCoordinator.isProcessing &&
+            !hasBufferedOrDraftSpeech
+        ) {
+            speechRecognitionCoordinator.revertPostWakeListeningSessionToIdle(
+                reason = "viewmodel_listening_timeout_${timeoutMs}ms"
+            )
+        }
+    }
+}
+
+fun MainViewModel.handlePostWakeListeningTimeoutIdle() {
+    postWakeListeningTimeoutJob?.cancel()
+    postWakeListeningTimeoutJob = null
+    com.example.profile.AcousticProfileVaultManager.dismissTimedWakeCueCard()
+    dismissWakeHandoffVisualIndicator()
+    _isInChatDictationActive.value = false
+    _isInternalDictationActive.value = false
+    _dictationPreviewText.value = ""
+    _isDictationSilencePromptActive.value = false
+    isManualDictationOverrideActive = false
+    wakeWordManager.completeChatTurnAndReleaseMic()
+    val timeoutSec = com.example.util.AppSettingsManager.getPostWakeListeningTimeoutSec(getApplication())
+    wakeWordManager.setStatusMessage("Listening timed out after ${timeoutSec}s — returned to idle")
+    resumePassiveWakeLoopAfterTurnFinally("post_wake_listening_timeout")
 }
 
 fun MainViewModel.executeTimedWakeCueQuickAction(action: com.example.profile.TimedWakeCueQuickAction) {

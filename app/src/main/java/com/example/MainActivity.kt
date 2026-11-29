@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1442,6 +1443,9 @@ fun MainApp(
     var showCouplerDialog by remember { mutableStateOf(false) }
     var couplerInitialPayload by remember { mutableStateOf("") }
     var couplerInitialTab by remember { mutableIntStateOf(0) }
+    val hasCompletedVoiceGestureTutorial by com.example.util.AppSettingsManager.hasCompletedVoiceGestureTutorial.collectAsStateWithLifecycle()
+    var showVoiceGestureTutorialOverlay by rememberSaveable { mutableStateOf(false) }
+    var hasAutoShownTutorialThisSession by rememberSaveable { mutableStateOf(false) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -1733,6 +1737,13 @@ fun MainApp(
         }
     }
 
+    LaunchedEffect(hasCompletedVoiceGestureTutorial, isPermissionGateDialogVisible) {
+        if (!hasCompletedVoiceGestureTutorial && !isPermissionGateDialogVisible && !hasAutoShownTutorialThisSession) {
+            hasAutoShownTutorialThisSession = true
+            showVoiceGestureTutorialOverlay = true
+        }
+    }
+
     val navigateInApp: (Screen) -> Unit = { targetScreen ->
         com.example.ui.components.GlobalDrawerController.closeLeftNavDrawer()
         com.example.ui.components.GlobalDrawerController.closeRightQuickActionDrawer()
@@ -1814,7 +1825,8 @@ fun MainApp(
         showCouplerDialog,
         showImportDialog,
         showCreateEditDialog,
-        showSelectCategoryDialog
+        showSelectCategoryDialog,
+        showVoiceGestureTutorialOverlay
     ) {
         WakeWordVoiceService.hasActiveOverlayOrShade =
             !hasWindowFocus ||
@@ -1825,7 +1837,8 @@ fun MainApp(
                 showCouplerDialog ||
                 showImportDialog ||
                 showCreateEditDialog ||
-                showSelectCategoryDialog
+                showSelectCategoryDialog ||
+                showVoiceGestureTutorialOverlay
     }
 
     LaunchedEffect(
@@ -1937,6 +1950,9 @@ fun MainApp(
             null
         }
     if (screen is Screen.Chat && screenChatForRender == null) {
+        androidx.compose.runtime.LaunchedEffect(screen.chatId) {
+            viewModel.selectChat(screen.chatId)
+        }
         androidx.compose.foundation.layout.Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2228,7 +2244,12 @@ fun MainApp(
             onRequestRecordSnippet = { chatId, slotIndex ->
                 requestAudioPermissionAndExecute(PendingAudioAction.RecordWakeSnippet(chatId, slotIndex))
             },
-            onRequestLocationPermissions = { launchRequiredPermissionsRequest() }
+            onRequestLocationPermissions = { launchRequiredPermissionsRequest() },
+            onResetPermissions = { handleResetPermissions() },
+            onReplayVoiceGestureTutorial = {
+                hasAutoShownTutorialThisSession = true
+                showVoiceGestureTutorialOverlay = true
+            }
         )
     } else if (screen is Screen.CloudBackupVault) {
         MainCloudBackupVaultSection(
@@ -2890,6 +2911,19 @@ fun MainApp(
             currentScreen = currentScreen,
             onNavigate = navigateInApp,
             onQuitExit = { showPowerConfirmDialog = true }
+        )
+    }
+
+    if (showVoiceGestureTutorialOverlay) {
+        com.example.ui.components.VoiceGestureTutorialOverlay(
+            onDismiss = {
+                showVoiceGestureTutorialOverlay = false
+                com.example.util.AppSettingsManager.setVoiceGestureTutorialCompleted(context, true)
+            },
+            onComplete = {
+                showVoiceGestureTutorialOverlay = false
+                com.example.util.AppSettingsManager.setVoiceGestureTutorialCompleted(context, true)
+            }
         )
     }
     }
@@ -3968,6 +4002,9 @@ private fun MainVoiceInteractionHistorySection(
         onClearHistory = {
             viewModel.clearVoiceInteractionHistory()
         },
+        onRetriggerWakeEvent = { entry ->
+            viewModel.retriggerWakeEventFromLog(entry)
+        },
         onOpenBatterySettings = {
             viewModel.openBatteryOptimizationSettings()
         },
@@ -4348,7 +4385,9 @@ private fun MainSettingsSection(
     onSaveBackupToDevice: (com.example.util.BackupExportFormat) -> Unit,
     onShareBackupFile: (com.example.util.BackupExportFormat) -> Unit,
     onRequestRecordSnippet: (Long, Int) -> Unit = { _, _ -> },
-    onRequestLocationPermissions: () -> Unit = {}
+    onRequestLocationPermissions: () -> Unit = {},
+    onResetPermissions: () -> Unit = {},
+    onReplayVoiceGestureTutorial: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var cacheActionPendingClear by remember { mutableStateOf<String?>(null) }
@@ -4714,7 +4753,17 @@ private fun MainSettingsSection(
         onClearKeywordLogs = { viewModel.clearKeywordDictionaryLogs() },
         onSaveCustomWakeWordAssociation = { phrase, targetChatId ->
             viewModel.saveCustomWakeWordAssociation(phrase, targetChatId)
-        }
+        },
+        notifyActiveChatReplies = viewModel.notifyActiveChatReplies.collectAsStateWithLifecycle().value,
+        onToggleNotifyActiveChatReplies = { enabled ->
+            viewModel.setNotifyActiveChatReplies(enabled)
+        },
+        permissionsResetCount = viewModel.permissionsResetCount.collectAsStateWithLifecycle().value,
+        onResetPermissions = onResetPermissions,
+        onRetriggerWakeEvent = { entry ->
+            viewModel.retriggerWakeEventFromLog(entry)
+        },
+        onReplayVoiceGestureTutorial = onReplayVoiceGestureTutorial
     )
 
     if (cacheActionPendingClear != null) {

@@ -63,6 +63,8 @@ class StreamingVoicePlayer(
     private var audioTrack: AudioTrack? = null
     private val audioQueue = Channel<ByteArray>(Channel.UNLIMITED)
     private var playbackJob: Job? = null
+    private var pitchCollectorJob: Job? = null
+    private val playbackGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
@@ -78,6 +80,11 @@ class StreamingVoicePlayer(
     init {
         initAudioTrack()
         startPlaybackLoop()
+        pitchCollectorJob = scope.launch(Dispatchers.Default) {
+            com.example.util.AppSettingsManager.ttsSpeechPitch.collect { updatedPitch ->
+                setPlaybackPitch(updatedPitch)
+            }
+        }
     }
 
     private fun initAudioTrack() {
@@ -108,6 +115,7 @@ class StreamingVoicePlayer(
 
             if (track.state == AudioTrack.STATE_INITIALIZED) {
                 runCatching { track.setVolume(currentVolume.coerceIn(0f, 1f)) }
+                applyPitchToTrack(track, currentPitch)
                 audioTrack = track
             } else {
                 Log.w(TAG, "AudioTrack failed to initialize in MODE_STREAM")
@@ -152,13 +160,17 @@ class StreamingVoicePlayer(
                 val track = audioTrack
                 if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
                     try {
+                        applyPitchToTrack(track, currentPitch)
                         if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
                             track.play()
                         }
+                        emitBoundedSpeakingHapticIfEnabled()
                         track.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
                     } catch (e: Exception) {
                         Log.w(TAG, "AudioTrack write error: ${e.message}")
                         com.example.util.VoiceCrashlyticsMonitor.recordVoiceException("StreamingVoicePlayer", "audioTrack.write", e)
+                        runCatching { track.release() }
+                        audioTrack = null
                     }
                 }
 
@@ -205,6 +217,25 @@ class StreamingVoicePlayer(
     val volume: Float
         get() = currentVolume
 
+    @Volatile
+    private var currentPitch: Float = com.example.util.AppSettingsManager.ttsSpeechPitch.value
+        .coerceIn(
+            com.example.util.AppSettingsManager.MIN_TTS_SPEECH_PITCH,
+            com.example.util.AppSettingsManager.MAX_TTS_SPEECH_PITCH
+        )
+    val playbackPitch: Float
+        get() = currentPitch
+
+    @Volatile
+    private var boundAppContext: Context? = null
+
+    @Volatile
+    private var lastSpeakingHapticAtMs: Long = 0L
+
+    fun attachContext(context: Context) {
+        boundAppContext = context.applicationContext ?: context
+    }
+
     /**
      * Updates the playback volume (0.0 to 1.0).
      */
@@ -215,6 +246,52 @@ class StreamingVoicePlayer(
             audioTrack?.setVolume(clamped)
         } catch (e: Exception) {
             Log.w(TAG, "Error setting volume: ${e.message}")
+        }
+    }
+
+    /**
+     * Updates the neural voice AudioTrack pitch multiplier (`0.50f`..`2.00f`).
+     */
+    fun setPlaybackPitch(pitch: Float) {
+        val clamped = if (pitch.isNaN()) {
+            com.example.util.AppSettingsManager.DEFAULT_TTS_SPEECH_PITCH
+        } else {
+            pitch.coerceIn(
+                com.example.util.AppSettingsManager.MIN_TTS_SPEECH_PITCH,
+                com.example.util.AppSettingsManager.MAX_TTS_SPEECH_PITCH
+            )
+        }
+        currentPitch = clamped
+        audioTrack?.let { applyPitchToTrack(it, clamped) }
+    }
+
+    private fun applyPitchToTrack(track: AudioTrack, pitch: Float) {
+        runCatching {
+            if (track.state == AudioTrack.STATE_INITIALIZED) {
+                val params = track.playbackParams
+                if (kotlin.math.abs(params.pitch - pitch) > 0.005f) {
+                    params.pitch = pitch
+                    track.playbackParams = params
+                }
+            }
+        }
+    }
+
+    private fun emitBoundedSpeakingHapticIfEnabled() {
+        val ctx = boundAppContext ?: return
+        if (!com.example.util.AppSettingsManager.isAssistantSpeakingHapticEnabled(ctx)) return
+        val now = System.currentTimeMillis()
+        if (now - lastSpeakingHapticAtMs < 650L) return
+        lastSpeakingHapticAtMs = now
+        runCatching {
+            com.example.haptics.HapticFeedbackManager.dispatchDualLayer(
+                context = ctx,
+                pattern = com.example.haptics.HapticPatternPreset.SOFT_BREATH,
+                lightColor = com.example.haptics.LightColorChoice.EMERALD_GLOW,
+                constantKind = com.example.haptics.HapticConstantKind.SEGMENT_TICK,
+                triggerLabel = "Assistant Speaking (Orion)",
+                isPreview = false
+            )
         }
     }
 
@@ -240,6 +317,7 @@ class StreamingVoicePlayer(
      * Used for barge-in interruptions when the user begins speaking.
      */
     fun stop() {
+        playbackGeneration.incrementAndGet()
         // Drain pending queue
         while (!audioQueue.isEmpty) {
             audioQueue.tryReceive()
@@ -269,7 +347,9 @@ class StreamingVoicePlayer(
         pitch: Float = com.example.util.AppSettingsManager.ttsSpeechPitch.value
     ) {
         stop()
+        val activeGen = playbackGeneration.get()
         if (context != null) {
+            attachContext(context)
             runCatching {
                 val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                 @Suppress("DEPRECATION")
@@ -287,7 +367,9 @@ class StreamingVoicePlayer(
 
         scope.launch(Dispatchers.Default) {
             val samplePcm = generateOrionSamplePcm(sampleRate, clampedPitch)
-            feedPcmChunk(samplePcm)
+            if (playbackGeneration.get() == activeGen) {
+                feedPcmChunk(samplePcm)
+            }
         }
     }
 
@@ -340,7 +422,10 @@ class StreamingVoicePlayer(
 
     fun release() {
         stop()
+        pitchCollectorJob?.cancel()
+        pitchCollectorJob = null
         playbackJob?.cancel()
+        playbackJob = null
         audioQueue.close()
         try {
             audioTrack?.release()

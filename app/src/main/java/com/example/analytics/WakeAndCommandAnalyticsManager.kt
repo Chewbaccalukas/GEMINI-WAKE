@@ -121,11 +121,26 @@ data class WakeWordSeriesMeta(
     val colorIndex: Int
 )
 
+enum class WakeWordAnalyticsGranularity(val displayLabel: String) {
+    DAILY("Daily"),
+    WEEKLY("Weekly")
+}
+
 data class WakeWordDailyUsagePoint(
     val dayIndex: Int,
     val dayStartMs: Long,
     val dateLabel: String,
     val shortLabel: String,
+    val totalHits: Int,
+    val countsByNormalizedPhrase: Map<String, Int>
+)
+
+data class WakeWordWeeklyUsagePoint(
+    val weekIndex: Int,
+    val weekStartMs: Long,
+    val weekEndMs: Long,
+    val weekLabel: String,
+    val rangeLabel: String,
     val totalHits: Int,
     val countsByNormalizedPhrase: Map<String, Int>
 )
@@ -141,7 +156,11 @@ data class WakeWord30DayUsageSnapshot(
     val series: List<WakeWordSeriesMeta>,
     val dailyPoints: List<WakeWordDailyUsagePoint>,
     val availablePhrases: List<String>,
-    val generatedAtMs: Long = System.currentTimeMillis()
+    val generatedAtMs: Long = System.currentTimeMillis(),
+    val weeklyPoints: List<WakeWordWeeklyUsagePoint> = emptyList(),
+    val peakWeekLabel: String = "None yet",
+    val peakWeekHits: Int = 0,
+    val weeklyAverageHits: Float = 0f
 )
 
 /**
@@ -607,6 +626,46 @@ object WakeAndCommandAnalyticsManager {
             "None yet"
         }
 
+        // Aggregate the 30-day window into contiguous chronological weekly buckets
+        val weekBuckets = dailyPoints.chunked(7)
+        val weeklyPoints = weekBuckets.mapIndexed { weekIndex, chunk ->
+            val firstDay = chunk.first()
+            val lastDay = chunk.last()
+            val combinedCounts = linkedMapOf<String, Int>()
+            chunk.forEach { dayPt ->
+                dayPt.countsByNormalizedPhrase.forEach { (phraseKey, count) ->
+                    combinedCounts[phraseKey] = (combinedCounts[phraseKey] ?: 0) + count
+                }
+            }
+            val weekNumLabel = if (weekIndex == weekBuckets.lastIndex) "This Wk" else "Wk ${weekIndex + 1}"
+            val rangeLabel = if (firstDay.dateLabel == lastDay.dateLabel) {
+                firstDay.dateLabel
+            } else {
+                "${firstDay.dateLabel}–${lastDay.dateLabel}"
+            }
+            WakeWordWeeklyUsagePoint(
+                weekIndex = weekIndex,
+                weekStartMs = firstDay.dayStartMs,
+                weekEndMs = lastDay.dayStartMs + ONE_DAY_MS - 1L,
+                weekLabel = weekNumLabel,
+                rangeLabel = rangeLabel,
+                totalHits = combinedCounts.values.sum(),
+                countsByNormalizedPhrase = combinedCounts.toMap()
+            )
+        }
+        val peakWeekPoint = weeklyPoints.maxByOrNull { it.totalHits }
+        val peakWeekHits = peakWeekPoint?.totalHits ?: 0
+        val peakWeekLabel = if (peakWeekHits > 0 && peakWeekPoint != null) {
+            "${peakWeekPoint.weekLabel} (${peakWeekPoint.rangeLabel})"
+        } else {
+            "None yet"
+        }
+        val weeklyAverageHits = if (weeklyPoints.isNotEmpty()) {
+            totalWakeHits30d.toFloat() / weeklyPoints.size.toFloat()
+        } else {
+            0f
+        }
+
         return WakeWord30DayUsageSnapshot(
             windowDays = WAKE_WORD_30D_WINDOW_DAYS,
             totalWakeHits30d = totalWakeHits30d,
@@ -618,7 +677,11 @@ object WakeAndCommandAnalyticsManager {
             series = series,
             dailyPoints = dailyPoints,
             availablePhrases = series.map { it.phrase },
-            generatedAtMs = nowMs
+            generatedAtMs = nowMs,
+            weeklyPoints = weeklyPoints,
+            peakWeekLabel = peakWeekLabel,
+            peakWeekHits = peakWeekHits,
+            weeklyAverageHits = weeklyAverageHits
         )
     }
 

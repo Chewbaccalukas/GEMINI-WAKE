@@ -426,6 +426,7 @@ class LocalSyncRelayServer(
         scope.launch(Dispatchers.IO + relayExceptionHandler) {
             try {
                 socket.use { client ->
+                    client.soTimeout = 15_000
                     val reader = BufferedReader(InputStreamReader(client.getInputStream()))
                     val line = reader.readLine() ?: return@use
                     val parts = line.split(" ")
@@ -630,6 +631,7 @@ class LocalSyncRelayServer(
     }
 
     private fun handleSseStream(client: Socket) {
+        runCatching { client.soTimeout = 0 }
         val out = client.getOutputStream()
         val headers = "HTTP/1.1 200 OK\r\n" +
             "Content-Type: text/event-stream; charset=utf-8\r\n" +

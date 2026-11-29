@@ -93,7 +93,11 @@ class SpeechRecognitionCoordinator(
     private val isTtsSpeakingProvider: () -> Boolean = { false },
     private val onDiagnosticTrace: (stage: String, details: String) -> Unit = { _, _ -> },
     private val onNonSilenceRecognitionError: (errorCode: Int, errorLabel: String, isDictating: Boolean) -> Unit = { _, _, _ -> },
-    private val onKeywordBoundaryTranscript: (candidates: List<String>, isDictationSegment: Boolean, stabilizationSource: TranscriptStabilizationSource) -> Boolean = { _, _, _ -> false }
+    private val onKeywordBoundaryTranscript: (candidates: List<String>, isDictationSegment: Boolean, stabilizationSource: TranscriptStabilizationSource) -> Boolean = { _, _, _ -> false },
+    private val postWakeListeningTimeoutMsProvider: () -> Long = {
+        com.example.util.AppSettingsManager.getPostWakeListeningTimeoutMs(context)
+    },
+    private val onPostWakeListeningTimeoutRevertedToIdle: () -> Unit = {}
 ) {
 
     fun isTtsOrStreamingPlaying(): Boolean =
@@ -364,6 +368,13 @@ class SpeechRecognitionCoordinator(
     private var dictationSilencePromptJob: Job? = null
     private var midSpeechStallWatchdogJob: Job? = null
     private var speechBoundary250msJob: Job? = null
+    private var postWakeIdleTimeoutJob: Job? = null
+    @Volatile
+    private var activePostWakeSessionStartedAtMs: Long = 0L
+    @Volatile
+    private var sawSpeechDuringPostWakeSession: Boolean = false
+    private val _isPostWakeListeningTimeoutActive = MutableStateFlow(false)
+    val isPostWakeListeningTimeoutActive: StateFlow<Boolean> = _isPostWakeListeningTimeoutActive.asStateFlow()
     @Volatile
     var scoDisconnectDebounceCount: Int = 0
         private set
@@ -640,6 +651,11 @@ class SpeechRecognitionCoordinator(
         trailingSilenceDebounceJob = null
         speechBoundary250msJob?.cancel()
         speechBoundary250msJob = null
+        postWakeIdleTimeoutJob?.cancel()
+        postWakeIdleTimeoutJob = null
+        activePostWakeSessionStartedAtMs = 0L
+        sawSpeechDuringPostWakeSession = false
+        _isPostWakeListeningTimeoutActive.value = false
         dictationSilenceTimerJob?.cancel()
         dictationSilenceTimerJob = null
         clearDictationSilencePromptInternal(notifyCallback = true)
@@ -856,10 +872,106 @@ class SpeechRecognitionCoordinator(
 
     fun notifyManualComposerActivityDuringDictation() {
         if (isInChatDictationMode) {
+            markPostWakeSpeechActivity()
             lastDictationSpeechActivityEpochMs = clockMs()
             resetDictationSilenceActivityOnSpeechOrInput(rearmTimer = true)
             armOrResetMidSpeechStallWatchdog("manual_composer_input")
         }
+    }
+
+    fun armPostWakeIdleTimeout(
+        explicitTimeoutMs: Long? = null,
+        resetStartTime: Boolean = true
+    ) {
+        val rawTimeoutMs = explicitTimeoutMs ?: runCatching { postWakeListeningTimeoutMsProvider() }
+            .getOrDefault(com.example.util.AppSettingsManager.DEFAULT_POST_WAKE_LISTENING_TIMEOUT_SEC * 1000L)
+        val minMs = com.example.util.AppSettingsManager.MIN_POST_WAKE_LISTENING_TIMEOUT_SEC * 1000L
+        val maxMs = com.example.util.AppSettingsManager.MAX_POST_WAKE_LISTENING_TIMEOUT_SEC * 1000L
+        val timeoutMs = rawTimeoutMs.coerceIn(minMs, maxMs)
+        if (!isInChatDictationMode || isAsleep || isProcessing || isIntentionallyPaused || manualStopLatched.get()) {
+            cancelPostWakeIdleTimeout()
+            return
+        }
+        val now = clockMs()
+        if (resetStartTime || activePostWakeSessionStartedAtMs <= 0L) {
+            activePostWakeSessionStartedAtMs = now
+            sawSpeechDuringPostWakeSession = false
+        }
+        postWakeIdleTimeoutJob?.cancel()
+        _isPostWakeListeningTimeoutActive.value = true
+        val elapsedMs = (now - activePostWakeSessionStartedAtMs).coerceAtLeast(0L)
+        val remainingMs = (timeoutMs - elapsedMs).coerceAtLeast(1L)
+        val expectedSessionId = activeSessionId.get()
+        postWakeIdleTimeoutJob = scope.launch(mainDispatcher) {
+            delay(remainingMs)
+            if (isDestroyedInstance) return@launch
+            val hasBufferedSpeech = synchronized(accumulatedDictationSegments) {
+                accumulatedDictationSegments.isNotEmpty()
+            } || lastPartialCandidates.isNotEmpty()
+            if (isInChatDictationMode &&
+                !isManualHoldActive &&
+                !isAsleep &&
+                !isProcessing &&
+                !isIntentionallyPaused &&
+                !manualStopLatched.get() &&
+                !sawSpeechDuringPostWakeSession &&
+                !hasBufferedSpeech &&
+                isSessionTokenActiveForCallbacks(expectedSessionId)
+            ) {
+                revertPostWakeListeningSessionToIdle(reason = "listening_timeout_${timeoutMs}ms")
+            } else {
+                _isPostWakeListeningTimeoutActive.value = false
+            }
+        }
+    }
+
+    fun markPostWakeSpeechActivity() {
+        sawSpeechDuringPostWakeSession = true
+        postWakeIdleTimeoutJob?.cancel()
+        postWakeIdleTimeoutJob = null
+        _isPostWakeListeningTimeoutActive.value = false
+    }
+
+    fun cancelPostWakeIdleTimeout() {
+        postWakeIdleTimeoutJob?.cancel()
+        postWakeIdleTimeoutJob = null
+        activePostWakeSessionStartedAtMs = 0L
+        sawSpeechDuringPostWakeSession = false
+        _isPostWakeListeningTimeoutActive.value = false
+    }
+
+    internal fun revertPostWakeListeningSessionToIdle(reason: String = "post_wake_listening_timeout") {
+        cancelPostWakeIdleTimeout()
+        dictationSilenceTimerJob?.cancel()
+        dictationSilenceTimerJob = null
+        trailingSilenceDebounceJob?.cancel()
+        trailingSilenceDebounceJob = null
+        restartJob?.cancel()
+        restartJob = null
+        wakeHandoffSettleJob?.cancel()
+        wakeHandoffSettleJob = null
+        isWakeHandoffLatched = false
+        clearDictationSilencePromptInternal(notifyCallback = true)
+        synchronized(accumulatedDictationSegments) {
+            accumulatedDictationSegments.clear()
+        }
+        lastPartialCandidates = emptyList()
+        lastDictationSpeechActivityEpochMs = 0L
+        isRecognizerSessionActive = false
+        _isListening.value = false
+        _liveRmsDb.value = 0f
+        setInChatDictationMode(false, forceClearWakeLatch = true)
+        WakeWordVoiceService.cancelCoordinatorSpeechSession(
+            reason = reason,
+            destroyInstance = false
+        )
+        recordTrace(
+            "POST_WAKE_LISTENING_TIMEOUT_IDLE",
+            "reason=$reason reverted active post-wake listening to idle"
+        )
+        onStatusMessage("Listening timed out — returned to idle")
+        runCatching { onPostWakeListeningTimeoutRevertedToIdle() }
+        refreshMutexSnapshotFlow()
     }
 
     fun refreshDictationSilenceThresholdConfig() {
@@ -2544,6 +2656,7 @@ class SpeechRecognitionCoordinator(
             consecutiveTransientErrors = 0
             WakeWordVoiceService.setExternalSpeechRecognizerActive(true, cancelPendingCoordinatorTimers = false)
         } else {
+            cancelPostWakeIdleTimeout()
             cancelMidSpeechStallWatchdog()
             if (isManualHoldActive || _isManualHoldActiveFlow.value) {
                 isManualHoldActive = false
@@ -2772,6 +2885,7 @@ class SpeechRecognitionCoordinator(
                             explicitActualMs = (clockMs() - handoffWaitStartMs).coerceAtLeast(0L)
                         )
                         armDictationSilencePromptTimer(resetStartTime = true)
+                        armPostWakeIdleTimeout(resetStartTime = true)
                     } else if (SpeechRecognizer.isRecognitionAvailable(appContext) && !hasPendingRestart) {
                         setInChatDictationMode(false, forceClearWakeLatch = true)
                     }
@@ -2838,6 +2952,9 @@ class SpeechRecognitionCoordinator(
             }
             armDictationSilencePromptTimer(resetStartTime = true)
             armOrResetMidSpeechStallWatchdog("start_dictation")
+            if (!userInitiated) {
+                armPostWakeIdleTimeout(resetStartTime = true)
+            }
         } else if (SpeechRecognizer.isRecognitionAvailable(appContext)) {
             setInChatDictationMode(false, forceClearWakeLatch = true)
         }
@@ -4044,6 +4161,7 @@ class SpeechRecognitionCoordinator(
             _isListening.value = true
             com.example.profile.AcousticProfileVaultManager.onImmediateSpeechBargeInDetected("sr_beginning_of_speech")
             if (isInChatDictationMode) {
+                markPostWakeSpeechActivity()
                 lastDictationSpeechActivityEpochMs = clockMs()
                 dictationSilenceTimerJob?.cancel()
                 dictationSilenceTimerJob = null
@@ -4426,6 +4544,24 @@ class SpeechRecognitionCoordinator(
                                 reason = REASON_DICTATION_PHRASE_CONTINUATION
                             )
                             return
+                        }
+
+                        // If post-wake active listening timeout expired without any speech spoken, revert cleanly to idle.
+                        if (_isPostWakeListeningTimeoutActive.value &&
+                            combinedDictation.isEmpty() &&
+                            !sawSpeechDuringPostWakeSession &&
+                            activePostWakeSessionStartedAtMs > 0L
+                        ) {
+                            val timeoutMs = runCatching { postWakeListeningTimeoutMsProvider() }
+                                .getOrDefault(com.example.util.AppSettingsManager.DEFAULT_POST_WAKE_LISTENING_TIMEOUT_SEC * 1000L)
+                                .coerceIn(
+                                    com.example.util.AppSettingsManager.MIN_POST_WAKE_LISTENING_TIMEOUT_SEC * 1000L,
+                                    com.example.util.AppSettingsManager.MAX_POST_WAKE_LISTENING_TIMEOUT_SEC * 1000L
+                                )
+                            if ((clockMs() - activePostWakeSessionStartedAtMs).coerceAtLeast(0L) >= timeoutMs) {
+                                revertPostWakeListeningSessionToIdle(reason = "error_timeout_post_wake_expired_${timeoutMs}ms")
+                                return
+                            }
                         }
 
                         // If Hands-Free Chat continuous listening is active and no utterance was spoken yet,
@@ -5063,6 +5199,7 @@ class SpeechRecognitionCoordinator(
                                 .getOrDefault(0L)
                                 .coerceAtLeast(0L)
                         )
+                        markPostWakeSpeechActivity()
                         lastDictationSpeechActivityEpochMs = clockMs()
                         resetDictationSilenceActivityOnSpeechOrInput(rearmTimer = true)
                         armOrResetMidSpeechStallWatchdog("on_results_dictation")
@@ -5260,6 +5397,7 @@ class SpeechRecognitionCoordinator(
                 consecutiveIdleTimeouts = 0
                 val customWakeWords = runCatching { activeWakeWordsProvider() }.getOrDefault(emptyList())
                 val effectiveMatches = if (isInChatDictationMode) {
+                    markPostWakeSpeechActivity()
                     lastDictationSpeechActivityEpochMs = clockMs()
                     dictationSilenceTimerJob?.cancel()
                     dictationSilenceTimerJob = null

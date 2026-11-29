@@ -167,6 +167,9 @@ class WakeWordVoiceService : Service() {
     private val _serviceActiveWakeWords = MutableStateFlow<List<WakeWord>>(emptyList())
     val serviceActiveWakeWords: StateFlow<List<WakeWord>> = _serviceActiveWakeWords.asStateFlow()
 
+    @Volatile
+    private var cachedChatSessionsForWakeIntent: List<com.example.data.model.ChatSession> = emptyList()
+
     private val _isKeywordLoopRunning = MutableStateFlow(false)
     val isKeywordLoopRunning: StateFlow<Boolean> = _isKeywordLoopRunning.asStateFlow()
 
@@ -1127,6 +1130,17 @@ class WakeWordVoiceService : Service() {
                     )
                 }
             }
+            launch {
+                try {
+                    val db = AppDatabase.getDatabase(applicationContext, serviceScope)
+                    db.chatDao().getAllChats().collect { chatsList ->
+                        cachedChatSessionsForWakeIntent = chatsList
+                    }
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    Log.w(TAG, "Error observing ChatSessions in service: ${e.message}")
+                }
+            }
         }
     }
 
@@ -1150,6 +1164,11 @@ class WakeWordVoiceService : Service() {
                     val initial = repo.getAllWakeWordsSync().filter { it.isEnabled && it.phrase.isNotBlank() }
                     _serviceActiveWakeWords.value = initial
                     _activeDatabaseWakeWords.value = initial
+                }
+                if (cachedChatSessionsForWakeIntent.isEmpty()) {
+                    cachedChatSessionsForWakeIntent = runCatching {
+                        AppDatabase.getDatabase(applicationContext, serviceScope).chatDao().getAllChatsSync()
+                    }.getOrDefault(emptyList())
                 }
 
                 val hasRecordAudioPerm = ContextCompat.checkSelfPermission(
@@ -1832,10 +1851,88 @@ class WakeWordVoiceService : Service() {
                 context = applicationContext,
                 detectionLatencyMs = elapsedMs
             )
-            triggerGeminiAssistant(match)
+            val resolvedIntentMatch = enrichWakeMatchWithChatIntent(match, cleanTranscript)
+            triggerGeminiAssistant(resolvedIntentMatch)
+            return resolvedIntentMatch
         }
         return match
     }
+
+    /**
+     * Once a wake word is detected, uses Android's voice recognition transcript and
+     * [WakeWordRoutingEngine.parseAndNavigateChatIntentFromWake] to resolve any custom chat
+     * voice shortcut ([VoiceGestureActionType.OPEN_CHAT_AND_DICTATE]) or explicit spoken chat
+     * intent and programmatically navigate the user to that chat session.
+     */
+    fun parsePostWakeChatIntentAndNavigate(
+        transcript: String,
+        matchedWakePhrase: String = _customWakeWord.value,
+        chats: List<com.example.data.model.ChatSession> = emptyList(),
+        dispatchNavigation: Boolean = true,
+        onForegroundNavigate: ((com.example.data.model.ChatSession, String?, Boolean) -> Unit)? = null
+    ): WakeWordRoutingEngine.ParsedVoiceChatIntent {
+        val candidateChats = if (chats.isNotEmpty()) {
+            cachedChatSessionsForWakeIntent = chats
+            chats
+        } else {
+            if (cachedChatSessionsForWakeIntent.isEmpty()) {
+                serviceScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        AppDatabase.getDatabase(applicationContext, serviceScope).chatDao().getAllChatsSync()
+                    }.getOrNull()?.let { fetched ->
+                        if (fetched.isNotEmpty()) {
+                            cachedChatSessionsForWakeIntent = fetched
+                        }
+                    }
+                }
+            }
+            cachedChatSessionsForWakeIntent
+        }
+        return WakeWordRoutingEngine.parseAndNavigateChatIntentFromWake(
+            context = applicationContext,
+            rawTranscript = transcript,
+            matchedWakePhrase = matchedWakePhrase,
+            chats = candidateChats,
+            configuredWakeWords = getEffectiveWakeWords(_serviceActiveWakeWords.value),
+            dispatchNavigation = dispatchNavigation,
+            onForegroundNavigate = onForegroundNavigate
+        )
+    }
+
+    private fun enrichWakeMatchWithChatIntent(
+        match: WakeWordDetectionResult,
+        rawTranscript: String
+    ): WakeWordDetectionResult {
+        val followUpOrTranscript = match.followUpQuery?.takeIf { it.isNotBlank() } ?: rawTranscript
+        if (followUpOrTranscript.isBlank()) return match
+        return runCatching {
+            val parsed = parsePostWakeChatIntentAndNavigate(
+                transcript = rawTranscript,
+                matchedWakePhrase = match.matchedPhrase,
+                dispatchNavigation = false
+            )
+            val targetChat = parsed.targetChat
+            if (targetChat != null && (parsed.matchedShortcut != null || parsed.routingReason.startsWith("Spoken chat intent"))) {
+                match.copy(
+                    wakeWord = match.wakeWord.copy(
+                        chatId = targetChat.id,
+                        targetChatId = targetChat.id,
+                        chatTitle = targetChat.title
+                    ),
+                    followUpQuery = if (parsed.startImmediateDictation) null else parsed.remainingQuery
+                )
+            } else {
+                match
+            }
+        }.getOrDefault(match)
+    }
+
+    /**
+     * Returns `true` when the local on-device keyword detection engine ([LocalKeywordSpotterEngine])
+     * is permitted to keep running continuously even when Gemini network connectivity is offline.
+     */
+    fun isOfflineLocalKeywordDetectionActive(): Boolean =
+        isOfflineLocalKeywordDetectionActive(applicationContext)
 
     /**
      * Triggers the Gemini assistant in response to a detected [WakeWordDetectionResult]:
@@ -2479,6 +2576,11 @@ class WakeWordVoiceService : Service() {
                 isHandsFreeSuspendedForStopSendOrTts ||
                 _isSleepModeGlobal.value ||
                 _isBatterySaverPausedGlobal.value
+
+        fun isOfflineLocalKeywordDetectionActive(context: Context): Boolean =
+            com.example.util.AppSettingsManager.isOfflineProcessingMode(context.applicationContext) &&
+                !_isSleepModeGlobal.value &&
+                !isIntentionallyPaused
 
         private fun updateServiceRecognitionState(
             phase: ServiceRecognitionPhase = _serviceRecognitionState.value.phase,

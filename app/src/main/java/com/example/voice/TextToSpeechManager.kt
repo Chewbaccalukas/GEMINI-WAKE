@@ -865,7 +865,9 @@ class TextToSpeechManager(
             settlingJob = null
             if (!utteranceId.isNullOrBlank()) {
                 activeUtterances.add(utteranceId)
-                utteranceSentimentMeta[utteranceId]?.let { (chunkIdx, chunkText, msgId) ->
+                val meta = utteranceSentimentMeta[utteranceId]
+                if (meta != null) {
+                    val (chunkIdx, chunkText, msgId) = meta
                     MessageSentimentHapticEngine.triggerNeuralTtsSentimentHaptic(
                         context = appContext,
                         text = chunkText,
@@ -873,6 +875,28 @@ class TextToSpeechManager(
                         messageId = msgId,
                         chunkIndex = chunkIdx,
                         utteranceId = utteranceId
+                    )
+                } else if (AppSettingsManager.isAssistantSpeakingHapticEnabled(appContext)) {
+                    runCatching {
+                        com.example.haptics.HapticFeedbackManager.dispatchDualLayer(
+                            context = appContext,
+                            pattern = com.example.haptics.HapticPatternPreset.SOFT_BREATH,
+                            lightColor = com.example.haptics.LightColorChoice.EMERALD_GLOW,
+                            constantKind = com.example.haptics.HapticConstantKind.SEGMENT_TICK,
+                            triggerLabel = "Assistant Speaking (TTS)",
+                            isPreview = false
+                        )
+                    }
+                }
+            } else if (AppSettingsManager.isAssistantSpeakingHapticEnabled(appContext)) {
+                runCatching {
+                    com.example.haptics.HapticFeedbackManager.dispatchDualLayer(
+                        context = appContext,
+                        pattern = com.example.haptics.HapticPatternPreset.SOFT_BREATH,
+                        lightColor = com.example.haptics.LightColorChoice.EMERALD_GLOW,
+                        constantKind = com.example.haptics.HapticConstantKind.SEGMENT_TICK,
+                        triggerLabel = "Assistant Speaking (TTS)",
+                        isPreview = false
                     )
                 }
             }
@@ -895,6 +919,8 @@ class TextToSpeechManager(
             }
             if (activeUtterances.isEmpty() || utteranceId == null || utteranceId == activeFinalUtteranceId) {
                 activeUtterances.clear()
+                utteranceStartWatchdogJob?.cancel()
+                utteranceStartWatchdogJob = null
                 runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
                 scheduleAcousticSettlingBeforeListening(300L)
             }
@@ -914,6 +940,8 @@ class TextToSpeechManager(
             }
             if (activeUtterances.isEmpty() || utteranceId == null || utteranceId == activeFinalUtteranceId) {
                 activeUtterances.clear()
+                utteranceStartWatchdogJob?.cancel()
+                utteranceStartWatchdogJob = null
                 runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
                 scheduleAcousticSettlingBeforeListening(300L)
             }
@@ -938,6 +966,8 @@ class TextToSpeechManager(
             }
             if (activeUtterances.isEmpty() || utteranceId == null || utteranceId == activeFinalUtteranceId) {
                 activeUtterances.clear()
+                utteranceStartWatchdogJob?.cancel()
+                utteranceStartWatchdogJob = null
                 runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
                 scheduleAcousticSettlingBeforeListening(300L)
             }
@@ -957,6 +987,9 @@ class TextToSpeechManager(
             _isSpeaking.value = false
             if (activeUtterances.isEmpty() || utteranceId == null || utteranceId == activeFinalUtteranceId) {
                 activeUtterances.clear()
+                utteranceStartWatchdogJob?.cancel()
+                utteranceStartWatchdogJob = null
+                runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
                 scheduleAcousticSettlingBeforeListening(ACOUSTIC_SETTLING_DELAY_MS)
             }
         }
@@ -1112,6 +1145,8 @@ class TextToSpeechManager(
         val hadPendingSettling = settlingJob?.isActive == true
         settlingJob?.cancel()
         settlingJob = null
+        utteranceStartWatchdogJob?.cancel()
+        utteranceStartWatchdogJob = null
         pendingInitFallbackJob?.cancel()
         pendingInitFallbackJob = null
         pendingTextBeforeInit = null

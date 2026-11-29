@@ -174,10 +174,19 @@ object MediaAttachmentManager {
 
         if (origWidth <= 0 || origHeight <= 0) {
             // Fallback: Copy directly if decoding bounds failed
-            openInputStreamSafely(context, uri)?.use { input ->
-                FileOutputStream(outputFile).use { output ->
-                    input.copyTo(output)
-                }
+            val copiedBytes = try {
+                openInputStreamSafely(context, uri)?.use { input ->
+                    FileOutputStream(outputFile).use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: 0L
+            } catch (t: Throwable) {
+                runCatching { outputFile.delete() }
+                throw t
+            }
+            if (copiedBytes <= 0L || !outputFile.exists() || outputFile.length() <= 0L) {
+                runCatching { outputFile.delete() }
+                throw IllegalStateException("Failed to open or copy fallback image stream for uri: $uri")
             }
             return@withContext Uri.fromFile(outputFile)
         }
@@ -201,7 +210,7 @@ object MediaAttachmentManager {
         // 3. Inspect EXIF orientation
         val rotationDegrees = getExifRotation(context, uri)
 
-        // 4. Scale down precisely to 2048px max dimension if still larger
+        // 4. Scale down precisely to MAX_DIMENSION (1536px) max dimension if still larger
         val curWidth = sampledBitmap.width
         val curHeight = sampledBitmap.height
         val maxSampledDimension = max(curWidth, curHeight)

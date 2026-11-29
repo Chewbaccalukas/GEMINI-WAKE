@@ -808,6 +808,18 @@
     <string name="general_haptic_elements_title">General Haptic Elements</string>
     <string name="general_haptic_elements_subtitle">Light Borders, voice transitions, theme switch &amp; UI links</string>
     <string name="general_haptic_elements_back_cd">Back to Haptic Manager</string>
+
+    <!-- Voice Gesture Tutorial, Offline Keyword Processing & Battery Sync Throttle -->
+    <string name="voice_tutorial_skip_button">Skip Tutorial</string>
+    <string name="voice_tutorial_next_button">Next</string>
+    <string name="voice_tutorial_finish_button">Finish &amp; Start</string>
+    <string name="settings_replay_voice_tutorial_title">Voice Gestures Tutorial</string>
+    <string name="settings_replay_voice_tutorial_subtitle">Replay the interactive walkthrough for wake words, chat shortcuts, and hands-free dictation gestures</string>
+    <string name="settings_replay_voice_tutorial_button">Replay Interactive Tutorial</string>
+    <string name="settings_offline_processing_title">Offline Processing (Local Keyword Engine)</string>
+    <string name="settings_offline_processing_subtitle">Keep local keyword detection active even when network connectivity for Gemini is unavailable</string>
+    <string name="settings_battery_sync_throttle_title">Battery-Aware Background Sync</string>
+    <string name="settings_battery_sync_throttle_subtitle">Automatically slow Chrome &amp; Bridge background sync frequency when battery drops below your threshold</string>
 </resources>
 
 

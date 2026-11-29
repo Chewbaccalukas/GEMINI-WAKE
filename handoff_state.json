@@ -1,7 +1,7 @@
 {
   "active_version": {
-    "versionCode": 67,
-    "versionName": "67.0",
+    "versionCode": 68,
+    "versionName": "68.0",
     "roomVersion": 29,
     "applicationId": "com.aistudio.geminiwake.vztrkq",
     "namespace": "com.example",
@@ -9,8 +9,8 @@
     "postTtsSettleBufferMs": 300
   },
   "known_good_baseline": {
-    "versionCode": 66,
-    "versionName": "66.0",
+    "versionCode": 67,
+    "versionName": "67.0",
     "roomVersion": 29
   },
   "do_not_touch": [
@@ -21,17 +21,15 @@
   "build_verification_stage": "STAGE_4_VERIFIED",
   "verified_gates": {
     "stage_2_architecture_invariants_test": "PASSED (4/4)",
-    "stage_3_upgrade1_utterance_and_navigation_gate_tests": "PASSED (7/7)",
-    "stage_3_nexus_header_export_and_chat_share_tests": "PASSED (7/7)",
-    "stage_3_keyword_dictionary_and_voice_activity_suite": "PASSED (13/13)",
-    "stage_3_nexus_chat_session_export_suite": "PASSED (23/23)",
-    "stage_3_audio_state_mediator_and_modal_gating_tests": "PASSED (6/6)",
-    "stage_3_theme_customization_suite_tests": "PASSED (5/5)",
+    "stage_3_voice_upgrade_v68_unit_tests": "PASSED (8/8)",
     "stage_3_build_config_version_validation_tests": "PASSED (11/11)",
+    "stage_3_play_store_compact_tabs_and_storage_tests": "PASSED (4/4)",
+    "stage_3_example_unit_tests": "PASSED (4/4)",
     "stage_3_chat_options_drawer_and_audio_route_tests": "PASSED (3/3)",
-    "stage_3_gemi_upgrade_and_routing_tests": "PASSED (17/17)",
-    "stage_3_wake_battery_analytics_overhaul_tests": "PASSED (6/6)",
-    "stage_3_recharts_30d_wake_word_analytics_tests": "PASSED (3/3)",
+    "stage_3_bare_home_wake_handoff_and_sensitivity_tests": "PASSED (7/7)",
+    "stage_3_targeted_speech_recognition_coordinator_v68_tests": "PASSED (4/4)",
+    "stage_3_battery_saver_monitor_worker_tests": "PASSED (6/6)",
+    "stage_3_coordinator_deadlock_and_audio_idempotency_tests": "PASSED (7/7)",
     "stage_3_compile_applet": "PASSED"
   },
   "touched_files": [
@@ -75,6 +73,7 @@
     "app/src/main/java/com/example/ui/components/MarkdownMessageContent.kt",
     "app/src/main/java/com/example/ui/components/ProceduralChatWallpaper.kt",
     "app/src/main/java/com/example/ui/components/Recharts30DayWakeWordDashboardCard.kt",
+    "app/src/main/java/com/example/ui/components/SettingsDiagnosticsTab.kt",
     "app/src/main/java/com/example/ui/components/SettingsVoiceHistoryTab.kt",
     "app/src/main/java/com/example/ui/components/ThemePickerBottomSheet.kt",
     "app/src/main/java/com/example/ui/components/TimedWakeUpCueCardAndChatBanner.kt",
@@ -118,6 +117,7 @@
     "app/src/test/java/com/example/Recharts30DayWakeWordAnalyticsTest.kt",
     "app/src/test/java/com/example/V46HistoryMultiWakeLatencyHapticsTest.kt",
     "app/src/test/java/com/example/V55StabilityAndCouplerReleaseTest.kt",
+    "app/src/test/java/com/example/VoiceUpgradeV68UnitTest.kt",
     "app/src/test/java/com/example/WakeBatteryAnalyticsAndOverhaulTest.kt",
     "app/src/test/java/com/example/cache/TurnBufferWatermarkAndSanitizerSuiteTest.kt",
     "app/src/test/java/com/example/navigation/Upgrade1UtteranceAndNavigationGateTest.kt",

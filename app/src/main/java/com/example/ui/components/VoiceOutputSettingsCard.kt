@@ -266,6 +266,7 @@ fun VoiceAndTtsHapticFeedbackSection(
     val ttsSwitchHapticEnabled by AppSettingsManager.ttsEngineSwitchHapticEnabled.collectAsStateWithLifecycle()
     val ttsSentimentHapticEnabled by AppSettingsManager.ttsSentimentHapticEnabled.collectAsStateWithLifecycle()
     val ttsSentimentHapticScale by AppSettingsManager.ttsSentimentHapticScale.collectAsStateWithLifecycle()
+    val assistantSpeakingHapticEnabled by AppSettingsManager.assistantSpeakingHapticEnabled.collectAsStateWithLifecycle()
 
     Surface(
         modifier = modifier
@@ -453,6 +454,51 @@ fun VoiceAndTtsHapticFeedbackSection(
                             .testTag("tts_sentiment_haptic_intensity_slider")
                     )
                 }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("assistant_speaking_haptic_row"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Haptic Feedback While Assistant Speaks",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Emit subtle tactile pulses during TTS & Orion voice playback",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = assistantSpeakingHapticEnabled,
+                    onCheckedChange = { enabled ->
+                        AppSettingsManager.setAssistantSpeakingHapticEnabled(context, enabled)
+                        if (enabled) {
+                            com.example.haptics.HapticFeedbackManager.dispatchDualLayer(
+                                context = context,
+                                pattern = com.example.haptics.HapticPatternPreset.SOFT_BREATH,
+                                lightColor = com.example.haptics.LightColorChoice.EMERALD_GLOW,
+                                constantKind = com.example.haptics.HapticConstantKind.TOGGLE_ON,
+                                triggerLabel = "SpeakingHapticTogglePreview",
+                                isPreview = true
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("assistant_speaking_haptic_switch")
+                )
             }
 
             if (onOpenHapticManager != null) {
@@ -1312,7 +1358,7 @@ fun VoiceOutputSettingsCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Voice Feedback Pitch",
+                        text = "Voice Feedback Pitch (0.5x – 2.0x)",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = if (assistantVoiceEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                     )

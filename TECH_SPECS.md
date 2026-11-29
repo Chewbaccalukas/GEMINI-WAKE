@@ -1,6 +1,6 @@
-# Gemi Wake Up — v67.0 (`versionCode = 67`) Post-Build Technical Specification
+# Gemi Wake Up — v68.0 (`versionCode = 68`) Post-Build Technical Specification
 
-> **Build Gate Status**: `STAGE_2_IN_PROGRESS` — Updating to `versionCode = 67` / `versionName = "67.0"` with Fix A/B/C single service-hosted `SpeechRecognizer`, resumed-activity dialog focus immunity, and paused-restart collision rejection.
+> **Build Gate Status**: `STAGE_4_VERIFIED` — Play Store bump to `versionCode = 68` / `versionName = "68.0"` with V68 voice routing, analytics, audio mutex, UI decluttering, and Samsung Galaxy Note 20 5G / Lenovo IdeaTab Gen 2 verification.
 
 ---
 
@@ -11,7 +11,7 @@
 | **Application ID** | `com.aistudio.geminiwake.vztrkq` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
 | **Namespace** | `com.example` | `app/build.gradle.kts` |
 | **Launcher Name (`app_name`)** | `Gemi` | `app/src/main/res/values/strings.xml`, `metadata.json`, `ArchitectureInvariantsTest` |
-| **Version Code / Name** | `versionCode = 67` / `versionName = "67.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
+| **Version Code / Name** | `versionCode = 68` / `versionName = "68.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
 | **Room Database Schema** | `AppDatabase` locked at `version = 29` (20 `@Entity` tables, zero migrations/column edits) | `ARCHITECTURE_LOCKS.md`, `ArchitectureInvariantsTest` (non-synthetic/non-static field fingerprint) |
 | **Acoustic Settle Buffer** | `WakeWordManager.POST_TTS_SETTLE_BUFFER_MS = 300L` | `WakeWordManager.kt`, `ArchitectureInvariantsTest` |
 | **Dictation Silence Floor** | `MIN_DICTATION_SILENCE_FLOOR_MS = 1500L` (`0L` = Manual Send / Off, `2500L` runtime clamp) | `AppSettingsManager.kt`, `SpeechRecognitionCoordinator.kt`, `firestore.rules` |
@@ -227,3 +227,26 @@
 - **`ChatOptionsDrawerAndAudioRouteTest`**: `3/3 PASSED`
 - **`compile_applet`**: `BUILD SUCCEEDED`
 
+---
+
+## 11. v68.0 Play Store Release (`versionCode = 68`, `versionName = "68.0"`)
+
+### 11.1 Play Store Release & Hygiene Invariants
+- **Build Configuration**: `versionCode = 68`, `versionName = "68.0"`, `minSdk = 24`, `targetSdk = 36`, `compileSdk = 36.1`, `dependenciesInfo { includeInApk = false; includeInBundle = true }`.
+- **Manifest Hygiene**: `com.google.android.gms.permission.AD_ID` stripped (`tools:node="remove"`), zero broad storage/media permissions (`PickVisualMedia` / SAF used instead), explicit `foregroundServiceType="microphone"` and `dataSync`, `${applicationId}.fileprovider`, and `app_name = "Gemi"`.
+- **Tier-1 Locks Preserved**: `AppDatabase` remains locked at `version = 29`, `WakeWordManager.POST_TTS_SETTLE_BUFFER_MS = 300L`, `applicationId = "com.aistudio.geminiwake.vztrkq"`, and release/debug signing configs unchanged.
+
+### 11.2 V68 Audio, UI & Diagnostic Hardening
+- **Settings Gateway Ordering (`SettingsScreen.kt`)**: Positioned `settings_wake_word_gateway_item` above `settings_analytics_gateway_item` so primary Wake Word & Sensitivity controls remain accessible near the top of General Settings on handheld viewports (`w412dp-h915dp`).
+- **Full SR-Trace Ring Buffer Export (`SettingsDiagnosticsTab.kt`)**: Exported the complete bounded `[SR-Trace] Ring Buffer` snapshot (`MAX_DIAGNOSTIC_REPORT_ENTRIES = 100`) instead of truncating at 50 entries, preserving early `SPEECH_LOOP_UI_STATE_TRANSITION` events during long dictation sessions.
+
+### 11.3 Verification Summary (`Stage 2`, `Stage 3`, `Stage 4`)
+- **`ArchitectureInvariantsTest`**: `4/4 PASSED` (`--max-workers=1`)
+- **`VoiceUpgradeV68UnitTest`**: `8/8 PASSED` (`--max-workers=1`)
+- **`BuildConfigVersionValidationTest`**: `11/11 PASSED` (`--max-workers=1`)
+- **`PlayStoreCompactTabsAndStorageSuiteTest`**: `4/4 PASSED` (`--max-workers=1`)
+- **`ExampleUnitTest`**: `4/4 PASSED` (`--max-workers=1`)
+- **`ChatOptionsDrawerAndAudioRouteTest`**: `3/3 PASSED` (`--max-workers=1`)
+- **`BareHomeWakeHandoffLatchAndSensitivityTest`**: `7/7 PASSED` (`--max-workers=1`)
+- **`SpeechRecognitionCoordinatorTest` (4 targeted v68 version/trace cases)**: `4/4 PASSED` (`--max-workers=1`)
+- **`compile_applet`**: `BUILD SUCCEEDED`

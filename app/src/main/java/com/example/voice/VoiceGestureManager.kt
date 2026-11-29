@@ -15,12 +15,15 @@ data class VoiceGestureShortcut(
     val id: String,
     val triggerPhrase: String,
     val actionType: VoiceGestureActionType,
-    val isEnabled: Boolean = true
+    val isEnabled: Boolean = true,
+    val targetChatId: Long? = null,
+    val targetChatTitle: String? = null
 )
 
 enum class VoiceGestureActionType {
     CLEAR_DASHBOARD,
     TOGGLE_OFFLINE_ONLINE_AI,
+    OPEN_CHAT_AND_DICTATE,
     CUSTOM_ACTION
 }
 
@@ -112,6 +115,12 @@ object VoiceGestureManager {
                 put("triggerPhrase", sc.triggerPhrase)
                 put("actionType", sc.actionType.name)
                 put("isEnabled", sc.isEnabled)
+                if (sc.targetChatId != null && sc.targetChatId > 0L) {
+                    put("targetChatId", sc.targetChatId)
+                }
+                if (!sc.targetChatTitle.isNullOrBlank()) {
+                    put("targetChatTitle", sc.targetChatTitle)
+                }
             }
             jsonArray.put(obj)
         }
@@ -164,12 +173,16 @@ object VoiceGestureManager {
             val arr = JSONArray(jsonStr)
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
+                val parsedChatId = obj.optLong("targetChatId", -1L).takeIf { it > 0L }
+                val parsedChatTitle = obj.optString("targetChatTitle", "").trim().takeIf { it.isNotBlank() }
                 list.add(
                     VoiceGestureShortcut(
                         id = obj.optString("id", i.toString()),
                         triggerPhrase = obj.optString("triggerPhrase", ""),
                         actionType = try { VoiceGestureActionType.valueOf(obj.optString("actionType", "CUSTOM_ACTION")) } catch (e: Exception) { VoiceGestureActionType.CUSTOM_ACTION },
-                        isEnabled = obj.optBoolean("isEnabled", true)
+                        isEnabled = obj.optBoolean("isEnabled", true),
+                        targetChatId = parsedChatId,
+                        targetChatTitle = parsedChatTitle
                     )
                 )
             }

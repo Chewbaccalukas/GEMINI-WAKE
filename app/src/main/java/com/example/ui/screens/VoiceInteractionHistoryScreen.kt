@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.FilterAltOff
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -44,6 +46,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -100,7 +104,8 @@ fun VoiceInteractionHistoryScreen(
     onClearHistory: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onShowBatteryDetailsDialog: () -> Unit = {},
-    onDismissBatteryBanner: () -> Unit = {}
+    onDismissBatteryBanner: () -> Unit = {},
+    onRetriggerWakeEvent: ((VoiceInteractionLogEntry) -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -751,7 +756,23 @@ fun VoiceInteractionHistoryScreen(
                 ) { entry ->
                     VoiceInteractionLogCard(
                         entry = entry,
-                        onOpenChat = { onOpenChat(entry.targetChatId) }
+                        onOpenChat = { onOpenChat(entry.targetChatId) },
+                        onRetrigger = {
+                            if (onRetriggerWakeEvent != null) {
+                                onRetriggerWakeEvent(entry)
+                            } else {
+                                com.example.voice.WakeWordVoiceService.simulateWakeWordDetectionFlow(
+                                    context = context,
+                                    wakePhraseOverride = entry.detectedWakePhrase,
+                                    dispatchToDetectionCallbacks = true
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Re-triggered \"${entry.detectedWakePhrase}\"",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     )
                 }
             }
@@ -792,10 +813,12 @@ private fun SummaryMetricPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VoiceInteractionLogCard(
     entry: VoiceInteractionLogEntry,
-    onOpenChat: () -> Unit
+    onOpenChat: () -> Unit,
+    onRetrigger: () -> Unit
 ) {
     val timeFormat = remember { SimpleDateFormat("MMM d, HH:mm:ss.SSS", Locale.getDefault()) }
     val formattedTimestamp = remember(entry.timestampEpochMs) {
@@ -933,13 +956,33 @@ private fun VoiceInteractionLogCard(
                 )
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                FilledTonalButton(
+                    onClick = onRetrigger,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("voice_history_retrigger_${entry.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Re-trigger wake event",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Re-trigger")
+                }
+
                 OutlinedButton(
                     onClick = onOpenChat,
-                    modifier = Modifier.testTag("voice_history_open_chat_${entry.id}")
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("voice_history_open_chat_${entry.id}")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,

@@ -99,9 +99,14 @@ object VideoMultimodalSampler {
                 maxBytes = clipBudgetBytes
             )
             if (trimmedFile != null && trimmedFile.exists()) {
-                resolvedClipBytes = runCatching { trimmedFile.readBytes() }.getOrNull()
-                    ?.takeIf { it.isNotEmpty() && it.size <= clipBudgetBytes }
-                runCatching { trimmedFile.delete() }
+                try {
+                    if (trimmedFile.length() in 1L..clipBudgetBytes.toLong()) {
+                        resolvedClipBytes = runCatching { trimmedFile.readBytes() }.getOrNull()
+                            ?.takeIf { it.isNotEmpty() && it.size <= clipBudgetBytes }
+                    }
+                } finally {
+                    runCatching { trimmedFile.delete() }
+                }
             }
         }
 
