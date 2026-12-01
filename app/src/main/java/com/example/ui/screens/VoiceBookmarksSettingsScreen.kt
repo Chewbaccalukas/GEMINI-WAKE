@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -32,7 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -72,7 +70,6 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -102,11 +99,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.repository.VoiceBookmarkSaveResult
-import com.example.ui.components.TopBarVoiceActivityBadge
+import com.example.ui.components.GemiSecondaryBackButton
+import com.example.ui.components.rememberAdaptiveTopBarExpandedHeight
 import com.example.voice.CustomWakeTriggerEntity
 import com.example.voice.PinnedTurnOption
 import com.example.voice.TriggerPhraseValidationResult
-import com.example.voice.TriggerPhraseValidator
 import com.example.voice.VoiceActivityIndicatorState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -211,6 +208,7 @@ fun VoiceBookmarksSettingsScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
+                expandedHeight = rememberAdaptiveTopBarExpandedHeight(),
                 title = {
                     Column {
                         Text(
@@ -230,28 +228,13 @@ fun VoiceBookmarksSettingsScreen(
                 },
                 navigationIcon = {
                     val backCd = stringResource(R.string.voice_bookmarks_back_cd)
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .semantics { contentDescription = backCd }
-                            .testTag("voice_bookmarks_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = backCd
-                        )
-                    }
-                },
-                actions = {
-                    if (voiceActivityState != null) {
-                        TopBarVoiceActivityBadge(
-                            activityState = voiceActivityState,
-                            onToggleListening = { onToggleActivityListening?.invoke() },
-                            onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
-                            modifier = Modifier.padding(end = 8.dp)
-                        )
-                    }
+                    GemiSecondaryBackButton(
+                        onBack = onBack,
+                        testTag = "voice_bookmarks_back_button",
+                        contentDescription = backCd,
+                        hapticLabel = "Voice Bookmarks Back",
+                        modifier = Modifier.semantics { contentDescription = backCd }
+                    )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface

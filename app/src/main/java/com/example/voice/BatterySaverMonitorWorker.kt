@@ -16,12 +16,14 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.example.util.rethrowIfCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
 
@@ -34,9 +36,27 @@ enum class SyncThrottleTier(
     DEEP_CONSERVATION_120M("Conservation (120m)", 120L)
 }
 
+enum class AdaptiveSyncBatteryTier(
+    val shortBadge: String,
+    val accessibleSummary: String
+) {
+    GREEN_ABOVE_50("Green (>50%)", "Battery healthy above 50% — Adaptive Sync glowing green"),
+    HEALTHY_34_TO_50("Healthy (34–50%)", "Battery steady between 34% and 50% — Adaptive Sync active"),
+    ORANGE_LOW_POWER_33("Low Power (≤33%)", "Battery at or below 33% — Low Power reminder active"),
+    RED_PULSE_BELOW_20("Critical (<20%)", "Battery below 20% — Adaptive Sync pulsing red"),
+    PAUSED_CRITICAL_OR_SAVER("Paused (<15% / Saver)", "Battery below 15% or Battery Saver active — Room-to-Firestore sync paused")
+}
+
+data class AdaptiveSyncFlushResult(
+    val usedLowBatteryOverride: Boolean,
+    val noticeMessage: String,
+    val synchronizedVoiceSessionState: VoiceSessionState = VoiceSessionState.IDLE,
+    val voiceSessionSyncSummary: String = ""
+)
+
 /**
- * Snapshot of the real-time wake-word detection battery-saver state exposed to Settings UI
- * and diagnostic monitors.
+ * Snapshot of the real-time wake-word detection & Adaptive Sync battery-saver state exposed to
+ * TopAppBar pills, global alerts, Settings UI, and diagnostic monitors.
  */
 data class WakeBatterySaverUiState(
     val batteryPercent: Int = 100,
@@ -49,7 +69,16 @@ data class WakeBatterySaverUiState(
     val isSmartBatterySaverThrottled: Boolean = false,
     val syncThrottleTier: SyncThrottleTier = SyncThrottleTier.NORMAL_15M,
     val syncBatteryThresholdPercent: Int = 20,
-    val backgroundSyncThrottleEnabled: Boolean = true
+    val backgroundSyncThrottleEnabled: Boolean = true,
+    val adaptiveSyncEnabled: Boolean = true,
+    val adaptiveSyncTier: AdaptiveSyncBatteryTier = AdaptiveSyncBatteryTier.GREEN_ABOVE_50,
+    val isManualLowBatterySyncOverride: Boolean = false,
+    val isRoomFirestoreSyncPausedByAdaptiveSync: Boolean = false,
+    val autoResetErrorCorrectionEnabled: Boolean = true,
+    val autoResetOverrideOnLowBatteryEnabled: Boolean = true,
+    val isLowPowerReminderPromptVisible: Boolean = false,
+    val lastAutoCorrectedErrorSummary: String? = null,
+    val lastOverrideAutoResetNotice: String? = null
 ) {
     val statusBadgeLabel: String
         get() = if (isWakeBatterySaverActive) {
@@ -106,6 +135,7 @@ class BatterySaverMonitorWorker(
                     .build()
             )
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             Log.w(TAG, "BatterySaverMonitorWorker encountered error: ${e.message}", e)
             Result.success()
         }
@@ -114,7 +144,13 @@ class BatterySaverMonitorWorker(
     companion object {
         private const val TAG = "BatterySaverWorker"
 
-        /** Battery percentage threshold below which (`< 15%` unplugged) wake-word detection pauses to conserve power. */
+        /** Battery percentage threshold at or below which (`<= 33%` unplugged) Adaptive Sync turns orange & shows Low Power reminder. */
+        const val LOW_POWER_REMINDER_THRESHOLD_PCT = 33
+
+        /** Battery percentage threshold below which (`< 20%` unplugged) Adaptive Sync pulses red. */
+        const val CRITICAL_RED_PULSE_THRESHOLD_PCT = 20
+
+        /** Battery percentage threshold below which (`< 15%` unplugged) wake-word & Room-to-Firestore sync pause to conserve power. */
         const val LOW_BATTERY_PAUSE_THRESHOLD_PCT = 15
 
         const val UNIQUE_PERIODIC_WORK_NAME = "gemini_wake_battery_saver_periodic_monitor"
@@ -133,7 +169,7 @@ class BatterySaverMonitorWorker(
         private val _batterySaverUiState = MutableStateFlow(WakeBatterySaverUiState())
         val batterySaverUiState: StateFlow<WakeBatterySaverUiState> = _batterySaverUiState.asStateFlow()
 
-        private val _smartBatterySaverToastEvent = MutableSharedFlow<String>(extraBufferCapacity = 4)
+        private val _smartBatterySaverToastEvent = MutableSharedFlow<String>(extraBufferCapacity = 12)
         val smartBatterySaverToastEvent: SharedFlow<String> = _smartBatterySaverToastEvent.asSharedFlow()
 
         @Volatile
@@ -141,6 +177,30 @@ class BatterySaverMonitorWorker(
 
         @Volatile
         private var lastEvaluationAutoResumed: Boolean = false
+
+        @Volatile
+        private var wasCriticalLowPowerOrSaver: Boolean = false
+
+        @Volatile
+        private var lowPowerReminderDismissedForDrop: Boolean = false
+
+        @Volatile
+        private var notifiedThreshold33ForDrop: Boolean = false
+
+        @Volatile
+        private var notifiedThreshold20ForDrop: Boolean = false
+
+        @Volatile
+        private var notifiedThreshold15ForDrop: Boolean = false
+
+        @Volatile
+        private var lastAutoCorrectedErrorSummary: String? = null
+
+        @Volatile
+        private var lastOverrideAutoResetNotice: String? = null
+
+        @Volatile
+        private var lastErrorRecoveryAttemptMs: Long = 0L
 
         @Volatile
         private var coordinatorRef: WeakReference<SpeechRecognitionCoordinator>? = null
@@ -196,6 +256,16 @@ class BatterySaverMonitorWorker(
             batteryPercentOverrideForTesting = null
             isChargingOverrideForTesting = null
             lastSmartSaverThrottledState = false
+            wasCriticalLowPowerOrSaver = false
+            lowPowerReminderDismissedForDrop = false
+            notifiedThreshold33ForDrop = false
+            notifiedThreshold20ForDrop = false
+            notifiedThreshold15ForDrop = false
+            lastAutoCorrectedErrorSummary = null
+            lastOverrideAutoResetNotice = null
+            lastErrorRecoveryAttemptMs = 0L
+            _isPausedByBatterySaver.value = false
+            _batterySaverUiState.value = WakeBatterySaverUiState()
         }
 
         /**
@@ -353,33 +423,261 @@ class BatterySaverMonitorWorker(
             return evaluateAndApplyBatteryState(appCtx)
         }
 
+        fun resolveAdaptiveSyncTier(
+            batteryPercent: Int,
+            isCharging: Boolean,
+            isSystemPowerSaveMode: Boolean
+        ): AdaptiveSyncBatteryTier {
+            return when {
+                isSystemPowerSaveMode || (!isCharging && batteryPercent in 0 until LOW_BATTERY_PAUSE_THRESHOLD_PCT) ->
+                    AdaptiveSyncBatteryTier.PAUSED_CRITICAL_OR_SAVER
+                !isCharging && batteryPercent in LOW_BATTERY_PAUSE_THRESHOLD_PCT until CRITICAL_RED_PULSE_THRESHOLD_PCT ->
+                    AdaptiveSyncBatteryTier.RED_PULSE_BELOW_20
+                !isCharging && batteryPercent in CRITICAL_RED_PULSE_THRESHOLD_PCT..LOW_POWER_REMINDER_THRESHOLD_PCT ->
+                    AdaptiveSyncBatteryTier.ORANGE_LOW_POWER_33
+                isCharging || batteryPercent > 50 ->
+                    AdaptiveSyncBatteryTier.GREEN_ABOVE_50
+                else ->
+                    AdaptiveSyncBatteryTier.HEALTHY_34_TO_50
+            }
+        }
+
         /**
-         * Refreshes [batterySaverUiState] without mutating active pause state unless needed.
+         * Returns `true` when Room-to-Firestore automatic background sync should pause due to
+         * low battery (`< 15%` unplugged or Android Battery Saver active), unless Adaptive Sync
+         * is turned off or the user has explicitly enabled the manual low-battery sync override.
          */
-        fun refreshBatterySaverStatus(
-            context: Context,
-            explicitBatteryIntent: Intent? = null
-        ): WakeBatterySaverUiState {
-            val (pct, charging) = readBatteryTelemetry(context, explicitBatteryIntent)
-            val powerSave = isBatterySaverActive(context)
+        fun isLowBatterySyncBlocked(context: Context): Boolean {
+            val appCtx = context.applicationContext ?: context
+            val adaptiveEnabled = com.example.util.AppSettingsManager.isAdaptiveSyncEnabled(appCtx)
+            if (!adaptiveEnabled) return false
+            val (pct, charging) = readBatteryTelemetry(appCtx)
+            val powerSave = isBatterySaverActive(appCtx)
             val belowThresholdUnplugged = pct in 0 until LOW_BATTERY_PAUSE_THRESHOLD_PCT && !charging
-            val activePause = _isPausedByBatterySaver.value ||
-                WakeWordVoiceService.isBatterySaverPausedGlobal.value ||
-                belowThresholdUnplugged ||
-                powerSave
-            val smartEnabled = com.example.util.AppSettingsManager.isSmartBatterySaverEnabled(context)
-            val smartThrottled = smartEnabled && !charging &&
-                pct in 0 until com.example.util.AppSettingsManager.SMART_BATTERY_SAVER_THRESHOLD_PCT
-            val syncThrottleEnabled = com.example.util.AppSettingsManager.isBackgroundSyncThrottleEnabled(context)
-            val syncThresholdPct = com.example.util.AppSettingsManager.getBackgroundSyncBatteryThresholdPct(context)
-            val syncTier = resolveSyncThrottleTier(
+            val manualOverride = com.example.util.AppSettingsManager.isManualLowBatterySyncOverrideEnabled(appCtx)
+            return (belowThresholdUnplugged || powerSave) && !manualOverride
+        }
+
+        fun dismissLowPowerReminderPrompt(context: Context) {
+            lowPowerReminderDismissedForDrop = true
+            refreshBatterySaverStatus(context.applicationContext ?: context)
+        }
+
+        fun resetManualSyncOverride(
+            context: Context,
+            reason: String = "manual_settings_reset"
+        ): WakeBatterySaverUiState {
+            val appCtx = context.applicationContext ?: context
+            com.example.util.AppSettingsManager.setManualLowBatterySyncOverride(appCtx, false)
+            lastOverrideAutoResetNotice = "Manual sync override reset ($reason)"
+            com.example.util.RoomFirestoreSyncHistoryManager.recordSyncEvent(
+                context = appCtx,
+                operation = "ADAPTIVE_SYNC_OVERRIDE_RESET",
+                docPath = "bridge/room_firestore",
+                outcome = com.example.util.RoomFirestoreSyncOutcome.OFFLINE_QUEUED,
+                latencyMs = 0L,
+                summary = lastOverrideAutoResetNotice.orEmpty()
+            )
+            val updated = refreshBatterySaverStatus(appCtx)
+            com.example.widget.BatteryAndSyncWidgetProvider.updateAllWidgetsIfBound(appCtx)
+            return updated
+        }
+
+        fun resetSyncErrorsWithAutoRecovery(
+            context: Context,
+            triggerFlushAfterReset: Boolean = false,
+            reason: String = "adaptive_auto_reset"
+        ): WakeBatterySaverUiState {
+            val appCtx = context.applicationContext ?: context
+            com.example.util.BridgeAndSyncTelemetryTracker.clearSyncErrorsForAutoRecovery()
+            WakeAndKeywordCloudSyncEngine.clearSyncErrorState()
+            lastAutoCorrectedErrorSummary = "Sync error state auto-reset ($reason)"
+            com.example.util.RoomFirestoreSyncHistoryManager.recordSyncEvent(
+                context = appCtx,
+                operation = "ADAPTIVE_SYNC_ERROR_AUTO_RESET",
+                docPath = "bridge/room_firestore",
+                outcome = com.example.util.RoomFirestoreSyncOutcome.SYNCED,
+                latencyMs = 0L,
+                summary = lastAutoCorrectedErrorSummary.orEmpty()
+            )
+            if (triggerFlushAfterReset && !isLowBatterySyncBlocked(appCtx)) {
+                com.example.nexus.sync.BridgeSyncWorker.enqueueOneTimeSync(appCtx, respectBatteryThrottle = false)
+                WakeAndKeywordCloudSyncEngine.scheduleSyncAfterLocalEdit(
+                    context = appCtx,
+                    reason = "error_auto_recovery"
+                )
+            }
+            val updated = refreshBatterySaverStatus(appCtx)
+            com.example.widget.BatteryAndSyncWidgetProvider.updateAllWidgetsIfBound(appCtx)
+            return updated
+        }
+
+        fun triggerManualFlushAndSyncWithOverride(
+            context: Context,
+            source: String = "adaptive_sync_ui"
+        ): AdaptiveSyncFlushResult {
+            val appCtx = context.applicationContext ?: context
+            com.example.util.AppSettingsManager.ensureInitialized(appCtx)
+            val (pct, charging) = readBatteryTelemetry(appCtx)
+            val powerSave = isBatterySaverActive(appCtx)
+            val isCriticalOrSaver = (!charging && pct in 0 until LOW_BATTERY_PAUSE_THRESHOLD_PCT) || powerSave
+
+            if (isCriticalOrSaver) {
+                com.example.util.AppSettingsManager.setManualLowBatterySyncOverride(appCtx, true)
+                wasCriticalLowPowerOrSaver = true
+            }
+            if (com.example.util.AppSettingsManager.isOfflineQuestQueueingEnabled(appCtx)) {
+                com.example.util.AppSettingsManager.setOfflineQuestQueueingEnabled(appCtx, false)
+            }
+            if (com.example.util.AppSettingsManager.isAdaptiveSyncAutoResetErrorEnabled(appCtx)) {
+                com.example.util.BridgeAndSyncTelemetryTracker.clearSyncErrorsForAutoRecovery()
+                WakeAndKeywordCloudSyncEngine.clearSyncErrorState()
+            }
+
+            val voiceSyncResult = AudioStateMediator.resyncVoiceSessionState(
+                forceLowPowerOverride = isCriticalOrSaver,
+                reason = "manual_flush_sync:$source"
+            )
+
+            val notice = if (isCriticalOrSaver) {
+                val modeStr = if (powerSave) "Battery Saver active" else "$pct% battery (<15%)"
+                "Low-Battery Notice ($modeStr): Manual Flush & Sync override enabled — ${voiceSyncResult.summary}; flushing Room queue to Cloud Firestore."
+            } else {
+                "Flushing local Room records & ${voiceSyncResult.summary} ($pct%)."
+            }
+
+            com.example.util.RoomFirestoreSyncHistoryManager.recordSyncEvent(
+                context = appCtx,
+                operation = if (isCriticalOrSaver) "ADAPTIVE_MANUAL_FLUSH_OVERRIDE" else "ADAPTIVE_MANUAL_FLUSH",
+                docPath = "bridge/room_firestore",
+                outcome = com.example.util.RoomFirestoreSyncOutcome.SYNCED,
+                latencyMs = 0L,
+                summary = "$notice [$source]"
+            )
+            com.example.nexus.sync.BridgeSyncWorker.enqueueOneTimeSync(appCtx, respectBatteryThrottle = false)
+            WakeAndKeywordCloudSyncEngine.scheduleSyncAfterLocalEdit(
+                context = appCtx,
+                reason = "manual_$source"
+            )
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching {
+                    com.example.tasks.GoogleTasksRepository.getInstance(appCtx)
+                        .flushOfflineMutationQueue(bypassBatteryGuard = true)
+                }
+            }
+            _smartBatterySaverToastEvent.tryEmit(notice)
+            AudioStateMediator.emitVisualAlert(
+                title = if (isCriticalOrSaver) "Low-Power Flush/Sync Override" else "Flush/Sync Complete",
+                message = notice,
+                category = "ADAPTIVE_FLUSH_SYNC",
+                visualHapticOnly = true
+            )
+            refreshBatterySaverStatus(appCtx)
+            com.example.widget.BatteryAndSyncWidgetProvider.updateAllWidgetsIfBound(appCtx)
+            return AdaptiveSyncFlushResult(
+                usedLowBatteryOverride = isCriticalOrSaver,
+                noticeMessage = notice,
+                synchronizedVoiceSessionState = voiceSyncResult.synchronizedState,
+                voiceSessionSyncSummary = voiceSyncResult.summary
+            )
+        }
+
+        /**
+         * Emits a transient UI toast (native Android Toast via [smartBatterySaverToastEvent] plus
+         * a non-blocking [AudioStateMediator.emitVisualAlert]) once per unplugged drop cycle when
+         * battery crosses 33%, 20%, or 15%. Re-arms when charging starts or battery rises above
+         * each threshold.
+         */
+        private fun evaluateBatteryThresholdCrossings(
+            pct: Int,
+            charging: Boolean
+        ) {
+            if (charging) {
+                notifiedThreshold33ForDrop = false
+                notifiedThreshold20ForDrop = false
+                notifiedThreshold15ForDrop = false
+                return
+            }
+            if (pct > LOW_POWER_REMINDER_THRESHOLD_PCT) {
+                notifiedThreshold33ForDrop = false
+            }
+            if (pct > CRITICAL_RED_PULSE_THRESHOLD_PCT) {
+                notifiedThreshold20ForDrop = false
+            }
+            if (pct > LOW_BATTERY_PAUSE_THRESHOLD_PCT) {
+                notifiedThreshold15ForDrop = false
+            }
+
+            val crossedThreshold: Int?
+            val toastMsg: String?
+            when {
+                pct <= LOW_BATTERY_PAUSE_THRESHOLD_PCT && !notifiedThreshold15ForDrop -> {
+                    notifiedThreshold15ForDrop = true
+                    notifiedThreshold20ForDrop = true
+                    notifiedThreshold33ForDrop = true
+                    crossedThreshold = LOW_BATTERY_PAUSE_THRESHOLD_PCT
+                    toastMsg = "Low Power Critical (15%): Battery at $pct% — Sync & passive wake paused to conserve power."
+                }
+                pct <= CRITICAL_RED_PULSE_THRESHOLD_PCT && !notifiedThreshold20ForDrop -> {
+                    notifiedThreshold20ForDrop = true
+                    notifiedThreshold33ForDrop = true
+                    crossedThreshold = CRITICAL_RED_PULSE_THRESHOLD_PCT
+                    toastMsg = "Low Power Warning (20%): Battery at $pct% — Adaptive Sync pulsing red; wake sampling throttled."
+                }
+                pct <= LOW_POWER_REMINDER_THRESHOLD_PCT && !notifiedThreshold33ForDrop -> {
+                    notifiedThreshold33ForDrop = true
+                    crossedThreshold = LOW_POWER_REMINDER_THRESHOLD_PCT
+                    toastMsg = "Low Power Notice (33%): Battery at $pct% — Low Power state active."
+                }
+                else -> {
+                    crossedThreshold = null
+                    toastMsg = null
+                }
+            }
+
+            if (toastMsg != null && crossedThreshold != null) {
+                _smartBatterySaverToastEvent.tryEmit(toastMsg)
+                AudioStateMediator.emitVisualAlert(
+                    title = "Low Power ($crossedThreshold%)",
+                    message = toastMsg,
+                    category = "LOW_POWER_BATTERY_THRESHOLD_$crossedThreshold",
+                    visualHapticOnly = true
+                )
+            }
+        }
+
+        private fun buildAdaptiveSnapshot(
+            appCtx: Context,
+            pct: Int,
+            charging: Boolean,
+            powerSave: Boolean,
+            belowThresholdUnplugged: Boolean,
+            activePause: Boolean,
+            smartEnabled: Boolean,
+            smartThrottled: Boolean,
+            syncTier: SyncThrottleTier,
+            syncThresholdPct: Int,
+            syncThrottleEnabled: Boolean
+        ): WakeBatterySaverUiState {
+            val adaptiveEnabled = com.example.util.AppSettingsManager.isAdaptiveSyncEnabled(appCtx)
+            val autoResetErrors = com.example.util.AppSettingsManager.isAdaptiveSyncAutoResetErrorEnabled(appCtx)
+            val autoResetOverride = com.example.util.AppSettingsManager.isAutoResetOverrideOnLowBatteryEnabled(appCtx)
+            val manualOverride = com.example.util.AppSettingsManager.isManualLowBatterySyncOverrideEnabled(appCtx)
+            val adaptiveTier = resolveAdaptiveSyncTier(
                 batteryPercent = pct,
                 isCharging = charging,
-                isSystemPowerSaveMode = powerSave,
-                throttleEnabled = syncThrottleEnabled,
-                userThresholdPercent = syncThresholdPct
+                isSystemPowerSaveMode = powerSave
             )
-            val updated = WakeBatterySaverUiState(
+            val isLowPowerRange = !charging && (pct <= LOW_POWER_REMINDER_THRESHOLD_PCT || powerSave)
+            if (!isLowPowerRange) {
+                lowPowerReminderDismissedForDrop = false
+            }
+            val showReminder = adaptiveEnabled && isLowPowerRange && !lowPowerReminderDismissedForDrop
+            val syncPausedByAdaptive = adaptiveEnabled &&
+                (belowThresholdUnplugged || powerSave) &&
+                !manualOverride
+
+            return WakeBatterySaverUiState(
                 batteryPercent = pct,
                 thresholdPercent = LOW_BATTERY_PAUSE_THRESHOLD_PCT,
                 isCharging = charging,
@@ -390,7 +688,58 @@ class BatterySaverMonitorWorker(
                 isSmartBatterySaverThrottled = smartThrottled,
                 syncThrottleTier = syncTier,
                 syncBatteryThresholdPercent = syncThresholdPct,
-                backgroundSyncThrottleEnabled = syncThrottleEnabled
+                backgroundSyncThrottleEnabled = syncThrottleEnabled,
+                adaptiveSyncEnabled = adaptiveEnabled,
+                adaptiveSyncTier = adaptiveTier,
+                isManualLowBatterySyncOverride = manualOverride,
+                isRoomFirestoreSyncPausedByAdaptiveSync = syncPausedByAdaptive,
+                autoResetErrorCorrectionEnabled = autoResetErrors,
+                autoResetOverrideOnLowBatteryEnabled = autoResetOverride,
+                isLowPowerReminderPromptVisible = showReminder,
+                lastAutoCorrectedErrorSummary = lastAutoCorrectedErrorSummary,
+                lastOverrideAutoResetNotice = lastOverrideAutoResetNotice
+            )
+        }
+
+        /**
+         * Refreshes [batterySaverUiState] without mutating active pause state unless needed.
+         */
+        fun refreshBatterySaverStatus(
+            context: Context,
+            explicitBatteryIntent: Intent? = null
+        ): WakeBatterySaverUiState {
+            val appCtx = context.applicationContext ?: context
+            val (pct, charging) = readBatteryTelemetry(appCtx, explicitBatteryIntent)
+            val powerSave = isBatterySaverActive(appCtx)
+            val belowThresholdUnplugged = pct in 0 until LOW_BATTERY_PAUSE_THRESHOLD_PCT && !charging
+            val activePause = _isPausedByBatterySaver.value ||
+                WakeWordVoiceService.isBatterySaverPausedGlobal.value ||
+                belowThresholdUnplugged ||
+                powerSave
+            val smartEnabled = com.example.util.AppSettingsManager.isSmartBatterySaverEnabled(appCtx)
+            val smartThrottled = smartEnabled && !charging &&
+                pct in 0 until com.example.util.AppSettingsManager.SMART_BATTERY_SAVER_THRESHOLD_PCT
+            val syncThrottleEnabled = com.example.util.AppSettingsManager.isBackgroundSyncThrottleEnabled(appCtx)
+            val syncThresholdPct = com.example.util.AppSettingsManager.getBackgroundSyncBatteryThresholdPct(appCtx)
+            val syncTier = resolveSyncThrottleTier(
+                batteryPercent = pct,
+                isCharging = charging,
+                isSystemPowerSaveMode = powerSave,
+                throttleEnabled = syncThrottleEnabled,
+                userThresholdPercent = syncThresholdPct
+            )
+            val updated = buildAdaptiveSnapshot(
+                appCtx = appCtx,
+                pct = pct,
+                charging = charging,
+                powerSave = powerSave,
+                belowThresholdUnplugged = belowThresholdUnplugged,
+                activePause = activePause,
+                smartEnabled = smartEnabled,
+                smartThrottled = smartThrottled,
+                syncTier = syncTier,
+                syncThresholdPct = syncThresholdPct,
+                syncThrottleEnabled = syncThrottleEnabled
             )
             _batterySaverUiState.value = updated
             return updated
@@ -398,14 +747,15 @@ class BatterySaverMonitorWorker(
 
         /**
          * Evaluates both the `< 15%` low-battery threshold and Android Battery Saver state,
-         * as well as the `< 20%` Smart Battery Saver adaptive throttling mode and configurable
-         * background sync throttling tier, pausing or auto-resuming accordingly.
+         * Adaptive Sync color tiers (`>50%`, `34-50%`, `<=33%`, `<20%`, `<15%/Saver`),
+         * automatic override reset on entering `< 15%` / Battery Saver, and error auto-recovery.
          */
         fun evaluateAndApplyBatteryState(
             context: Context,
             explicitBatteryIntent: Intent? = null
         ): WakeBatterySaverUiState {
             val appCtx = context.applicationContext ?: context
+            com.example.util.AppSettingsManager.ensureInitialized(appCtx)
             val (pct, charging) = readBatteryTelemetry(appCtx, explicitBatteryIntent)
             val isPowerSaveActive = isBatterySaverActive(appCtx)
             val isBelowThresholdUnplugged = pct in 0 until LOW_BATTERY_PAUSE_THRESHOLD_PCT && !charging
@@ -425,6 +775,57 @@ class BatterySaverMonitorWorker(
             val inActiveUse = isInActiveVoiceUse()
 
             lastEvaluationAutoResumed = false
+
+            // Edge-triggered auto-reset of Manual/Automatic Sync Override when falling below 15% or Battery Saver activates
+            val autoResetOverrideEnabled = com.example.util.AppSettingsManager.isAutoResetOverrideOnLowBatteryEnabled(appCtx)
+            if (shouldConservePower && !wasCriticalLowPowerOrSaver && autoResetOverrideEnabled) {
+                if (com.example.util.AppSettingsManager.isManualLowBatterySyncOverrideEnabled(appCtx)) {
+                    com.example.util.AppSettingsManager.setManualLowBatterySyncOverride(appCtx, false)
+                    val triggerLabel = if (isPowerSaveActive) "Battery Saver active" else "$pct% < 15%"
+                    val resetMsg = "Adaptive Sync auto-reset sync override ($triggerLabel)"
+                    lastOverrideAutoResetNotice = resetMsg
+                    com.example.util.RoomFirestoreSyncHistoryManager.recordSyncEvent(
+                        context = appCtx,
+                        operation = "ADAPTIVE_SYNC_OVERRIDE_AUTO_RESET",
+                        docPath = "bridge/room_firestore",
+                        outcome = com.example.util.RoomFirestoreSyncOutcome.OFFLINE_QUEUED,
+                        latencyMs = 0L,
+                        summary = resetMsg
+                    )
+                    _smartBatterySaverToastEvent.tryEmit(resetMsg)
+                }
+            }
+            wasCriticalLowPowerOrSaver = shouldConservePower
+
+            // Auto-reset error correction when Adaptive Sync is enabled & power/network permits clean sync
+            val adaptiveEnabled = com.example.util.AppSettingsManager.isAdaptiveSyncEnabled(appCtx)
+            val autoResetErrorsEnabled = com.example.util.AppSettingsManager.isAdaptiveSyncAutoResetErrorEnabled(appCtx)
+            if (adaptiveEnabled && autoResetErrorsEnabled) {
+                val telemetrySnap = com.example.util.BridgeAndSyncTelemetryTracker.telemetryState.value
+                val wakeSyncSnap = WakeAndKeywordCloudSyncEngine.syncStatus.value
+                val hasErrorState = !telemetrySnap.lastFirestoreSyncSuccess || !wakeSyncSnap.lastError.isNullOrBlank()
+                val manualOverride = com.example.util.AppSettingsManager.isManualLowBatterySyncOverrideEnabled(appCtx)
+                val canRecoverNow = (!shouldConservePower || manualOverride) &&
+                    com.example.util.NetworkStatusTracker.resolveCurrentState(appCtx) != com.example.util.NetworkConnectionState.OFFLINE
+                val nowMs = System.currentTimeMillis()
+                if (hasErrorState && canRecoverNow && (nowMs - lastErrorRecoveryAttemptMs >= 1_500L)) {
+                    lastErrorRecoveryAttemptMs = nowMs
+                    com.example.util.BridgeAndSyncTelemetryTracker.clearSyncErrorsForAutoRecovery(nowMs)
+                    WakeAndKeywordCloudSyncEngine.clearSyncErrorState()
+                    lastAutoCorrectedErrorSummary = "Auto-reset transient sync error at $pct% battery"
+                    com.example.util.RoomFirestoreSyncHistoryManager.recordSyncEvent(
+                        context = appCtx,
+                        operation = "ADAPTIVE_SYNC_ERROR_AUTO_RESET",
+                        docPath = "bridge/room_firestore",
+                        outcome = com.example.util.RoomFirestoreSyncOutcome.SYNCED,
+                        latencyMs = 0L,
+                        summary = lastAutoCorrectedErrorSummary.orEmpty(),
+                        timestampMs = nowMs
+                    )
+                }
+            }
+
+            evaluateBatteryThresholdCrossings(pct = pct, charging = charging)
 
             WakeWordVoiceService.setSmartBatterySaverThrottled(smartSaverThrottledNow, appCtx)
             if (smartSaverThrottledNow && !lastSmartSaverThrottledState) {
@@ -462,20 +863,21 @@ class BatterySaverMonitorWorker(
                 )
             }
 
-            val updated = WakeBatterySaverUiState(
-                batteryPercent = pct,
-                thresholdPercent = LOW_BATTERY_PAUSE_THRESHOLD_PCT,
-                isCharging = charging,
-                isSystemPowerSaveMode = isPowerSaveActive,
-                isBelowThresholdUnplugged = isBelowThresholdUnplugged,
-                isWakeBatterySaverActive = _isPausedByBatterySaver.value || WakeWordVoiceService.isBatterySaverPausedGlobal.value,
-                isSmartBatterySaverEnabled = smartSaverEnabled,
-                isSmartBatterySaverThrottled = smartSaverThrottledNow,
-                syncThrottleTier = syncTier,
-                syncBatteryThresholdPercent = syncThresholdPct,
-                backgroundSyncThrottleEnabled = syncThrottleEnabled
+            val updated = buildAdaptiveSnapshot(
+                appCtx = appCtx,
+                pct = pct,
+                charging = charging,
+                powerSave = isPowerSaveActive,
+                belowThresholdUnplugged = isBelowThresholdUnplugged,
+                activePause = _isPausedByBatterySaver.value || WakeWordVoiceService.isBatterySaverPausedGlobal.value,
+                smartEnabled = smartSaverEnabled,
+                smartThrottled = smartSaverThrottledNow,
+                syncTier = syncTier,
+                syncThresholdPct = syncThresholdPct,
+                syncThrottleEnabled = syncThrottleEnabled
             )
             _batterySaverUiState.value = updated
+            com.example.widget.BatteryAndSyncWidgetProvider.updateAllWidgetsIfBound(appCtx)
             return updated
         }
 

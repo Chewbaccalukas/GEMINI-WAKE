@@ -52,8 +52,8 @@ class ExampleUnitTest {
 
   @Test
   fun releaseVersionAndProguardRules_areConfiguredCorrectly() {
-    assertEquals(69, BuildConfig.VERSION_CODE)
-    assertEquals("69.0", BuildConfig.VERSION_NAME)
+    assertEquals(70, BuildConfig.VERSION_CODE)
+    assertEquals("70.0", BuildConfig.VERSION_NAME)
 
     val proguardFile = java.io.File("proguard-rules.pro").let {
       if (it.exists()) it else java.io.File("app/proguard-rules.pro")
@@ -66,10 +66,45 @@ class ExampleUnitTest {
     assertTrue(rulesContent.contains("Exceptions"))
     assertTrue(rulesContent.contains("-keep class com.example.data.model.** { *; }"))
     assertTrue(rulesContent.contains("-keep class com.example.data.firebase.** { *; }"))
+    assertTrue(rulesContent.contains("-keep class com.example.importer.** { *; }"))
+    assertTrue(rulesContent.contains("-keep class com.example.profile.** { *; }"))
+    assertTrue(rulesContent.contains("-keep class com.example.haptics.** { *; }"))
+    assertTrue(rulesContent.contains("-keep class com.example.analytics.** { *; }"))
+    assertTrue(rulesContent.contains("-keep class com.example.studio.** { *; }"))
+    assertTrue(rulesContent.contains("-keep class com.example.tasks.** { *; }"))
+    assertTrue(rulesContent.contains("-keep class com.example.tracker.** { *; }"))
     assertTrue(rulesContent.contains("-keep class com.example.nexus.** { *; }"))
     assertTrue(rulesContent.contains("-keep class com.example.security.** { *; }"))
+    assertTrue(rulesContent.contains("-keep @androidx.annotation.Keep class * { *; }"))
+    assertTrue(rulesContent.contains("-keep @kotlinx.serialization.Serializable class * { *; }"))
+    assertTrue(rulesContent.contains("@kotlinx.serialization.SerialName <fields>;"))
+    assertTrue(rulesContent.contains("@com.google.gson.annotations.SerializedName <fields>;"))
     assertTrue(rulesContent.contains("@com.google.api.client.util.Key <fields>;"))
     assertTrue(rulesContent.contains("-keep @androidx.room.Entity class * { *; }"))
+    assertTrue(rulesContent.contains("-keep @androidx.room.Dao class * { *; }"))
+
+    val manifestFile = java.io.File("src/main/AndroidManifest.xml").let {
+      if (it.exists()) it else java.io.File("app/src/main/AndroidManifest.xml")
+    }
+    assertTrue("AndroidManifest.xml must exist", manifestFile.exists())
+    val manifestXml = manifestFile.readText()
+    assertTrue(
+      "AD_ID must be explicitly removed with tools:node=\"remove\"",
+      manifestXml.contains("com.google.android.gms.permission.AD_ID") &&
+        manifestXml.contains("tools:node=\"remove\"")
+    )
+    val prohibitedStoragePermissions = listOf(
+      "android.permission.READ_EXTERNAL_STORAGE",
+      "android.permission.WRITE_EXTERNAL_STORAGE",
+      "android.permission.MANAGE_EXTERNAL_STORAGE",
+      "android.permission.READ_MEDIA_IMAGES",
+      "android.permission.READ_MEDIA_VIDEO"
+    )
+    prohibitedStoragePermissions.forEach { perm ->
+      assertFalse("Manifest must not declare broad storage permission $perm", manifestXml.contains(perm))
+    }
+    assertTrue(manifestXml.contains("android:foregroundServiceType=\"microphone\""))
+    assertTrue(manifestXml.contains("android:foregroundServiceType=\"dataSync\""))
   }
 
   @Test

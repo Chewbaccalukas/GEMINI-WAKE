@@ -22,6 +22,13 @@ import com.example.util.AppSettingsManager
 
 const val THEME_COLOR_TRANSITION_MS = 260
 
+object InAppBrowserThemeTokens {
+    val AmoledObsidianToolbarBg = Color(0xFF0A0D12)
+    val ElectricCyanAccent = Color(0xFF00E5FF)
+    val ToolbarOnObsidian = Color(0xFFF1F5F9)
+    val ToolbarSecondaryText = Color(0xFF94A3B8)
+}
+
 /**
  * Extended semantic palette tokens for wake-word phrase highlights, RMS meter peak ticks,
  * Deep Hunter Green / Teal compact pills, and primary microphone button secondary highlight rings.

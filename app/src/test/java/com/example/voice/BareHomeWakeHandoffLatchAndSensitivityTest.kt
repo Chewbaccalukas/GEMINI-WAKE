@@ -91,9 +91,9 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
         AppSettingsManager.setMaxBufferTurns(context, ChatMemoryBufferManager.MAX_BUFFER_TURNS)
         WakeNearMissDiagnosticsRegistry.clear()
         WakeWordVoiceService.isMainActivityInForeground = true
-        WakeWordVoiceService.isWindowFocusedGlobal = true
         WakeWordVoiceService.hasActiveOverlayOrShade = false
         WakeWordVoiceService.isForegroundHandsFreeClientActive = false
+        AudioStateMediator.updateVoiceSessionState(VoiceSessionState.IDLE)
     }
 
     @After
@@ -149,7 +149,6 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
             // Confirm bare Screen.Home posture (no modal/drawer/shade)
             assertEquals(Screen.Home, viewModel.currentScreen.value)
             assertTrue(WakeWordVoiceService.isMainActivityInForeground)
-            assertTrue(WakeWordVoiceService.isWindowFocusedGlobal)
             assertFalse(WakeWordVoiceService.hasActiveOverlayOrShade)
             assertEquals("Bare Home/Chat", WakeWordVoiceService.resolveCurrentUiPostureLabel())
 
@@ -377,7 +376,7 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
         assertEquals(25, snapshot.size)
         assertEquals("candidate_30", snapshot.first().heardText)
         assertTrue(snapshot.any { it.uiPosture == "Bare Home/Chat" })
-        assertTrue(snapshot.any { it.uiPosture == "Overlay/Shade/Background" })
+        assertTrue(snapshot.any { it.uiPosture == "Overlay/Background" })
     }
 
     @Test
@@ -512,8 +511,8 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
 
     @Test
     fun invariants_version34PackageRoomSchema29AndZeroProhibitedPermissionsIntact() {
-        assertEquals(69, BuildConfig.VERSION_CODE)
-        assertEquals("69.0", BuildConfig.VERSION_NAME)
+        assertEquals(70, BuildConfig.VERSION_CODE)
+        assertEquals("70.0", BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
 
         val memDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
@@ -621,9 +620,14 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("home_wake_radar_panel").assertIsDisplayed()
 
-            // Verify Reconnecting state when isHandsFreeActive=true and hardware isListening=false
-            composeTestRule.onNodeWithText("RECONNECTING").assertIsDisplayed()
-            composeTestRule.onNodeWithText("Wake Radar Reconnecting…").assertIsDisplayed()
+            // Verify 3-state FSM states: IDLE -> PROCESSING / TTS -> LISTENING • VAD 1800ms
+            composeTestRule.onNodeWithText("IDLE").assertIsDisplayed()
+
+            AudioStateMediator.updateVoiceSessionState(VoiceSessionState.PROCESSING_TTS)
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("PROCESSING / TTS").assertIsDisplayed()
+
+            AudioStateMediator.updateVoiceSessionState(VoiceSessionState.IDLE)
 
             // Verify >= 48dp touch targets & routing actions for Wake Settings, Wake Studio, Sleep, and Card tap
             val settingsBtnBounds = composeTestRule.onNodeWithTag("home_wake_radar_settings_button")
@@ -648,11 +652,12 @@ class BareHomeWakeHandoffLatchAndSensitivityTest {
             assertEquals(2, wakeSettingsClicks)
             assertEquals(1, wakeStudioClicks)
 
-            // Transition hardware listening -> true: UI updates to RADAR ACTIVE
+            // Transition FSM / hardware listening -> LISTENING: UI updates to LISTENING • VAD 1800ms
+            AudioStateMediator.updateVoiceSessionState(VoiceSessionState.LISTENING)
             hardwareListening = true
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText("RADAR ACTIVE").assertIsDisplayed()
-            composeTestRule.onNodeWithText("Wake Radar Active", substring = true).assertIsDisplayed()
+            composeTestRule.onNodeWithText("LISTENING • VAD 1800ms").assertIsDisplayed()
+            AudioStateMediator.updateVoiceSessionState(VoiceSessionState.IDLE)
 
             composeTestRule.onNodeWithTag("home_sleep_mode_toggle_button").performClick()
             composeTestRule.waitForIdle()

@@ -3,6 +3,47 @@ package com.example.voice
 import com.example.util.NetworkConnectionState
 
 /**
+ * Phase A Unified 3-State Finite State Machine (single source of truth for the entire app UI
+ * and background services during single-engine conversational turn-taking).
+ */
+enum class VoiceSessionState(
+    val displayLabel: String,
+    val shortLabel: String,
+    val description: String
+) {
+    IDLE(
+        displayLabel = "Idle",
+        shortLabel = "Idle",
+        description = "Conversational voice pipeline standing by; tap Mic or Conversation Mode to start"
+    ),
+    LISTENING(
+        displayLabel = "Listening",
+        shortLabel = "Listening",
+        description = "Single-engine SpeechRecognizer live with AEC/NS and VAD silence endpointing"
+    ),
+    PROCESSING_TTS(
+        displayLabel = "Processing / TTS",
+        shortLabel = "Speaking",
+        description = "Streaming Gemini reply and playing TTS before 200ms auto-loop re-arm"
+    );
+
+    val isAudioGated: Boolean
+        get() = this != IDLE
+}
+
+/**
+ * Live hardware acoustic preprocessing telemetry attached to active capture sessions.
+ */
+data class HardwareAudioEffectsStatus(
+    val aecAvailable: Boolean = false,
+    val aecActive: Boolean = false,
+    val nsAvailable: Boolean = false,
+    val nsActive: Boolean = false,
+    val audioSessionId: Int = -1,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
  * Real-time user-facing Activity state of Gemi's voice recognition & command pipeline.
  */
 enum class VoiceActivityPhase(
@@ -13,7 +54,7 @@ enum class VoiceActivityPhase(
     LISTENING(
         label = "Listening",
         shortLabel = "Listening",
-        description = "Gemi is actively listening for wake words and spoken commands"
+        description = "Gemi is actively listening for spoken turns and optional wake prefixes"
     ),
     PAUSED(
         label = "Paused",
@@ -23,7 +64,7 @@ enum class VoiceActivityPhase(
     PROCESSING(
         label = "Processing",
         shortLabel = "Processing",
-        description = "Parsing spoken input, routing command, or generating Gemini response"
+        description = "Streaming Gemini response or speaking TTS reply"
     ),
     RECONNECTING(
         label = "Reconnecting",
@@ -79,6 +120,7 @@ data class PendingDictionaryConfirmation(
  */
 data class VoiceActivityIndicatorState(
     val phase: VoiceActivityPhase = VoiceActivityPhase.PAUSED,
+    val sessionState: VoiceSessionState = VoiceSessionState.IDLE,
     val isDictating: Boolean = false,
     val isNetworkConnected: Boolean = true,
     val rmsDb: Float = 0f,
@@ -86,7 +128,10 @@ data class VoiceActivityIndicatorState(
     val lastErrorLabel: String? = null,
     val pendingConfirmation: PendingDictionaryConfirmation? = null,
     val updatedAtMs: Long = System.currentTimeMillis()
-)
+) {
+    val unifiedSessionState: VoiceSessionState
+        get() = sessionState
+}
 
 object VoiceActivityStateResolver {
 
@@ -181,8 +226,17 @@ object VoiceActivityStateResolver {
             else -> "Tap to listen"
         }
 
+        val sessionState = when (phase) {
+            VoiceActivityPhase.PROCESSING -> VoiceSessionState.PROCESSING_TTS
+            VoiceActivityPhase.LISTENING,
+            VoiceActivityPhase.RECONNECTING -> VoiceSessionState.LISTENING
+            VoiceActivityPhase.PAUSED,
+            VoiceActivityPhase.ERROR_OFFLINE -> VoiceSessionState.IDLE
+        }
+
         return VoiceActivityIndicatorState(
             phase = phase,
+            sessionState = sessionState,
             isDictating = isInChatDictationActive ||
                 serviceState.isDictating ||
                 coordinatorLoopState == SpeechRecognitionCoordinator.SpeechLoopUiState.DICTATING,
@@ -217,19 +271,27 @@ object VoiceActivityStateResolver {
             isHandsFreeEnabled -> VoiceActivityPhase.RECONNECTING
             else -> VoiceActivityPhase.PAUSED
         }
+        val sessionState = when (phase) {
+            VoiceActivityPhase.PROCESSING -> VoiceSessionState.PROCESSING_TTS
+            VoiceActivityPhase.LISTENING,
+            VoiceActivityPhase.RECONNECTING -> VoiceSessionState.LISTENING
+            VoiceActivityPhase.PAUSED,
+            VoiceActivityPhase.ERROR_OFFLINE -> VoiceSessionState.IDLE
+        }
         val detail = when (phase) {
             VoiceActivityPhase.LISTENING -> if (!isNetworkConnected && isOfflineProcessingMode) {
-                "Offline local keyword detection"
+                "Offline conversational listening"
             } else {
                 "Mic live"
             }
-            VoiceActivityPhase.PROCESSING -> "Processing speech"
+            VoiceActivityPhase.PROCESSING -> "Processing / TTS"
             VoiceActivityPhase.RECONNECTING -> "Recovering mic session"
             VoiceActivityPhase.ERROR_OFFLINE -> recentErrorLabel ?: "Network disconnected"
             VoiceActivityPhase.PAUSED -> if (isSleepMode) "Sleep mode" else "Tap to listen"
         }
         return VoiceActivityIndicatorState(
             phase = phase,
+            sessionState = sessionState,
             isDictating = false,
             isNetworkConnected = isNetworkConnected,
             rmsDb = audioRmsDb,

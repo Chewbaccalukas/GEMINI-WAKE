@@ -101,6 +101,7 @@ object AppRouteRegistry {
         is Screen.CustomDictationSettings,
         is Screen.WakeWordStudio,
         is Screen.DiagnosticLog,
+        is Screen.HiddenSyncDiagnostics,
         is Screen.CloudBackupVault,
         is Screen.TasksWindow,
         is Screen.RedditPostStudio,
@@ -124,6 +125,7 @@ object AppRouteRegistry {
         is Screen.CustomDictationSettings,
         is Screen.WakeWordStudio,
         is Screen.DiagnosticLog,
+        is Screen.HiddenSyncDiagnostics,
         is Screen.CloudBackupVault,
         is Screen.TasksWindow,
         is Screen.RedditPostStudio,
@@ -157,6 +159,7 @@ object AppRouteRegistry {
         is Screen.CustomDictationSettings -> AppRoutes.CUSTOM_DICTATION_SETTINGS
         is Screen.WakeWordStudio -> AppRoutes.STUDIO
         is Screen.DiagnosticLog -> AppRoutes.DIAGNOSTICS
+        is Screen.HiddenSyncDiagnostics -> AppRoutes.HIDDEN_SYNC_DIAGNOSTICS
         is Screen.CloudBackupVault -> AppRoutes.CLOUD_VAULT
         is Screen.TasksWindow -> AppRoutes.TASKS
         is Screen.RedditPostStudio -> AppRoutes.REDDIT_STUDIO
@@ -212,6 +215,7 @@ object AppRouteRegistry {
             clean == AppRoutes.CUSTOM_DICTATION_SETTINGS || clean == AppRoutes.CUSTOM_DICTATION_SETTINGS_ALT -> Screen.CustomDictationSettings
             clean == AppRoutes.STUDIO -> Screen.WakeWordStudio
             clean == AppRoutes.DIAGNOSTICS -> Screen.DiagnosticLog
+            clean == AppRoutes.HIDDEN_SYNC_DIAGNOSTICS -> Screen.HiddenSyncDiagnostics
             clean == AppRoutes.CLOUD_VAULT -> Screen.CloudBackupVault
             clean == AppRoutes.TASKS -> Screen.TasksWindow
             clean == AppRoutes.REDDIT_STUDIO -> Screen.RedditPostStudio

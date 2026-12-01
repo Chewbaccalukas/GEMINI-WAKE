@@ -407,23 +407,23 @@ fun NexusQuickAccessBarHost(
         )
     }
 
-    // Screen-adaptive bottom & right clearance so Home FABs and Chat composer remain 100% unobstructed
-    val bottomClearance = when {
-        isSearchExpanded && isImeOpen -> 8.dp
-        currentScreen is Screen.Chat -> 124.dp
-        else -> 46.dp
-    }
     val endClearance = if (currentScreen is Screen.Home && !isCollapsed && !isSearchExpanded) 84.dp else 12.dp
 
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .navigationBarsPadding()
             .then(if (isSearchExpanded && isImeOpen) Modifier.imePadding() else Modifier),
         contentAlignment = if (isCollapsed) Alignment.BottomStart else Alignment.BottomCenter
     ) {
+        val isCompactLandscape = com.example.ui.components.isCompactPhoneLandscape(maxWidth, maxHeight)
+        val bottomClearance = when {
+            isSearchExpanded && isImeOpen -> 8.dp
+            currentScreen is Screen.Chat -> 148.dp
+            else -> 60.dp
+        }
         AnimatedVisibility(
-            visible = shouldDisplayBar,
+            visible = shouldDisplayBar && (!isCompactLandscape || isSearchExpanded),
             enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
             exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 2 },
             modifier = Modifier.padding(

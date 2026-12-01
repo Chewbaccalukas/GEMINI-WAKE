@@ -274,6 +274,21 @@ object AppSettingsManager {
     const val MIN_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT = 10
     const val MAX_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT = 50
     const val DEFAULT_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT = 20
+    const val KEY_MANUAL_LOW_BATTERY_SYNC_OVERRIDE = "manual_low_battery_sync_override_v69"
+    const val DEFAULT_MANUAL_LOW_BATTERY_SYNC_OVERRIDE = false
+    const val KEY_DOWNLOADED_OFFLINE_STT_PACKS = "downloaded_offline_stt_packs_v69"
+    const val KEY_DOWNLOADED_OFFLINE_TTS_LANG_PACKS = "downloaded_offline_tts_lang_packs_v69"
+    const val KEY_GEMINI_NANO_VOICE_LANGUAGE_TAG = "gemini_nano_voice_language_tag_v69"
+    const val DEFAULT_GEMINI_NANO_VOICE_LANGUAGE_TAG = "en-US"
+    const val KEY_ADAPTIVE_SYNC_ENABLED = "adaptive_sync_enabled_v70"
+    const val DEFAULT_ADAPTIVE_SYNC_ENABLED = true
+    const val KEY_ADAPTIVE_SYNC_AUTO_RESET_ERROR = "adaptive_sync_auto_reset_error_v70"
+    const val DEFAULT_ADAPTIVE_SYNC_AUTO_RESET_ERROR = true
+    const val KEY_AUTO_RESET_OVERRIDE_ON_LOW_BATTERY = "auto_reset_override_on_low_battery_v70"
+    const val DEFAULT_AUTO_RESET_OVERRIDE_ON_LOW_BATTERY = true
+    const val KEY_TTS_VOLUME_BOOST_ENABLED = "tts_volume_boost_3db_enabled_v70"
+    const val DEFAULT_TTS_VOLUME_BOOST_ENABLED = false
+    const val TTS_VOLUME_BOOST_MILLIBELS = 300 // +3.0 dB amplification
 
     const val DEFAULT_BATTERY_CAPACITY_MAH = 4300f
     const val BASE_IDLE_APP_DRAIN_MA = 145f
@@ -421,6 +436,17 @@ object AppSettingsManager {
 
     private val _nexusTabVisible = MutableStateFlow(DEFAULT_NEXUS_TAB_VISIBLE)
     val nexusTabVisible: StateFlow<Boolean> = _nexusTabVisible.asStateFlow()
+
+    const val DEFAULT_NEXUS_EDGE_TAB_NORM_Y = 0.22f
+    const val DEFAULT_CATEGORIES_EDGE_TAB_NORM_Y = 0.56f
+    private const val KEY_NEXUS_EDGE_TAB_NORM_Y = "nexus_edge_tab_norm_y"
+    private const val KEY_CATEGORIES_EDGE_TAB_NORM_Y = "categories_edge_tab_norm_y"
+
+    private val _nexusEdgeTabNormY = MutableStateFlow(DEFAULT_NEXUS_EDGE_TAB_NORM_Y)
+    val nexusEdgeTabNormY: StateFlow<Float> = _nexusEdgeTabNormY.asStateFlow()
+
+    private val _categoriesEdgeTabNormY = MutableStateFlow(DEFAULT_CATEGORIES_EDGE_TAB_NORM_Y)
+    val categoriesEdgeTabNormY: StateFlow<Float> = _categoriesEdgeTabNormY.asStateFlow()
 
     private val _nexusQuickBarVisible = MutableStateFlow(DEFAULT_NEXUS_QUICK_BAR_VISIBLE)
     val nexusQuickBarVisible: StateFlow<Boolean> = _nexusQuickBarVisible.asStateFlow()
@@ -692,6 +718,40 @@ object AppSettingsManager {
 
     private val _backgroundSyncBatteryThresholdPct = MutableStateFlow(DEFAULT_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT)
     val backgroundSyncBatteryThresholdPct: StateFlow<Int> = _backgroundSyncBatteryThresholdPct.asStateFlow()
+
+    private val MANUAL_LOW_BATTERY_SYNC_OVERRIDE_PREF = booleanPreferencesKey(KEY_MANUAL_LOW_BATTERY_SYNC_OVERRIDE)
+    private val DOWNLOADED_OFFLINE_STT_PACKS_PREF = stringPreferencesKey(KEY_DOWNLOADED_OFFLINE_STT_PACKS)
+    private val DOWNLOADED_OFFLINE_TTS_LANG_PACKS_PREF = stringPreferencesKey(KEY_DOWNLOADED_OFFLINE_TTS_LANG_PACKS)
+    private val GEMINI_NANO_VOICE_LANGUAGE_TAG_PREF = stringPreferencesKey(KEY_GEMINI_NANO_VOICE_LANGUAGE_TAG)
+
+    private val _manualLowBatterySyncOverride = MutableStateFlow(DEFAULT_MANUAL_LOW_BATTERY_SYNC_OVERRIDE)
+    val manualLowBatterySyncOverride: StateFlow<Boolean> = _manualLowBatterySyncOverride.asStateFlow()
+
+    private val _downloadedOfflineSttPacks = MutableStateFlow<Set<String>>(emptySet())
+    val downloadedOfflineSttPacks: StateFlow<Set<String>> = _downloadedOfflineSttPacks.asStateFlow()
+
+    private val _downloadedOfflineTtsLanguagePacks = MutableStateFlow<Set<String>>(emptySet())
+    val downloadedOfflineTtsLanguagePacks: StateFlow<Set<String>> = _downloadedOfflineTtsLanguagePacks.asStateFlow()
+
+    private val _geminiNanoVoiceLanguageTag = MutableStateFlow(DEFAULT_GEMINI_NANO_VOICE_LANGUAGE_TAG)
+    val geminiNanoVoiceLanguageTag: StateFlow<String> = _geminiNanoVoiceLanguageTag.asStateFlow()
+
+    private val ADAPTIVE_SYNC_ENABLED_PREF = booleanPreferencesKey(KEY_ADAPTIVE_SYNC_ENABLED)
+    private val ADAPTIVE_SYNC_AUTO_RESET_ERROR_PREF = booleanPreferencesKey(KEY_ADAPTIVE_SYNC_AUTO_RESET_ERROR)
+    private val AUTO_RESET_OVERRIDE_ON_LOW_BATTERY_PREF = booleanPreferencesKey(KEY_AUTO_RESET_OVERRIDE_ON_LOW_BATTERY)
+    private val TTS_VOLUME_BOOST_ENABLED_PREF = booleanPreferencesKey(KEY_TTS_VOLUME_BOOST_ENABLED)
+
+    private val _adaptiveSyncEnabled = MutableStateFlow(DEFAULT_ADAPTIVE_SYNC_ENABLED)
+    val adaptiveSyncEnabled: StateFlow<Boolean> = _adaptiveSyncEnabled.asStateFlow()
+
+    private val _adaptiveSyncAutoResetErrorEnabled = MutableStateFlow(DEFAULT_ADAPTIVE_SYNC_AUTO_RESET_ERROR)
+    val adaptiveSyncAutoResetErrorEnabled: StateFlow<Boolean> = _adaptiveSyncAutoResetErrorEnabled.asStateFlow()
+
+    private val _autoResetOverrideOnLowBatteryEnabled = MutableStateFlow(DEFAULT_AUTO_RESET_OVERRIDE_ON_LOW_BATTERY)
+    val autoResetOverrideOnLowBatteryEnabled: StateFlow<Boolean> = _autoResetOverrideOnLowBatteryEnabled.asStateFlow()
+
+    private val _ttsVolumeBoostEnabled = MutableStateFlow(DEFAULT_TTS_VOLUME_BOOST_ENABLED)
+    val ttsVolumeBoostEnabled: StateFlow<Boolean> = _ttsVolumeBoostEnabled.asStateFlow()
 
     private val settingsIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -1332,8 +1392,12 @@ object AppSettingsManager {
     fun setSelectedTtsEngine(context: Context, enginePackage: String) {
         ensureInitialized(context)
         val sanitized = enginePackage.trim()
+        val changed = _selectedTtsEngine.value != sanitized
         _selectedTtsEngine.value = sanitized
         prefs(context).edit().putString(KEY_SELECTED_TTS_ENGINE, sanitized).apply()
+        if (changed) {
+            com.example.voice.PredictiveNeuralTtsPreloader.invalidateCache(context, "engine_changed:$sanitized")
+        }
         val appCtx = context.applicationContext ?: context
         settingsIoScope.launch {
             runCatching {
@@ -1403,8 +1467,12 @@ object AppSettingsManager {
     fun setSelectedTtsVoiceName(context: Context, voiceName: String) {
         ensureInitialized(context)
         val sanitized = voiceName.trim()
+        val changed = _selectedTtsVoiceName.value != sanitized
         _selectedTtsVoiceName.value = sanitized
         prefs(context).edit().putString(KEY_SELECTED_TTS_VOICE_NAME, sanitized).apply()
+        if (changed) {
+            com.example.voice.PredictiveNeuralTtsPreloader.invalidateCache(context, "voice_changed:$sanitized")
+        }
         val appCtx = context.applicationContext ?: context
         settingsIoScope.launch {
             runCatching {
@@ -1426,8 +1494,12 @@ object AppSettingsManager {
     fun setTtsSpeechRate(context: Context, rate: Float) {
         ensureInitialized(context)
         val clamped = if (rate.isNaN()) DEFAULT_TTS_SPEECH_RATE else rate.coerceIn(MIN_TTS_SPEECH_RATE, MAX_TTS_SPEECH_RATE)
+        val changed = kotlin.math.abs(_ttsSpeechRate.value - clamped) >= 0.005f
         _ttsSpeechRate.value = clamped
         prefs(context).edit().putFloat(KEY_TTS_SPEECH_RATE, clamped).apply()
+        if (changed) {
+            com.example.voice.PredictiveNeuralTtsPreloader.invalidateCache(context, "rate_changed:$clamped")
+        }
         val appCtx = context.applicationContext ?: context
         settingsIoScope.launch {
             runCatching {
@@ -1449,8 +1521,12 @@ object AppSettingsManager {
     fun setTtsSpeechPitch(context: Context, pitch: Float) {
         ensureInitialized(context)
         val clamped = if (pitch.isNaN()) DEFAULT_TTS_SPEECH_PITCH else pitch.coerceIn(MIN_TTS_SPEECH_PITCH, MAX_TTS_SPEECH_PITCH)
+        val changed = kotlin.math.abs(_ttsSpeechPitch.value - clamped) >= 0.005f
         _ttsSpeechPitch.value = clamped
         prefs(context).edit().putFloat(KEY_TTS_SPEECH_PITCH, clamped).apply()
+        if (changed) {
+            com.example.voice.PredictiveNeuralTtsPreloader.invalidateCache(context, "pitch_changed:$clamped")
+        }
         val appCtx = context.applicationContext ?: context
         settingsIoScope.launch {
             runCatching {
@@ -1828,6 +1904,22 @@ object AppSettingsManager {
             _hasCompletedVoiceGestureTutorial.value = DEFAULT_HAS_COMPLETED_VOICE_GESTURE_TUTORIAL
             _backgroundSyncThrottleEnabled.value = DEFAULT_BACKGROUND_SYNC_THROTTLE_ENABLED
             _backgroundSyncBatteryThresholdPct.value = DEFAULT_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT
+            _manualLowBatterySyncOverride.value = DEFAULT_MANUAL_LOW_BATTERY_SYNC_OVERRIDE
+            _downloadedOfflineSttPacks.value = emptySet()
+            _downloadedOfflineTtsLanguagePacks.value = emptySet()
+            _geminiNanoVoiceLanguageTag.value = DEFAULT_GEMINI_NANO_VOICE_LANGUAGE_TAG
+            _adaptiveSyncEnabled.value = DEFAULT_ADAPTIVE_SYNC_ENABLED
+            _adaptiveSyncAutoResetErrorEnabled.value = DEFAULT_ADAPTIVE_SYNC_AUTO_RESET_ERROR
+            _autoResetOverrideOnLowBatteryEnabled.value = DEFAULT_AUTO_RESET_OVERRIDE_ON_LOW_BATTERY
+            _ttsVolumeBoostEnabled.value = DEFAULT_TTS_VOLUME_BOOST_ENABLED
+            com.example.voice.AudioStateMediator.setTtsVolumeBoostEnabled(
+                enabled = DEFAULT_TTS_VOLUME_BOOST_ENABLED,
+                source = "settings_reset"
+            )
+            com.example.voice.AudioStateMediator.setBaseTtsOutputVolume(
+                volume = 1.0f,
+                source = "settings_reset"
+            )
         }
     }
 
@@ -1915,6 +2007,10 @@ object AppSettingsManager {
             _useGoogleMaps.value = sp.getBoolean(KEY_USE_GOOGLE_MAPS, false)
             _assistantVoiceEnabled.value = sp.getBoolean(KEY_ASSISTANT_VOICE_ENABLED, true)
             _assistantVoiceVolume.value = sp.getFloat(KEY_ASSISTANT_VOICE_VOLUME, 1.0f)
+            com.example.voice.AudioStateMediator.setBaseTtsOutputVolume(
+                volume = _assistantVoiceVolume.value,
+                source = "settings_init"
+            )
             _userTurnBufferLimit.value = sp.getInt(KEY_USER_TURN_BUFFER_LIMIT, DEFAULT_USER_TURN_BUFFER_LIMIT)
                 .coerceIn(1, MAX_CONFIGURABLE_BUFFER_TURNS)
             _maxBufferTurnsState.value = sp.getInt(KEY_MAX_BUFFER_TURNS, DEFAULT_MAX_BUFFER_TURNS)
@@ -2182,6 +2278,42 @@ object AppSettingsManager {
                 MIN_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT,
                 MAX_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT
             )
+            _manualLowBatterySyncOverride.value = sp.getBoolean(
+                KEY_MANUAL_LOW_BATTERY_SYNC_OVERRIDE,
+                DEFAULT_MANUAL_LOW_BATTERY_SYNC_OVERRIDE
+            )
+            _downloadedOfflineSttPacks.value = sp.getString(
+                KEY_DOWNLOADED_OFFLINE_STT_PACKS,
+                ""
+            ).orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            _downloadedOfflineTtsLanguagePacks.value = sp.getString(
+                KEY_DOWNLOADED_OFFLINE_TTS_LANG_PACKS,
+                ""
+            ).orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            _geminiNanoVoiceLanguageTag.value = sp.getString(
+                KEY_GEMINI_NANO_VOICE_LANGUAGE_TAG,
+                DEFAULT_GEMINI_NANO_VOICE_LANGUAGE_TAG
+            )?.trim()?.ifBlank { DEFAULT_GEMINI_NANO_VOICE_LANGUAGE_TAG } ?: DEFAULT_GEMINI_NANO_VOICE_LANGUAGE_TAG
+            _adaptiveSyncEnabled.value = sp.getBoolean(
+                KEY_ADAPTIVE_SYNC_ENABLED,
+                DEFAULT_ADAPTIVE_SYNC_ENABLED
+            )
+            _adaptiveSyncAutoResetErrorEnabled.value = sp.getBoolean(
+                KEY_ADAPTIVE_SYNC_AUTO_RESET_ERROR,
+                DEFAULT_ADAPTIVE_SYNC_AUTO_RESET_ERROR
+            )
+            _autoResetOverrideOnLowBatteryEnabled.value = sp.getBoolean(
+                KEY_AUTO_RESET_OVERRIDE_ON_LOW_BATTERY,
+                DEFAULT_AUTO_RESET_OVERRIDE_ON_LOW_BATTERY
+            )
+            _ttsVolumeBoostEnabled.value = sp.getBoolean(
+                KEY_TTS_VOLUME_BOOST_ENABLED,
+                DEFAULT_TTS_VOLUME_BOOST_ENABLED
+            )
+            com.example.voice.AudioStateMediator.setTtsVolumeBoostEnabled(
+                enabled = _ttsVolumeBoostEnabled.value,
+                source = "settings_init"
+            )
             val savedStartupLock = sp.getBoolean(KEY_REQUIRE_STARTUP_LOCK, false)
             val savedVaultLock = sp.getBoolean(KEY_REQUIRE_VAULT_LOCK, false)
             _requireStartupLock.value = savedStartupLock
@@ -2195,6 +2327,8 @@ object AppSettingsManager {
             _nexusWindowNormX.value = sp.getFloat(KEY_NEXUS_WINDOW_NORM_X, 0.04f).coerceIn(0f, 0.95f)
             _nexusWindowNormY.value = sp.getFloat(KEY_NEXUS_WINDOW_NORM_Y, 0.14f).coerceIn(0f, 0.90f)
             _nexusTabVisible.value = sp.getBoolean(KEY_NEXUS_TAB_VISIBLE, DEFAULT_NEXUS_TAB_VISIBLE)
+            _nexusEdgeTabNormY.value = sp.getFloat(KEY_NEXUS_EDGE_TAB_NORM_Y, DEFAULT_NEXUS_EDGE_TAB_NORM_Y).coerceIn(0f, 1f)
+            _categoriesEdgeTabNormY.value = sp.getFloat(KEY_CATEGORIES_EDGE_TAB_NORM_Y, DEFAULT_CATEGORIES_EDGE_TAB_NORM_Y).coerceIn(0f, 1f)
             _nexusQuickBarVisible.value = sp.getBoolean(KEY_NEXUS_QUICK_BAR_VISIBLE, DEFAULT_NEXUS_QUICK_BAR_VISIBLE)
             _nexusQuickBarCollapsed.value = sp.getBoolean(KEY_NEXUS_QUICK_BAR_COLLAPSED, DEFAULT_NEXUS_QUICK_BAR_COLLAPSED)
             _chatTextSizeMode.value = ChatTextSizeMode.fromNameOrLabel(sp.getString(KEY_CHAT_TEXT_SIZE_MODE, ChatTextSizeMode.COMPACT.name))
@@ -3041,6 +3175,170 @@ object AppSettingsManager {
         return clamped
     }
 
+    fun isManualLowBatterySyncOverrideEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _manualLowBatterySyncOverride.value
+    }
+
+    fun setManualLowBatterySyncOverride(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _manualLowBatterySyncOverride.value = enabled
+        prefs(context).edit().putBoolean(KEY_MANUAL_LOW_BATTERY_SYNC_OVERRIDE, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[MANUAL_LOW_BATTERY_SYNC_OVERRIDE_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun isAdaptiveSyncEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _adaptiveSyncEnabled.value
+    }
+
+    fun setAdaptiveSyncEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _adaptiveSyncEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_ADAPTIVE_SYNC_ENABLED, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[ADAPTIVE_SYNC_ENABLED_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun isAdaptiveSyncAutoResetErrorEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _adaptiveSyncAutoResetErrorEnabled.value
+    }
+
+    fun setAdaptiveSyncAutoResetErrorEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _adaptiveSyncAutoResetErrorEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_ADAPTIVE_SYNC_AUTO_RESET_ERROR, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[ADAPTIVE_SYNC_AUTO_RESET_ERROR_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun isAutoResetOverrideOnLowBatteryEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _autoResetOverrideOnLowBatteryEnabled.value
+    }
+
+    fun setAutoResetOverrideOnLowBatteryEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _autoResetOverrideOnLowBatteryEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_AUTO_RESET_OVERRIDE_ON_LOW_BATTERY, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[AUTO_RESET_OVERRIDE_ON_LOW_BATTERY_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun isTtsVolumeBoostEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _ttsVolumeBoostEnabled.value
+    }
+
+    fun setTtsVolumeBoostEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _ttsVolumeBoostEnabled.value = enabled
+        com.example.voice.AudioStateMediator.setTtsVolumeBoostEnabled(enabled, source = "app_settings_manager")
+        prefs(context).edit().putBoolean(KEY_TTS_VOLUME_BOOST_ENABLED, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[TTS_VOLUME_BOOST_ENABLED_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun getDownloadedOfflineSttPacks(context: Context): Set<String> {
+        ensureInitialized(context)
+        val raw = prefs(context).getString(KEY_DOWNLOADED_OFFLINE_STT_PACKS, "").orEmpty()
+        val parsed = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        _downloadedOfflineSttPacks.value = parsed
+        return parsed
+    }
+
+    fun setDownloadedOfflineSttPacks(context: Context, tags: Set<String>) {
+        ensureInitialized(context)
+        val sanitized = tags.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val serialized = sanitized.sorted().joinToString(",")
+        _downloadedOfflineSttPacks.value = sanitized
+        prefs(context).edit().putString(KEY_DOWNLOADED_OFFLINE_STT_PACKS, serialized).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[DOWNLOADED_OFFLINE_STT_PACKS_PREF] = serialized
+                }
+            }
+        }
+    }
+
+    fun getDownloadedOfflineTtsLanguagePacks(context: Context): Set<String> {
+        ensureInitialized(context)
+        val raw = prefs(context).getString(KEY_DOWNLOADED_OFFLINE_TTS_LANG_PACKS, "").orEmpty()
+        val parsed = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        _downloadedOfflineTtsLanguagePacks.value = parsed
+        return parsed
+    }
+
+    fun setDownloadedOfflineTtsLanguagePacks(context: Context, tags: Set<String>) {
+        ensureInitialized(context)
+        val sanitized = tags.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val serialized = sanitized.sorted().joinToString(",")
+        _downloadedOfflineTtsLanguagePacks.value = sanitized
+        prefs(context).edit().putString(KEY_DOWNLOADED_OFFLINE_TTS_LANG_PACKS, serialized).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[DOWNLOADED_OFFLINE_TTS_LANG_PACKS_PREF] = serialized
+                }
+            }
+        }
+    }
+
+    fun getGeminiNanoVoiceLanguageTag(context: Context): String {
+        ensureInitialized(context)
+        return _geminiNanoVoiceLanguageTag.value
+    }
+
+    fun setGeminiNanoVoiceLanguageTag(context: Context, languageTag: String) {
+        ensureInitialized(context)
+        val clean = languageTag.trim().ifBlank { DEFAULT_GEMINI_NANO_VOICE_LANGUAGE_TAG }
+        _geminiNanoVoiceLanguageTag.value = clean
+        prefs(context).edit().putString(KEY_GEMINI_NANO_VOICE_LANGUAGE_TAG, clean).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[GEMINI_NANO_VOICE_LANGUAGE_TAG_PREF] = clean
+                }
+            }
+        }
+    }
+
     /**
      * Enables or disables the global offline Room-backed queueing mechanism (`'Offline Cache'` mode
      * when `true`, `'Online Sync'` mode when `false`).
@@ -3086,6 +3384,7 @@ object AppSettingsManager {
         ensureInitialized(context)
         val clamped = volume.coerceIn(0f, 1f)
         _assistantVoiceVolume.value = clamped
+        com.example.voice.AudioStateMediator.setBaseTtsOutputVolume(clamped, source = "app_settings_manager")
         prefs(context).edit().putFloat(KEY_ASSISTANT_VOICE_VOLUME, clamped).apply()
     }
 
@@ -3303,6 +3602,42 @@ object AppSettingsManager {
         val next = !isNexusTabVisible(context)
         setNexusTabVisible(context, next)
         return next
+    }
+
+    fun getNexusEdgeTabNormY(context: Context): Float {
+        ensureInitialized(context)
+        val persisted = prefs(context).getFloat(KEY_NEXUS_EDGE_TAB_NORM_Y, DEFAULT_NEXUS_EDGE_TAB_NORM_Y).coerceIn(0f, 1f)
+        _nexusEdgeTabNormY.value = persisted
+        return persisted
+    }
+
+    fun setNexusEdgeTabNormY(context: Context, normY: Float) {
+        ensureInitialized(context)
+        val clamped = if (normY.isFinite()) normY.coerceIn(0f, 1f) else DEFAULT_NEXUS_EDGE_TAB_NORM_Y
+        _nexusEdgeTabNormY.value = clamped
+        prefs(context).edit().putFloat(KEY_NEXUS_EDGE_TAB_NORM_Y, clamped).apply()
+    }
+
+    fun resetNexusEdgeTabNormY(context: Context) {
+        setNexusEdgeTabNormY(context, DEFAULT_NEXUS_EDGE_TAB_NORM_Y)
+    }
+
+    fun getCategoriesEdgeTabNormY(context: Context): Float {
+        ensureInitialized(context)
+        val persisted = prefs(context).getFloat(KEY_CATEGORIES_EDGE_TAB_NORM_Y, DEFAULT_CATEGORIES_EDGE_TAB_NORM_Y).coerceIn(0f, 1f)
+        _categoriesEdgeTabNormY.value = persisted
+        return persisted
+    }
+
+    fun setCategoriesEdgeTabNormY(context: Context, normY: Float) {
+        ensureInitialized(context)
+        val clamped = if (normY.isFinite()) normY.coerceIn(0f, 1f) else DEFAULT_CATEGORIES_EDGE_TAB_NORM_Y
+        _categoriesEdgeTabNormY.value = clamped
+        prefs(context).edit().putFloat(KEY_CATEGORIES_EDGE_TAB_NORM_Y, clamped).apply()
+    }
+
+    fun resetCategoriesEdgeTabNormY(context: Context) {
+        setCategoriesEdgeTabNormY(context, DEFAULT_CATEGORIES_EDGE_TAB_NORM_Y)
     }
 
     fun isNexusQuickBarVisible(context: Context): Boolean {

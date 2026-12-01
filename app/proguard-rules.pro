@@ -45,9 +45,18 @@
 -keep class com.example.reminder.** { *; }
 -keep class com.example.voice.** { *; }
 -keep class com.example.workspace.** { *; }
+-keep class com.example.analytics.** { *; }
+-keep class com.example.haptics.** { *; }
+-keep class com.example.profile.** { *; }
+-keep class com.example.studio.** { *; }
+-keep class com.example.tasks.** { *; }
+-keep class com.example.tracker.** { *; }
 -keep class com.example.nexus.** { *; }
 -keep class com.example.security.** { *; }
--keep class com.example.ui.theme.AppTheme { *; }
+-keep class com.example.ui.theme.** { *; }
+-keep class com.example.ui.components.DiagnosticsUnifiedLogExporter** { *; }
+-keep class com.example.util.VoiceCrashlyticsMonitor** { *; }
+-keep class com.example.util.StudioStorageLogHelper** { *; }
 
 # Keep Android Services, BroadcastReceivers, and WorkManager Workers
 -keep public class * extends android.app.Service
@@ -72,6 +81,9 @@
 # ==============================================================================
 # Firestore CustomClassMapper uses reflection to serialize/deserialize POJOs
 -keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    @androidx.annotation.Keep *;
+}
 -keep @com.google.firebase.firestore.IgnoreExtraProperties class * { *; }
 -keepclassmembers class * {
     @com.google.firebase.firestore.PropertyName <fields>;
@@ -96,6 +108,9 @@
 -keep class com.google.api.services.drive.** { *; }
 -keep class com.google.api.services.docs.** { *; }
 -keep class com.google.gson.** { *; }
+-keepclassmembers class * {
+    @com.google.gson.annotations.SerializedName <fields>;
+}
 
 # Suppress harmless warnings for optional transitive dependencies in Google API Client
 -dontwarn com.google.api.client.**
@@ -118,6 +133,10 @@
 }
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
+}
+-keep @kotlinx.serialization.Serializable class * { *; }
+-keepclassmembers class * {
+    @kotlinx.serialization.SerialName <fields>;
 }
 -keep,includedescriptorclasses class com.example.**$$serializer { *; }
 -keepclassmembers class com.example.** {

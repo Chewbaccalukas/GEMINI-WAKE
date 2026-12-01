@@ -22,6 +22,7 @@ import com.example.util.BackupExportFormat
 import com.example.util.ChatLogJsonExporter
 import com.example.util.VoiceCommandHistoryEntry
 import com.example.util.WebLinkHistoryManager
+import com.example.util.rethrowIfCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -364,6 +365,7 @@ class SessionStatisticsViewModel(application: Application) : AndroidViewModel(ap
                 }
                 _lastExportMessage.value = "Shared ${generated.file.name} via FileProvider (${generated.contentUri})"
             } catch (e: Exception) {
+                rethrowIfCancellation(e)
                 Log.e("SessionStatisticsVM", "Failed sharing ${format.name} backup", e)
                 val msg = e.localizedMessage ?: "Failed to share ${format.name} backup"
                 _lastExportMessage.value = msg
@@ -409,6 +411,7 @@ class SessionStatisticsViewModel(application: Application) : AndroidViewModel(ap
                     onComplete(success, message)
                 }
             } catch (e: Exception) {
+                rethrowIfCancellation(e)
                 Log.e("SessionStatisticsVM", "Failed writing ${format.name} backup to URI", e)
                 val message = "Backup save failed: ${e.localizedMessage ?: "Unknown error"}"
                 _lastExportMessage.value = message

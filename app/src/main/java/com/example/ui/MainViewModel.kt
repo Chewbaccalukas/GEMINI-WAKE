@@ -50,11 +50,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -94,6 +97,36 @@ data class RestoredPromptBuffer(
     val selectionStart: Int,
     val selectionEnd: Int
 )
+
+data class PendingTurnEntry(
+    val clientKey: Long,
+    val message: ChatMessage,
+    val confirmedId: Long? = null
+)
+
+object ChatMessageTimelineMerger {
+    fun merge(
+        chatId: Long?,
+        roomMessages: List<ChatMessage>,
+        pendingByChat: Map<Long, List<PendingTurnEntry>>
+    ): List<ChatMessage> {
+        if (chatId == null || chatId <= 0L) return emptyList()
+        val pending = pendingByChat[chatId].orEmpty()
+        if (pending.isEmpty()) return roomMessages
+        val roomIds = roomMessages.mapTo(HashSet(roomMessages.size.coerceAtLeast(1))) { it.id }
+        val extras = pending.mapNotNull { entry ->
+            if (entry.confirmedId != null && entry.confirmedId in roomIds) {
+                null
+            } else {
+                entry.message
+            }
+        }
+        if (extras.isEmpty()) return roomMessages
+        return (roomMessages + extras)
+            .distinctBy { it.id }
+            .sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
+    }
+}
 
 data class AttachmentPayload(
     val uri: Uri,
@@ -197,6 +230,9 @@ class MainViewModel(
     val wakeWordRepository: WakeWordRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         WakeWordRepository(database.wakeWordDao(), database.chatDao())
     }
+    val googleTasksRepository: com.example.tasks.GoogleTasksRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.example.tasks.GoogleTasksRepository.getInstance(application)
+    }
     val adventureGameDao: com.example.game.AdventureGameDao by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         database.adventureGameDao()
     }
@@ -226,6 +262,7 @@ class MainViewModel(
             setVolume(_assistantVoiceVolume.value)
             setPlaybackPitch(com.example.util.AppSettingsManager.getTtsSpeechPitch(application))
             onPlaybackCompleted = {
+                speechRecognitionCoordinator.unlockTurnProcessingForRearm("orion_playback_completed")
                 completeVoiceTurnAndRearmIfIdle("post_orion_hands_free_rearm")
             }
         }
@@ -241,10 +278,17 @@ class MainViewModel(
                 com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_speaking")
                 releaseMicAndAudioFocusForWakeHandoffAndTts("tts_speaking", enterProcessing = false)
             },
+            onTurnUnlockBeforeRearm = {
+                speechRecognitionCoordinator.unlockTurnProcessingForRearm("pre_tts_200ms_rearm_unlock")
+            },
+            isHandsFreeLoopExpected = {
+                _isHandsFreeActive.value && !lowPowerModeEnabled.value && !_isSleepMode.value
+            },
             onPlaybackSettledAndReadyToListen = {
                 completeVoiceTurnAndRearmIfIdle("post_tts_hands_free_wake_rearm")
             },
             onBargeInStopped = {
+                speechRecognitionCoordinator.unlockTurnProcessingForRearm("tts_barge_in_stopped")
                 completeVoiceTurnAndRearmIfIdle("tts_barge_in_stopped")
             }
         )
@@ -764,7 +808,6 @@ class MainViewModel(
             context = getApplication(),
             scope = viewModelScope,
             hasRecordAudioPermission = { checkRecordAudioPermission() },
-            hasActiveWindowFocus = { _hasWindowFocus.value },
             isContinuousModeEnabled = { _isHandsFreeActive.value },
             isPassiveWakeListeningEnabled = { _isHandsFreeActive.value },
             shouldKeepContinuousChatDictation = { shouldMaintainContinuousChatDictation() },
@@ -784,11 +827,7 @@ class MainViewModel(
                 wakeWordManager.updateExternalListeningState(listening, status.takeIf { it.isNotBlank() })
                 com.example.voice.AudioStateMediator.updateMicOwner(
                     when {
-                        !listening -> if (speechRecognitionCoordinator.isHandsFreeSuspendedForStopSendOrTts) {
-                            com.example.voice.VoiceMicOwner.TTS_YIELD
-                        } else {
-                            com.example.voice.VoiceMicOwner.NONE
-                        }
+                        !listening -> com.example.voice.VoiceMicOwner.NONE
                         speechRecognitionCoordinator.isInChatDictationMode -> com.example.voice.VoiceMicOwner.DICTATING
                         else -> com.example.voice.VoiceMicOwner.COORDINATOR_PASSIVE
                     }
@@ -915,6 +954,9 @@ class MainViewModel(
             },
             onPostWakeListeningTimeoutRevertedToIdle = {
                 handlePostWakeListeningTimeoutIdle()
+            },
+            sensitivityThresholdProvider = {
+                _wakeWordSensitivity.value
             }
         )
     }
@@ -1010,22 +1052,15 @@ class MainViewModel(
 
     val audioDisciplineState: StateFlow<com.example.voice.AudioDisciplineState> =
         com.example.voice.AudioStateMediator.disciplineState
+    val voiceSessionState: StateFlow<com.example.voice.VoiceSessionState> =
+        com.example.voice.AudioStateMediator.voiceSessionState
+    val hardwareEffectsStatus: StateFlow<com.example.voice.HardwareAudioEffectsStatus> =
+        com.example.voice.AudioStateMediator.hardwareEffectsStatus
     val inAppVisualAlert: StateFlow<com.example.voice.InAppVisualAlertEvent?> =
         com.example.voice.AudioStateMediator.inAppVisualAlert
 
     val voiceCommandDispatcher: com.example.voice.VoiceCommandDispatcher by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         com.example.voice.VoiceCommandDispatcher(speechRecognitionCoordinator)
-    }
-
-    val wakeWordVoiceCoordinator: com.example.voice.WakeWordVoiceCoordinator by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        com.example.voice.WakeWordVoiceCoordinator(
-            context = getApplication(),
-            wakeWordManager = wakeWordManager,
-            speechRecognitionCoordinator = speechRecognitionCoordinator,
-            scope = viewModelScope,
-            isHandsFreeRadarEnabledProvider = { _isHandsFreeActive.value },
-            isSleepingOrBatteryPausedProvider = { _isSleepMode.value || lowPowerModeEnabled.value }
-        )
     }
 
     internal val voiceCommandCallbacks: com.example.voice.VoiceCommandDispatcher.Callbacks by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -1304,6 +1339,8 @@ class MainViewModel(
         com.example.util.WakeWordDataStoreManager.customWakeWordState
     val dataStoreWakeWordSensitivity: StateFlow<Float> =
         com.example.util.WakeWordDataStoreManager.wakeWordSensitivityState
+    val wakeSensitivityConfig: StateFlow<com.example.voice.WakeSensitivityConfig> =
+        com.example.util.WakeWordDataStoreManager.wakeSensitivityConfigState
 
     val nexusBridgeClient: com.example.bridge.NexusBridgeClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         com.example.bridge.NexusBridgeClient(context = getApplication(), ioScope = viewModelScope)
@@ -1468,19 +1505,34 @@ class MainViewModel(
         chatId?.let { id -> chats.firstOrNull { it.id == id } }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    internal val _pendingTurnsByChat = MutableStateFlow<Map<Long, List<PendingTurnEntry>>>(emptyMap())
+    private val nextPendingTurnClientKey = java.util.concurrent.atomic.AtomicLong(-1L)
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val rawCurrentMessages: StateFlow<List<ChatMessage>> = _currentChatId
         .flatMapLatest { chatId ->
             if (chatId != null && chatId > 0L) {
                 messageRepository.getMessagesForChat(chatId)
+                    .onEach { roomList -> pruneConfirmedPendingTurns(chatId, roomList) }
             } else {
                 flowOf(emptyList())
             }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val hotMessages: StateFlow<List<ChatMessage>>
-        get() = rawCurrentMessages
+    val hotMessages: StateFlow<List<ChatMessage>> = combine(
+        _currentChatId,
+        rawCurrentMessages,
+        _pendingTurnsByChat
+    ) { chatId, roomMessages, pendingMap ->
+        ChatMessageTimelineMerger.merge(
+            chatId = chatId,
+            roomMessages = roomMessages,
+            pendingByChat = pendingMap
+        )
+    }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val hasMoreOlderMessages: StateFlow<Boolean>
         get() = bufferManager.hasMoreOlderMessages
@@ -1506,10 +1558,91 @@ class MainViewModel(
     internal val _isGenerating = MutableStateFlow(false)
     val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
 
+    internal val _isTurnWatchdogPromptVisible = MutableStateFlow(false)
+    val isTurnWatchdogPromptVisible: StateFlow<Boolean> = _isTurnWatchdogPromptVisible.asStateFlow()
+
     internal var activeGenerationJob: Job? = null
+    internal var activeTurnWatchdogJob: Job? = null
+    internal var turnWatchdogThresholdMs: Long = 12_000L
 
     internal val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+    internal fun stageOptimisticPendingTurn(chatId: Long, message: ChatMessage): Long {
+        if (chatId <= 0L) return 0L
+        val clientKey = nextPendingTurnClientKey.decrementAndGet()
+        val entry = PendingTurnEntry(
+            clientKey = clientKey,
+            message = message.copy(id = clientKey),
+            confirmedId = null
+        )
+        _pendingTurnsByChat.update { currentMap ->
+            val updatedList = currentMap[chatId].orEmpty() + entry
+            currentMap + (chatId to updatedList)
+        }
+        return clientKey
+    }
+
+    internal fun confirmPendingTurn(
+        chatId: Long,
+        previousClientKey: Long,
+        persistedMessage: ChatMessage
+    ) {
+        if (chatId <= 0L || persistedMessage.id <= 0L) return
+        val confirmedEntry = PendingTurnEntry(
+            clientKey = persistedMessage.id,
+            message = persistedMessage,
+            confirmedId = persistedMessage.id
+        )
+        _pendingTurnsByChat.update { currentMap ->
+            val filtered = currentMap[chatId].orEmpty().filterNot {
+                (previousClientKey != 0L && it.clientKey == previousClientKey) ||
+                    it.confirmedId == persistedMessage.id ||
+                    it.clientKey == persistedMessage.id
+            }
+            currentMap + (chatId to (filtered + confirmedEntry))
+        }
+    }
+
+    internal fun stageConfirmedPendingTurn(chatId: Long, persistedMessage: ChatMessage) {
+        confirmPendingTurn(
+            chatId = chatId,
+            previousClientKey = 0L,
+            persistedMessage = persistedMessage
+        )
+    }
+
+    internal fun removePendingTurn(chatId: Long, clientKey: Long) {
+        if (chatId <= 0L || clientKey == 0L) return
+        _pendingTurnsByChat.update { currentMap ->
+            val currentList = currentMap[chatId] ?: return@update currentMap
+            val nextList = currentList.filterNot { it.clientKey == clientKey }
+            if (nextList.isEmpty()) currentMap - chatId else currentMap + (chatId to nextList)
+        }
+    }
+
+    internal fun clearPendingTurnsForChat(chatId: Long) {
+        if (chatId <= 0L) return
+        _pendingTurnsByChat.update { currentMap ->
+            if (chatId in currentMap) currentMap - chatId else currentMap
+        }
+    }
+
+    internal fun pruneConfirmedPendingTurns(chatId: Long, roomMessages: List<ChatMessage>) {
+        if (chatId <= 0L) return
+        val confirmedIds = roomMessages.mapTo(HashSet(roomMessages.size.coerceAtLeast(1))) { it.id }
+        _pendingTurnsByChat.update { currentMap ->
+            val currentList = currentMap[chatId] ?: return@update currentMap
+            val remaining = currentList.filterNot { entry ->
+                entry.confirmedId != null && entry.confirmedId in confirmedIds
+            }
+            when {
+                remaining.size == currentList.size -> currentMap
+                remaining.isEmpty() -> currentMap - chatId
+                else -> currentMap + (chatId to remaining)
+            }
+        }
+    }
 
     internal val _isAutoSpeakEnabled = MutableStateFlow(appPrefs.getBoolean("auto_speak_enabled", false))
     val isAutoSpeakEnabled: StateFlow<Boolean> = _isAutoSpeakEnabled.asStateFlow()
@@ -1805,11 +1938,113 @@ class MainViewModel(
                 resumeHandsFreeMicAfterUserPlayback(reason)
             }
         )
+        com.example.voice.AudioStateMediator.registerVoiceSessionSyncHook { forceLowPowerOverride, reason ->
+            val isSpeakingNow = (isTextToSpeechManagerInitialized && textToSpeechManager.isSpeaking.value) ||
+                (isStreamingVoicePlayerInitialized && streamingVoicePlayer.isPlaying.value)
+            when {
+                isSpeakingNow || _isGenerating.value || speechRecognitionCoordinator.isTurnProcessingLocked ->
+                    com.example.voice.VoiceSessionState.PROCESSING_TTS
+                _isInChatDictationActive.value || speechRecognitionCoordinator.isListening.value ->
+                    com.example.voice.VoiceSessionState.LISTENING
+                forceLowPowerOverride && _isHandsFreeActive.value && !_isSleepMode.value -> {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        _recentVoiceErrorLabel.value = null
+                        _isVoiceReconnectingHint.value = false
+                        speechRecognitionCoordinator.setProcessingState(false, lockForActiveTurn = false)
+                        com.example.voice.WakeWordVoiceService.setBatterySaverPaused(false)
+                        rearmHandsFreeListeningIfEligible(reason = "manual_flush_sync_override:$reason")
+                    }
+                    com.example.voice.VoiceSessionState.LISTENING
+                }
+                else -> {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        _recentVoiceErrorLabel.value = null
+                        _isVoiceReconnectingHint.value = false
+                        speechRecognitionCoordinator.setProcessingState(false, lockForActiveTurn = false)
+                    }
+                    com.example.voice.VoiceSessionState.IDLE
+                }
+            }
+        }
+        com.example.voice.AudioStateMediator.registerVoiceSessionAutoResetHooks(
+            onAttemptRecovery = { attempt, errorLabel ->
+                val canRecover = !_isSleepMode.value &&
+                    !lowPowerModeEnabled.value &&
+                    !speechRecognitionCoordinator.manualStopLatched.get() &&
+                    (_isHandsFreeActive.value || _isInChatDictationActive.value)
+                if (!canRecover) {
+                    false
+                } else {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        if (!speechRecognitionCoordinator.isListening.value && !speechRecognitionCoordinator.hasPendingRestart) {
+                            if (_isInChatDictationActive.value) {
+                                speechRecognitionCoordinator.startListening(
+                                    userInitiated = false,
+                                    bypassRateLimit = true,
+                                    reason = "audio_mediator_auto_reset_dictation_$attempt"
+                                )
+                            } else if (_isHandsFreeActive.value) {
+                                rearmHandsFreeListeningIfEligible(
+                                    reason = "audio_mediator_auto_reset_attempt_${attempt}_$errorLabel"
+                                )
+                            }
+                        }
+                    }
+                    true
+                }
+            },
+            onSettleToIdle = { reason ->
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    _isVoiceReconnectingHint.value = false
+                    _recentVoiceErrorLabel.value = null
+                    performUnconditionalVoiceTeardown(
+                        reason = "auto_reset_idle:$reason",
+                        keepDraft = true,
+                        enterProcessingTurn = false,
+                        abandonAudioFocus = false
+                    )
+                    ReplyNotificationHelper.dismissVoiceHealthAlertNotification(getApplication())
+                }
+            }
+        )
+        com.example.voice.BatterySaverMonitorWorker.registerVoiceComponents(
+            coordinator = speechRecognitionCoordinator,
+            audioRecorder = audioRecorder,
+            activeUseChecker = {
+                _isInChatDictationActive.value ||
+                    _isGenerating.value ||
+                    (isTextToSpeechManagerInitialized && textToSpeechManager.isSpeaking.value) ||
+                    (isStreamingVoicePlayerInitialized && streamingVoicePlayer.isPlaying.value)
+            }
+        )
+        com.example.voice.AudioStateMediator.setHandsFreeAutoLoopArmed(
+            _isHandsFreeActive.value && !_isSleepMode.value && !lowPowerModeEnabled.value
+        )
 
         viewModelScope.launch {
             voiceActivityState.collect { indicator ->
+                val handsFreeActive = _isHandsFreeActive.value &&
+                    !_isSleepMode.value &&
+                    !lowPowerModeEnabled.value
+                val currentSessionState = com.example.voice.AudioStateMediator.voiceSessionState.value
+                val mappedActivityState = when {
+                    (handsFreeActive || _isInChatDictationActive.value) &&
+                        (indicator.phase == com.example.voice.VoiceActivityPhase.ERROR_OFFLINE ||
+                            indicator.phase == com.example.voice.VoiceActivityPhase.PAUSED) -> {
+                        when {
+                            currentSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS ||
+                                _isGenerating.value ||
+                                speechRecognitionCoordinator.isTurnProcessingLocked -> {
+                                com.example.voice.VoiceActivityState.PROCESSING
+                            }
+                            _isInChatDictationActive.value -> com.example.voice.VoiceActivityState.DICTATING
+                            else -> com.example.voice.VoiceActivityState.LISTENING
+                        }
+                    }
+                    else -> com.example.voice.VoiceActivityState.fromIndicatorState(indicator)
+                }
                 com.example.voice.AudioStateMediator.updateVoiceActivityState(
-                    newState = com.example.voice.VoiceActivityState.fromIndicatorState(indicator),
+                    newState = mappedActivityState,
                     source = "MainViewModel.voiceActivityState"
                 )
             }
@@ -1846,6 +2081,11 @@ class MainViewModel(
                     }
                     _isVoiceReconnectingHint.value = false
                     ReplyNotificationHelper.dismissVoiceHealthAlertNotification(getApplication())
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            googleTasksRepository.flushOfflineMutationQueue(bypassBatteryGuard = false)
+                        }
+                    }
                 }
                 previousNetConnected = netState.isConnected
             }
@@ -1896,10 +2136,20 @@ class MainViewModel(
         }
 
         viewModelScope.launch {
-            com.example.util.WakeWordDataStoreManager.observeWakeWordSensitivity(getApplication()).collect { sensitivity ->
-                if (!hasExplicitSensitivityUpdate) {
-                    _wakeWordSensitivity.value = sensitivity.coerceIn(0.40f, 0.98f)
+            var isFirstEmission = true
+            combine(
+                com.example.util.WakeWordDataStoreManager.observeWakeSensitivityConfig(getApplication()),
+                com.example.profile.AcousticProfileVaultManager.activeVault
+                    .map { it.activeSlot == com.example.profile.AcousticProfileSlot.DEVELOPER }
+                    .distinctUntilChanged()
+            ) { config, isDeveloperSlot ->
+                config.resolveEffectiveThreshold(isDeveloperSlot)
+            }.distinctUntilChanged().collect { effective ->
+                if (!isFirstEmission || !hasExplicitSensitivityUpdate) {
+                    _wakeWordSensitivity.value = effective.coerceIn(0.50f, 0.98f)
+                    AppSettingsManager.setWakeWordSensitivityThreshold(getApplication(), effective)
                 }
+                isFirstEmission = false
             }
         }
 
@@ -2081,6 +2331,14 @@ class MainViewModel(
             loadMessagesForChat = { chatId -> messageRepository.getMessagesForChatSync(chatId) },
             resolveChatIdForMessage = { messageId -> messageRepository.getMessageByIdSync(messageId)?.chatId }
         )
+        com.example.tasks.PrioritizedMessageTaskListenerService.start(
+            context = getApplication(),
+            messagesFlow = messageRepository.observeAllMessages(),
+            chatPriorityMapFlow = AppSettingsManager.chatPriorityMap,
+            pinnedMessageIdsFlow = AppSettingsManager.pinnedMessageIds,
+            tasksRepository = googleTasksRepository,
+            scope = viewModelScope
+        )
         viewModelScope.launch {
             AppSettingsManager.proximityGestureMuteEnabledState.collect { enabled ->
                 if (enabled) {
@@ -2094,8 +2352,14 @@ class MainViewModel(
         }
     }
 
+    internal fun tearDownForTest() {
+        runCatching { viewModelScope.coroutineContext[Job]?.cancelChildren() }
+        onCleared()
+    }
+
     override fun onCleared() {
         super.onCleared()
+        activeTurnWatchdogJob?.cancel()
         activeGenerationJob?.cancel()
         deepSearchJob?.cancel()
         smartReplyJob?.cancel()
@@ -2145,6 +2409,7 @@ class MainViewModel(
         runCatching { nexusBridgeClient.unbind() }
         runCatching { networkStatusTracker.stopTracking() }
         runCatching { com.example.voice.VoicePackCloudSyncManager.stopListening() }
+        runCatching { com.example.tasks.PrioritizedMessageTaskListenerService.stop() }
     }
 }
 

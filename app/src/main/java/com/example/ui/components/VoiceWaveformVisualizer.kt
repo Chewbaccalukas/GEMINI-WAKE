@@ -723,6 +723,7 @@ fun WakeWordListeningStatusBanner(
  * spring-physics mini waveform reactive to [audioRmsDb], and the currently configured
  * [activeWakePhrase] from DataStore/SharedPreferences.
  */
+@Deprecated("Retired from live UI in Phase A in favor of CompactBottomStatusDock; retained for legacy test compatibility.")
 @Composable
 fun ActiveWakeWordListeningOverlay(
     isActivelyListening: Boolean,

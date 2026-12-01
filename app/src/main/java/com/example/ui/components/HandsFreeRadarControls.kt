@@ -82,7 +82,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +99,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.MainViewModel
 import com.example.ui.theme.LocalGemiExtendedColors
 import com.example.util.AppSettingsManager
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -190,7 +195,10 @@ fun HandsFreeRadarSwitchRow(
         isHandsFreeModeEnabled = isHandsFreeModeEnabled,
         onSetHandsFreeModeEnabled = onSetHandsFreeModeEnabled
     )
-    val reconnectingAmber = Color(0xFFF59E0B)
+    val voiceSessionState by com.example.voice.AudioStateMediator.voiceSessionState.collectAsStateWithLifecycle()
+    val hwEffects by com.example.voice.AudioStateMediator.hardwareEffectsStatus.collectAsStateWithLifecycle()
+    val processingCyan = Color(0xFF38BDF8)
+    val emerald = Color(0xFF10B981)
 
     Row(
         modifier = modifier
@@ -208,28 +216,41 @@ fun HandsFreeRadarSwitchRow(
                 imageVector = Icons.Default.Hearing,
                 contentDescription = null,
                 tint = when {
-                    isHandsFreeModeEnabled && isActivelyListening -> Color(0xFF10B981)
-                    isHandsFreeModeEnabled -> reconnectingAmber
+                    voiceSessionState == com.example.voice.VoiceSessionState.LISTENING -> emerald
+                    voiceSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS -> processingCyan
+                    isHandsFreeModeEnabled && isActivelyListening -> emerald
+                    isHandsFreeModeEnabled -> processingCyan
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 modifier = Modifier.size(22.dp)
             )
             Column {
                 Text(
-                    text = "Hands-Free Radar",
+                    text = "Conversational Voice Mode",
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
                 )
+                val effectsTag = buildString {
+                    append(if (hwEffects.aecActive) "AEC:ON" else "AEC")
+                    append(" • ")
+                    append(if (hwEffects.nsActive) "NS:ON" else "NS")
+                }
                 Text(
-                    text = when {
-                        isHandsFreeModeEnabled && isActivelyListening -> "Passive wake-word listener active"
-                        isHandsFreeModeEnabled -> "Reconnecting / Paused — engine standby"
-                        else -> "Auto-resume wake-word listening after replies"
+                    text = when (voiceSessionState) {
+                        com.example.voice.VoiceSessionState.LISTENING ->
+                            "FSM: LISTENING • VAD 1800ms • $effectsTag"
+                        com.example.voice.VoiceSessionState.PROCESSING_TTS ->
+                            "FSM: PROCESSING_TTS • 200ms auto-loop queued"
+                        com.example.voice.VoiceSessionState.IDLE -> if (isHandsFreeModeEnabled) {
+                            "FSM: IDLE • Continuous loop ready"
+                        } else {
+                            "Single-engine duplex loop with AEC/NS"
+                        }
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isHandsFreeModeEnabled && !isActivelyListening) {
-                        reconnectingAmber
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                    color = when (voiceSessionState) {
+                        com.example.voice.VoiceSessionState.LISTENING -> emerald
+                        com.example.voice.VoiceSessionState.PROCESSING_TTS -> processingCyan
+                        com.example.voice.VoiceSessionState.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 )
             }
@@ -239,8 +260,9 @@ fun HandsFreeRadarSwitchRow(
             checked = isHandsFreeModeEnabled,
             onCheckedChange = { wantEnabled -> requestHandsFreeToggle(wantEnabled) },
             modifier = Modifier
-                .minimumInteractiveComponentSize()
                 .testTag(switchTestTag)
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .minimumInteractiveComponentSize()
         )
     }
 }
@@ -274,9 +296,13 @@ fun HandsFreeRadarTopBarControls(
     onSetHandsFreeModeEnabled: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     isActivelyListeningForWakeWord: Boolean = isHandsFreeModeEnabled,
-    audioRmsDb: Float = 0f
+    audioRmsDb: Float = 0f,
+    onBargeInAndResumeListening: (() -> Unit)? = null,
+    onExplicitStopHandsFree: (() -> Unit)? = null,
+    onOpenDiagnostics: (() -> Unit)? = null
 ) {
     val extendedColors = LocalGemiExtendedColors.current
+    val voiceSessionState by com.example.voice.AudioStateMediator.voiceSessionState.collectAsStateWithLifecycle()
     val requestHandsFreeToggle = rememberHandsFreeToggleAction(
         isHandsFreeModeEnabled = isHandsFreeModeEnabled,
         onSetHandsFreeModeEnabled = onSetHandsFreeModeEnabled
@@ -294,7 +320,38 @@ fun HandsFreeRadarTopBarControls(
             isHandsFreeModeEnabled = isHandsFreeModeEnabled,
             isActivelyListeningForWakeWord = isActivelyListeningForWakeWord,
             audioRmsDb = audioRmsDb,
-            onClick = { requestHandsFreeToggle(false) }
+            onClick = {
+                com.example.voice.VoiceGestureManager.handleVoiceFsmGesture(
+                    currentSessionState = voiceSessionState,
+                    gesture = com.example.voice.VoiceFsmGesture.TAP,
+                    isHandsFreeActive = isHandsFreeModeEnabled,
+                    onStartListening = { requestHandsFreeToggle(true) },
+                    onBargeInToListening = {
+                        if (onBargeInAndResumeListening != null) {
+                            onBargeInAndResumeListening()
+                        } else {
+                            requestHandsFreeToggle(true)
+                        }
+                    },
+                    onToggleWhileListening = {
+                        if (onExplicitStopHandsFree != null) {
+                            onExplicitStopHandsFree()
+                        } else {
+                            requestHandsFreeToggle(false)
+                        }
+                    },
+                    onExplicitStopIdle = {
+                        if (onExplicitStopHandsFree != null) {
+                            onExplicitStopHandsFree()
+                        } else {
+                            requestHandsFreeToggle(false)
+                        }
+                    }
+                )
+            },
+            onBargeIn = onBargeInAndResumeListening,
+            onExplicitStop = onExplicitStopHandsFree,
+            onOpenDiagnostics = onOpenDiagnostics ?: { micPermController.onMicLongPress() }
         )
 
         Box(
@@ -304,13 +361,29 @@ fun HandsFreeRadarTopBarControls(
                 .clip(CircleShape)
                 .combinedClickable(
                     onClick = {
-                        if (isHandsFreeModeEnabled) {
-                            requestHandsFreeToggle(false)
+                        if (voiceSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS) {
+                            if (onBargeInAndResumeListening != null) {
+                                onBargeInAndResumeListening()
+                            } else {
+                                requestHandsFreeToggle(true)
+                            }
+                        } else if (isHandsFreeModeEnabled) {
+                            if (onExplicitStopHandsFree != null) {
+                                onExplicitStopHandsFree()
+                            } else {
+                                requestHandsFreeToggle(false)
+                            }
                         } else {
                             micPermController.onMicTap()
                         }
                     },
-                    onLongClick = { micPermController.onMicLongPress() }
+                    onLongClick = {
+                        if (onOpenDiagnostics != null) {
+                            onOpenDiagnostics()
+                        } else {
+                            micPermController.onMicLongPress()
+                        }
+                    }
                 )
                 .testTag("hands_free_radar_icon_button")
         ) {
@@ -359,7 +432,10 @@ fun HandsFreeRadarStatusPill(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     isActivelyListeningForWakeWord: Boolean = isHandsFreeModeEnabled,
-    audioRmsDb: Float = 0f
+    audioRmsDb: Float = 0f,
+    onBargeIn: (() -> Unit)? = null,
+    onExplicitStop: (() -> Unit)? = null,
+    onOpenDiagnostics: (() -> Unit)? = null
 ) {
     AnimatedVisibility(
         visible = isHandsFreeModeEnabled,
@@ -417,11 +493,20 @@ fun HandsFreeRadarStatusPill(
             label = "radar_fluid_ripple_phase_2"
         )
 
+        val voiceSessionState by com.example.voice.AudioStateMediator.voiceSessionState.collectAsStateWithLifecycle()
+        val isFsmListening = voiceSessionState == com.example.voice.VoiceSessionState.LISTENING ||
+            (voiceSessionState == com.example.voice.VoiceSessionState.IDLE && isActivelyListeningForWakeWord)
+        val isFsmProcessing = voiceSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS
         val radarEmerald = Color(0xFF10B981)
-        val reconnectingAmber = Color(0xFFF59E0B)
-        val statusColor = if (isActivelyListeningForWakeWord) radarEmerald else reconnectingAmber
-        val effectivePulseAlpha = if (isActivelyListeningForWakeWord) pulseAlpha else 0.92f
-        val effectivePulseScale = if (isActivelyListeningForWakeWord) pulseScale else 1.0f
+        val processingCyan = Color(0xFF38BDF8)
+        val idleAmber = Color(0xFFF59E0B)
+        val statusColor = when {
+            isFsmProcessing -> processingCyan
+            isFsmListening -> radarEmerald
+            else -> idleAmber
+        }
+        val effectivePulseAlpha = if (isFsmListening || isFsmProcessing) pulseAlpha else 0.92f
+        val effectivePulseScale = if (isFsmListening) pulseScale else 1.0f
         val (wave1Scale, wave1Alpha) = calculateRadarRippleRingScaleAndAlpha(
             waveProgress = ripplePhase,
             rmsBoost = smoothedRmsBoost
@@ -436,8 +521,7 @@ fun HandsFreeRadarStatusPill(
             contentAlignment = Alignment.Center,
             modifier = Modifier.padding(horizontal = 3.dp, vertical = 2.dp)
         ) {
-            if (isActivelyListeningForWakeWord) {
-                // Subtle outer halo ripple around the pill border
+            if (isFsmListening) {
                 Canvas(
                     modifier = Modifier
                         .matchParentSize()
@@ -457,15 +541,32 @@ fun HandsFreeRadarStatusPill(
                 }
             }
 
+            val latestSessionState by rememberUpdatedState(voiceSessionState)
+            val latestHandsFreeEnabled by rememberUpdatedState(isHandsFreeModeEnabled)
+            val latestOnClick by rememberUpdatedState(onClick)
+            val latestOnBargeIn by rememberUpdatedState(onBargeIn)
+            val latestOnExplicitStop by rememberUpdatedState(onExplicitStop)
+            val latestOnOpenDiagnostics by rememberUpdatedState(onOpenDiagnostics)
+            val isPillInteractive = onClick != null || onBargeIn != null || onExplicitStop != null || onOpenDiagnostics != null
+            val handlePillTap: () -> Unit = {
+                com.example.voice.VoiceGestureManager.handleVoiceFsmGesture(
+                    currentSessionState = latestSessionState,
+                    gesture = com.example.voice.VoiceFsmGesture.TAP,
+                    isHandsFreeActive = latestHandsFreeEnabled,
+                    onStartListening = { latestOnClick?.invoke() },
+                    onBargeInToListening = { (latestOnBargeIn ?: latestOnClick)?.invoke() },
+                    onToggleWhileListening = { (latestOnExplicitStop ?: latestOnClick)?.invoke() },
+                    onExplicitStopIdle = { (latestOnExplicitStop ?: latestOnClick)?.invoke() }
+                )
+            }
+
             Surface(
-                onClick = { onClick?.invoke() },
-                enabled = onClick != null,
                 shape = RoundedCornerShape(50),
-                color = statusColor.copy(alpha = if (isActivelyListeningForWakeWord) 0.14f + smoothedRmsBoost * 0.10f else 0.14f),
+                color = statusColor.copy(alpha = if (isFsmListening) 0.14f + smoothedRmsBoost * 0.10f else 0.14f),
                 border = BorderStroke(
                     width = 1.dp,
                     color = statusColor.copy(
-                        alpha = if (isActivelyListeningForWakeWord) {
+                        alpha = if (isFsmListening) {
                             (0.45f + smoothedRmsBoost * 0.40f).coerceIn(0.45f, 0.95f)
                         } else {
                             0.72f
@@ -473,7 +574,61 @@ fun HandsFreeRadarStatusPill(
                     )
                 ),
                 modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .minimumInteractiveComponentSize()
+                    .then(
+                        if (isPillInteractive) {
+                            Modifier
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onTap = { handlePillTap() },
+                                        onLongPress = { latestOnOpenDiagnostics?.invoke() }
+                                    )
+                                }
+                                .pointerInput(Unit) {
+                                    val swipeThresholdPx = with(this) { 36.dp.toPx() }
+                                    var dragX = 0f
+                                    var dragY = 0f
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            dragX = 0f
+                                            dragY = 0f
+                                        },
+                                        onDragEnd = {
+                                            if (hypot(dragX.toDouble(), dragY.toDouble()) >= swipeThresholdPx) {
+                                                (latestOnExplicitStop ?: latestOnClick)?.invoke()
+                                            }
+                                            dragX = 0f
+                                            dragY = 0f
+                                        },
+                                        onDragCancel = {
+                                            dragX = 0f
+                                            dragY = 0f
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragX += dragAmount.x
+                                            dragY += dragAmount.y
+                                        }
+                                    )
+                                }
+                                .semantics {
+                                    role = Role.Button
+                                    onClick {
+                                        handlePillTap()
+                                        true
+                                    }
+                                    if (latestOnOpenDiagnostics != null) {
+                                        onLongClick(label = "Open voice diagnostics") {
+                                            latestOnOpenDiagnostics?.invoke()
+                                            true
+                                        }
+                                    }
+                                }
+                        } else {
+                            Modifier
+                        }
+                    )
                     .testTag("hands_free_radar_active_pill")
             ) {
                 Row(
@@ -485,7 +640,7 @@ fun HandsFreeRadarStatusPill(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.size(18.dp)
                     ) {
-                        if (isActivelyListeningForWakeWord) {
+                        if (isFsmListening) {
                             Canvas(
                                 modifier = Modifier
                                     .size(18.dp)
@@ -494,14 +649,12 @@ fun HandsFreeRadarStatusPill(
                                 val baseRadius = size.minDimension * 0.28f
                                 val strokeWidthPx = (1.25f + 0.65f * smoothedRmsBoost).dp.toPx()
 
-                                // Primary fluid expanding ripple wave
                                 drawCircle(
                                     color = radarEmerald.copy(alpha = wave1Alpha),
                                     radius = baseRadius * wave1Scale,
                                     center = center,
                                     style = Stroke(width = strokeWidthPx)
                                 )
-                                // Phase-staggered secondary fluid ripple wave
                                 drawCircle(
                                     color = radarEmerald.copy(alpha = wave2Alpha * 0.85f),
                                     radius = baseRadius * wave2Scale,
@@ -520,11 +673,11 @@ fun HandsFreeRadarStatusPill(
                                 .background(statusColor)
                         )
                         Icon(
-                            imageVector = if (isActivelyListeningForWakeWord) Icons.Default.Mic else Icons.Default.MicOff,
-                            contentDescription = if (isActivelyListeningForWakeWord) {
-                                "Passive wake-word listener active"
-                            } else {
-                                "Hands-Free Radar reconnecting or paused"
+                            imageVector = if (isFsmListening) Icons.Default.Mic else Icons.Default.MicOff,
+                            contentDescription = when {
+                                isFsmProcessing -> "Processing response and speaking TTS"
+                                isFsmListening -> "Conversational voice session listening"
+                                else -> "Conversational voice session idle"
                             },
                             tint = statusColor,
                             modifier = Modifier
@@ -533,7 +686,11 @@ fun HandsFreeRadarStatusPill(
                         )
                     }
                     Text(
-                        text = if (isActivelyListeningForWakeWord) "Radar ON" else "Radar Paused",
+                        text = when {
+                            isFsmProcessing -> "Speaking"
+                            isFsmListening -> "Conv ON"
+                            else -> "Conv Idle"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = statusColor
                     )
@@ -624,6 +781,7 @@ fun computeNormalizedHandsFreePillOffset(
  * - Includes a `>= 48.dp` drag-grip handle supporting double-tap and long-press reset to snap back to default position,
  *   plus a `>= 48.dp` Hands-Free toggle button.
  */
+@Deprecated("Retired from live floating pill overlay in Phase A in favor of CompactBottomStatusDock; retained for legacy test compatibility.")
 @Composable
 fun MovableHandsFreePillOverlay(
     visible: Boolean,
@@ -634,6 +792,9 @@ fun MovableHandsFreePillOverlay(
     lastHeardText: String = "",
     onToggleHandsFree: (Boolean) -> Unit,
     onOpenWakeSettings: (() -> Unit)? = null,
+    onBargeInAndResumeListening: (() -> Unit)? = null,
+    onExplicitStopHandsFree: (() -> Unit)? = null,
+    onOpenDiagnostics: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (!visible) return
@@ -768,14 +929,56 @@ fun MovableHandsFreePillOverlay(
         label = "movable_pill_border_glow"
     )
 
+    val voiceSessionState by com.example.voice.AudioStateMediator.voiceSessionState.collectAsStateWithLifecycle()
+    val hwEffects by com.example.voice.AudioStateMediator.hardwareEffectsStatus.collectAsStateWithLifecycle()
+    val latestVoiceSessionState by rememberUpdatedState(voiceSessionState)
+    val latestIsHandsFreeEnabled by rememberUpdatedState(isHandsFreeEnabled)
+    val latestRequestHandsFreeToggle by rememberUpdatedState(requestHandsFreeToggle)
+    val latestOnBargeIn by rememberUpdatedState(onBargeInAndResumeListening)
+    val latestOnExplicitStop by rememberUpdatedState(onExplicitStopHandsFree)
+    val latestOnOpenDiagnostics by rememberUpdatedState(onOpenDiagnostics ?: onOpenWakeSettings)
+    val latestResetPosition by rememberUpdatedState(resetToDefaultPosition)
+
+    val dispatchOverlayGesture: (com.example.voice.VoiceFsmGesture) -> Unit = { gesture ->
+        com.example.voice.VoiceGestureManager.handleVoiceFsmGesture(
+            currentSessionState = latestVoiceSessionState,
+            gesture = gesture,
+            isHandsFreeActive = latestIsHandsFreeEnabled,
+            onStartListening = { latestRequestHandsFreeToggle(true) },
+            onBargeInToListening = {
+                val bargeIn = latestOnBargeIn
+                if (bargeIn != null) bargeIn.invoke() else latestRequestHandsFreeToggle(true)
+            },
+            onToggleWhileListening = {
+                val stop = latestOnExplicitStop
+                if (stop != null) stop.invoke() else latestRequestHandsFreeToggle(false)
+            },
+            onExplicitStopIdle = {
+                val stop = latestOnExplicitStop
+                if (stop != null) stop.invoke() else latestRequestHandsFreeToggle(false)
+            },
+            onOpenDiagnostics = { latestOnOpenDiagnostics?.invoke() },
+            onResetPillPosition = { latestResetPosition() }
+        )
+    }
+
     val safeRmsDb = if (audioRmsDb.isNaN() || audioRmsDb.isInfinite()) 0f else audioRmsDb
     val displayPhrase = activeWakePhrase.trim().ifBlank { "Hey Gemini" }
-    val isReconnectingOrPaused = isHandsFreeEnabled && !isActivelyListening
-    val statusLabel = when {
-        !isHandsFreeEnabled && !isActivelyListening -> "Hands-Free paused"
-        isReconnectingOrPaused -> "Reconnecting / Paused"
-        lastHeardText.isNotBlank() -> "Heard: \"${lastHeardText.trim()}\""
-        else -> "Listening for \"$displayPhrase\""
+    val isReconnectingOrPaused = voiceSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS ||
+        (isHandsFreeEnabled && !isActivelyListening)
+    val effectsTag = if (hwEffects.aecActive || hwEffects.nsActive) " • AEC/NS" else ""
+    val statusLabel = when (voiceSessionState) {
+        com.example.voice.VoiceSessionState.PROCESSING_TTS -> "PROCESSING_TTS • Speaking reply..."
+        com.example.voice.VoiceSessionState.LISTENING -> if (lastHeardText.isNotBlank()) {
+            "Heard: \"${lastHeardText.trim()}\""
+        } else {
+            "LISTENING • Speak or say \"$displayPhrase\"$effectsTag"
+        }
+        com.example.voice.VoiceSessionState.IDLE -> when {
+            !isHandsFreeEnabled && !isActivelyListening -> "IDLE • Conversation paused"
+            lastHeardText.isNotBlank() -> "Heard: \"${lastHeardText.trim()}\""
+            else -> "LISTENING • \"$displayPhrase\"$effectsTag"
+        }
     }
     val radarEmerald = Color(0xFF10B981)
     val reconnectingAmber = Color(0xFFF59E0B)
@@ -795,7 +998,10 @@ fun MovableHandsFreePillOverlay(
             border = BorderStroke(
                 width = 1.2.dp,
                 color = when {
-                    isActivelyListening -> accentCyan.copy(alpha = borderGlowAlpha)
+                    voiceSessionState == com.example.voice.VoiceSessionState.LISTENING || isActivelyListening ->
+                        accentCyan.copy(alpha = borderGlowAlpha)
+                    voiceSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS ->
+                        accentCyan.copy(alpha = 0.85f)
                     isReconnectingOrPaused -> reconnectingAmber.copy(alpha = 0.72f)
                     else -> MaterialTheme.colorScheme.outlineVariant
                 }
@@ -805,17 +1011,6 @@ fun MovableHandsFreePillOverlay(
                 .onSizeChanged { pillSize = it }
                 .defaultMinSize(minHeight = 48.dp)
                 .widthIn(max = 340.dp)
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { isDragging = true },
-                        onDragEnd = { persistCurrentDrag() },
-                        onDragCancel = { persistCurrentDrag() },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            applyDragDelta(dragAmount.x, dragAmount.y)
-                        }
-                    )
-                }
                 .testTag("movable_hands_free_pill")
         ) {
             Row(
@@ -824,20 +1019,21 @@ fun MovableHandsFreePillOverlay(
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // >= 48dp Drag Grip Handle + Double-Tap / Long-Press Reset to Default Position
+                // >= 48dp Drag Grip Handle: drag & tap/double-tap/long-press in separate pointerInput blocks
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(48.dp)
+                        .minimumInteractiveComponentSize()
                         .clip(CircleShape)
                         .semantics {
                             contentDescription = "Drag Hands-Free Pill or double-tap to reset position"
                         }
                         .pointerInput(Unit) {
                             detectTapGestures(
-                                onDoubleTap = { resetToDefaultPosition() },
-                                onLongPress = { resetToDefaultPosition() },
-                                onTap = { onOpenWakeSettings?.invoke() }
+                                onDoubleTap = { dispatchOverlayGesture(com.example.voice.VoiceFsmGesture.DOUBLE_TAP) },
+                                onLongPress = { dispatchOverlayGesture(com.example.voice.VoiceFsmGesture.LONG_PRESS) },
+                                onTap = { dispatchOverlayGesture(com.example.voice.VoiceFsmGesture.TAP) }
                             )
                         }
                         .pointerInput(Unit) {
@@ -861,18 +1057,60 @@ fun MovableHandsFreePillOverlay(
                     )
                 }
 
-                // Pulsing Sonar Beacon + Mini Waveform + Wake Status Label
+                // >= 48dp Status HUD Zone: tap = start/barge-in, long-press = Diagnostics, swipe = explicit stop
                 Row(
                     modifier = Modifier
                         .weight(1f, fill = false)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(16.dp))
-                        .pointerInput(onOpenWakeSettings) {
+                        .pointerInput(Unit) {
                             detectTapGestures(
-                                onDoubleTap = { resetToDefaultPosition() },
-                                onTap = { onOpenWakeSettings?.invoke() }
+                                onTap = { dispatchOverlayGesture(com.example.voice.VoiceFsmGesture.TAP) },
+                                onLongPress = { dispatchOverlayGesture(com.example.voice.VoiceFsmGesture.LONG_PRESS) }
                             )
                         }
-                        .padding(end = 6.dp),
+                        .pointerInput(Unit) {
+                            val swipeThresholdPx = with(this) { 36.dp.toPx() }
+                            var cumulativeDragX = 0f
+                            var cumulativeDragY = 0f
+                            detectDragGestures(
+                                onDragStart = {
+                                    cumulativeDragX = 0f
+                                    cumulativeDragY = 0f
+                                },
+                                onDragEnd = {
+                                    if (hypot(cumulativeDragX.toDouble(), cumulativeDragY.toDouble()) >= swipeThresholdPx) {
+                                        dispatchOverlayGesture(com.example.voice.VoiceFsmGesture.SWIPE_DISMISS)
+                                    }
+                                    cumulativeDragX = 0f
+                                    cumulativeDragY = 0f
+                                },
+                                onDragCancel = {
+                                    cumulativeDragX = 0f
+                                    cumulativeDragY = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    cumulativeDragX += dragAmount.x
+                                    cumulativeDragY += dragAmount.y
+                                }
+                            )
+                        }
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Voice status: $statusLabel"
+                            onClick(label = "Start or barge in voice session") {
+                                dispatchOverlayGesture(com.example.voice.VoiceFsmGesture.TAP)
+                                true
+                            }
+                            onLongClick(label = "Open voice diagnostics") {
+                                dispatchOverlayGesture(com.example.voice.VoiceFsmGesture.LONG_PRESS)
+                                true
+                            }
+                        }
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .testTag("movable_hands_free_pill_status_zone"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -884,7 +1122,7 @@ fun MovableHandsFreePillOverlay(
                     ) {
                         Canvas(modifier = Modifier.size(14.dp)) {
                             if (size.minDimension <= 1f) return@Canvas
-                            if (isActivelyListening) {
+                            if (isActivelyListening || voiceSessionState == com.example.voice.VoiceSessionState.LISTENING) {
                                 drawCircle(
                                     color = accentCyan.copy(alpha = pulseAlpha),
                                     radius = (size.minDimension / 2f) * pulseScale
@@ -892,7 +1130,8 @@ fun MovableHandsFreePillOverlay(
                             }
                             drawCircle(
                                 color = when {
-                                    isActivelyListening -> radarEmerald
+                                    voiceSessionState == com.example.voice.VoiceSessionState.LISTENING || isActivelyListening -> radarEmerald
+                                    voiceSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS -> accentCyan
                                     isReconnectingOrPaused -> reconnectingAmber
                                     else -> Color.Gray
                                 },
@@ -902,7 +1141,7 @@ fun MovableHandsFreePillOverlay(
                     }
 
                     VoiceWaveformVisualizer(
-                        isListening = isActivelyListening,
+                        isListening = isActivelyListening || voiceSessionState == com.example.voice.VoiceSessionState.LISTENING,
                         audioRmsDb = safeRmsDb,
                         barCount = 6,
                         height = 14.dp,
@@ -923,9 +1162,25 @@ fun MovableHandsFreePillOverlay(
                     )
                 }
 
-                // >= 48dp Hands-Free Toggle Button
+                // >= 48dp Hands-Free Toggle / Barge-In Button
                 IconButton(
-                    onClick = { requestHandsFreeToggle(!isHandsFreeEnabled) },
+                    onClick = {
+                        when (latestVoiceSessionState) {
+                            com.example.voice.VoiceSessionState.PROCESSING_TTS -> {
+                                dispatchOverlayGesture(com.example.voice.VoiceFsmGesture.TAP)
+                            }
+                            com.example.voice.VoiceSessionState.IDLE -> {
+                                latestRequestHandsFreeToggle(true)
+                            }
+                            com.example.voice.VoiceSessionState.LISTENING -> {
+                                if (latestIsHandsFreeEnabled) {
+                                    dispatchOverlayGesture(com.example.voice.VoiceFsmGesture.SWIPE_DISMISS)
+                                } else {
+                                    latestRequestHandsFreeToggle(true)
+                                }
+                            }
+                        }
+                    },
                     modifier = Modifier
                         .size(48.dp)
                         .minimumInteractiveComponentSize()
@@ -938,7 +1193,10 @@ fun MovableHandsFreePillOverlay(
                             .clip(CircleShape)
                             .background(
                                 when {
-                                    isActivelyListening -> radarEmerald.copy(alpha = 0.20f)
+                                    voiceSessionState == com.example.voice.VoiceSessionState.LISTENING || isActivelyListening ->
+                                        radarEmerald.copy(alpha = 0.20f)
+                                    voiceSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS ->
+                                        accentCyan.copy(alpha = 0.20f)
                                     isReconnectingOrPaused -> reconnectingAmber.copy(alpha = 0.18f)
                                     else -> MaterialTheme.colorScheme.surfaceVariant
                                 }
@@ -946,7 +1204,8 @@ fun MovableHandsFreePillOverlay(
                             .border(
                                 width = 1.dp,
                                 color = when {
-                                    isActivelyListening -> radarEmerald
+                                    voiceSessionState == com.example.voice.VoiceSessionState.LISTENING || isActivelyListening -> radarEmerald
+                                    voiceSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS -> accentCyan
                                     isReconnectingOrPaused -> reconnectingAmber
                                     else -> MaterialTheme.colorScheme.outlineVariant
                                 },

@@ -362,22 +362,58 @@ object WakeAndKeywordCloudSyncEngine {
         liveObservedUid = null
     }
 
+    fun clearSyncErrorState() {
+        val cur = _syncStatus.value
+        if (!cur.lastError.isNullOrBlank()) {
+            _syncStatus.value = cur.copy(
+                lastError = null,
+                lastSyncSummary = "Sync error auto-reset • Ready"
+            )
+        }
+    }
+
     suspend fun syncAllForUser(
         context: Context,
         userId: String,
         wakeWordRepository: WakeWordRepository? = null,
         triggerReason: String = "sign_in"
     ): WakeAndKeywordSyncStatus {
+        val appCtx = context.applicationContext ?: context
         val cleanUid = userId.trim()
         if (cleanUid.isBlank()) {
+            com.example.util.RoomFirestoreSyncHistoryManager.recordSyncEvent(
+                context = appCtx,
+                operation = "WAKE_KEYWORD_CLOUD_SYNC",
+                docPath = "users/(signed_out)/wake_words",
+                outcome = com.example.util.RoomFirestoreSyncOutcome.DEFERRED_AUTH,
+                latencyMs = 0L,
+                summary = "Deferred wake-word & dictionary sync ($triggerReason)"
+            )
             return WakeAndKeywordSyncStatus(
                 isSyncing = false,
                 lastSyncSummary = "Sign in with Google to sync across devices",
                 lastError = "Not signed in"
             ).also { _syncStatus.value = it }
         }
-        val appCtx = context.applicationContext ?: context
+        val isManualTrigger = triggerReason.contains("manual", ignoreCase = true) ||
+            triggerReason.contains("widget", ignoreCase = true) ||
+            triggerReason.contains("diagnostics", ignoreCase = true)
+        if (!isManualTrigger && BatterySaverMonitorWorker.isLowBatterySyncBlocked(appCtx)) {
+            com.example.util.RoomFirestoreSyncHistoryManager.recordSyncEvent(
+                context = appCtx,
+                operation = "WAKE_KEYWORD_CLOUD_SYNC",
+                docPath = "users/$cleanUid/wake_words",
+                outcome = com.example.util.RoomFirestoreSyncOutcome.OFFLINE_QUEUED,
+                latencyMs = 0L,
+                summary = "Sync paused for low battery ($triggerReason) — toggle manual sync on Home Widget to override"
+            )
+            return WakeAndKeywordSyncStatus(
+                isSyncing = false,
+                lastSyncSummary = "Paused for low battery (toggle manual sync on widget to override)"
+            ).also { _syncStatus.value = it }
+        }
         return syncMutex.withLock {
+            val startedMs = System.currentTimeMillis()
             _syncStatus.value = _syncStatus.value.copy(
                 isSyncing = true,
                 lastError = null,
@@ -437,17 +473,40 @@ object WakeAndKeywordCloudSyncEngine {
                 startLiveKeywordDictionaryObserver(appCtx, cleanUid)
 
                 val now = System.currentTimeMillis()
+                val elapsed = (now - startedMs).coerceAtLeast(1L)
+                val summaryText = "Synced $mergedWakeCount wake words & ${dictMerge.mergedActiveRules.size} rules ($triggerReason)"
+                com.example.util.RoomFirestoreSyncHistoryManager.recordSyncEvent(
+                    context = appCtx,
+                    operation = "WAKE_KEYWORD_CLOUD_SYNC",
+                    docPath = "users/$cleanUid/wake_words",
+                    outcome = com.example.util.RoomFirestoreSyncOutcome.SYNCED,
+                    latencyMs = elapsed,
+                    summary = summaryText,
+                    timestampMs = now
+                )
                 WakeAndKeywordSyncStatus(
                     isSyncing = false,
                     lastSyncedAtMs = now,
                     syncedWakeWordCount = mergedWakeCount,
                     syncedKeywordRuleCount = dictMerge.mergedActiveRules.size,
-                    lastSyncSummary = "Synced $mergedWakeCount wake words & ${dictMerge.mergedActiveRules.size} rules ($triggerReason)",
+                    lastSyncSummary = summaryText,
                     lastError = null
                 ).also { _syncStatus.value = it }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val now = System.currentTimeMillis()
+                val elapsed = (now - startedMs).coerceAtLeast(1L)
+                com.example.util.RoomFirestoreSyncHistoryManager.recordSyncEvent(
+                    context = appCtx,
+                    operation = "WAKE_KEYWORD_CLOUD_SYNC",
+                    docPath = "users/$cleanUid/wake_words",
+                    outcome = com.example.util.RoomFirestoreSyncOutcome.FAILED,
+                    latencyMs = elapsed,
+                    summary = "Wake-word & dictionary sync failed ($triggerReason)",
+                    errorMessage = e.message ?: "Sync failed",
+                    timestampMs = now
+                )
                 WakeAndKeywordSyncStatus(
                     isSyncing = false,
                     lastSyncedAtMs = _syncStatus.value.lastSyncedAtMs,

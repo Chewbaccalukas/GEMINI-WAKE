@@ -416,17 +416,19 @@ class NexusBridgeClient(
         if (overrideDao != null) {
             runCatching {
                 kotlinx.coroutines.runBlocking {
-                    writeTurnToNexusDao(
-                        dao = overrideDao,
-                        messageId = messageId,
-                        role = role,
-                        content = content,
-                        timestampMs = timestampMs,
-                        channel = channel,
-                        firestorePath = firestorePath,
-                        fileId = fileId,
-                        audioUri = audioUri
-                    )
+                    kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                        writeTurnToNexusDao(
+                            dao = overrideDao,
+                            messageId = messageId,
+                            role = role,
+                            content = content,
+                            timestampMs = timestampMs,
+                            channel = channel,
+                            firestorePath = firestorePath,
+                            fileId = fileId,
+                            audioUri = audioUri
+                        )
+                    }
                 }
             }.onFailure { e ->
                 Log.w(TAG, "In-process override Nexus Room write warning: ${e.message}")

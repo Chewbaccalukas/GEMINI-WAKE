@@ -1488,6 +1488,79 @@ fun VoiceOutputSettingsCard(
                 )
             }
 
+            // Volume Boost (+3 dB) Toggle persisted in DataStore for noisy environments and wired to AudioStateMediator
+            val ttsVolumeBoostEnabled by AppSettingsManager.ttsVolumeBoostEnabled.collectAsStateWithLifecycle()
+            val effectiveMediatorTtsVolume by com.example.voice.AudioStateMediator.effectiveTtsOutputVolume.collectAsStateWithLifecycle()
+            val mediatorTtsGainMb by com.example.voice.AudioStateMediator.ttsOutputGainMillibels.collectAsStateWithLifecycle()
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (ttsVolumeBoostEnabled) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                } else {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (ttsVolumeBoostEnabled) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.50f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("voice_card_volume_boost_container")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = androidx.compose.ui.res.stringResource(com.example.R.string.settings_volume_boost_title),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = androidx.compose.ui.res.stringResource(com.example.R.string.settings_volume_boost_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (ttsVolumeBoostEnabled) {
+                                "AudioStateMediator Output: +${mediatorTtsGainMb / 100} dB Boost (${String.format(java.util.Locale.US, "%.2fx", effectiveMediatorTtsVolume)})"
+                            } else {
+                                "AudioStateMediator Output: Normal (${String.format(java.util.Locale.US, "%.2fx", effectiveMediatorTtsVolume)})"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (ttsVolumeBoostEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("voice_card_volume_boost_mediator_status")
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = ttsVolumeBoostEnabled,
+                        onCheckedChange = { boosted ->
+                            AppSettingsManager.setTtsVolumeBoostEnabled(context, boosted)
+                            com.example.voice.AudioStateMediator.setTtsVolumeBoostEnabled(boosted)
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .semantics {
+                                contentDescription = "Toggle Volume Boost (+3 dB) for neural TTS output"
+                            }
+                            .testTag("voice_card_volume_boost_switch")
+                    )
+                }
+            }
+
             // Master App Volume Slider
             Column(
                 modifier = Modifier

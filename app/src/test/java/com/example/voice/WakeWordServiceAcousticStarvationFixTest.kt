@@ -65,7 +65,6 @@ class WakeWordServiceAcousticStarvationFixTest {
         WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
         WakeWordVoiceService.isForegroundCoordinatorListening = false
         WakeWordVoiceService.isAppRecordingActive = false
-        WakeWordVoiceService.setHandsFreeSuspendedForStopSendOrTts(false, "test_setup")
         WakeWordVoiceService.clearDictationHandoffStateInMemory()
         WakeWordVoiceService.resetIdempotentReleaseFlagsForTraceReset()
 
@@ -95,7 +94,6 @@ class WakeWordServiceAcousticStarvationFixTest {
         WakeWordVoiceService.isForegroundCoordinatorListening = false
         WakeWordVoiceService.isAppRecordingActive = false
         WakeWordVoiceService.setBatterySaverPaused(false)
-        WakeWordVoiceService.setHandsFreeSuspendedForStopSendOrTts(false, "test_teardown")
         WakeWordVoiceService.setIntentionallyPaused(false)
         WakeWordVoiceService.clearDictationHandoffStateInMemory()
         WakeWordVoiceService.resetIdempotentReleaseFlagsForTraceReset()

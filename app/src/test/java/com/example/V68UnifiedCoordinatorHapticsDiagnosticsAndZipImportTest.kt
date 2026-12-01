@@ -23,9 +23,9 @@ import com.example.util.AppSettingsManager
 import com.example.voice.AudioStateMediator
 import com.example.voice.SpeechRecognitionCoordinator
 import com.example.voice.VoiceMicOwner
-import com.example.voice.WakeBatterySaverUiState
+import com.example.voice.VoiceSessionState
 import com.example.voice.WakeWordManager
-import com.example.voice.WakeWordVoiceCoordinator
+import com.example.voice.WakeWordRoutingEngine
 import com.example.voice.WakeWordVoiceService
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -101,7 +101,7 @@ class V68UnifiedCoordinatorHapticsDiagnosticsAndZipImportTest {
     }
 
     @Test
-    fun wakeWordVoiceCoordinator_routesKeywordsToSpecificChatIds_andRetainsPassiveAudioFocusAfterUiMic() {
+    fun phaseA_routesKeywordsToSpecificChatIds_andEnforcesSingleEngine3StateFsmAndAudioFocusMutex() {
         val dispatcher = StandardTestDispatcher()
         val scope = TestScope(SupervisorJob() + dispatcher)
         val wakeManager = WakeWordManager(context, inMemoryDb.wakeWordDao())
@@ -110,17 +110,7 @@ class V68UnifiedCoordinatorHapticsDiagnosticsAndZipImportTest {
             scope = scope,
             mainDispatcher = dispatcher,
             isContinuousModeEnabled = { true },
-            isPassiveWakeListeningEnabled = { true },
-            hasActiveWindowFocus = { true },
-            autoStartOnWindowFocus = false
-        )
-        val coordinator = WakeWordVoiceCoordinator(
-            context = context,
-            wakeWordManager = wakeManager,
-            speechRecognitionCoordinator = srCoordinator,
-            scope = scope,
-            isHandsFreeRadarEnabledProvider = { true },
-            isSleepingOrBatteryPausedProvider = { false }
+            isPassiveWakeListeningEnabled = { true }
         )
 
         try {
@@ -138,79 +128,56 @@ class V68UnifiedCoordinatorHapticsDiagnosticsAndZipImportTest {
                     isEnabled = true
                 )
             )
-            coordinator.syncKeywordRoutingTable(chats, wakeWords)
+            wakeManager.updateActiveChats(chats)
+            wakeManager.updateConfiguredWakeWords(wakeWords)
 
-            // 1. Verify spoken keyword -> specific ChatSession ID routing
-            var openedChatId: Long? = null
-            var capturedQuery: String? = null
-            val decision = coordinator.evaluateSpokenKeywordAndRoute(
-                transcript = "open workbench check motor telemetry",
+            // 1. Verify spoken keyword prefix -> specific ChatSession ID routing
+            val match = wakeManager.matchWakePhraseInTranscript("open workbench check motor telemetry")
+            assertNotNull("Expected keyword match for 'open workbench'", match)
+            val decision = WakeWordRoutingEngine.resolveTargetChatForWakeWord(
+                spokenWakePhrase = match!!.matchedWakeWord,
                 chats = chats,
-                configuredWakeWords = wakeWords,
-                onOpenChat = { targetChat, query, _ ->
-                    openedChatId = targetChat.id
-                    capturedQuery = query
-                }
+                configuredWakeWords = wakeWords
             )
-            assertNotNull("Expected keyword routing decision for 'open workbench'", decision)
             assertEquals(22L, decision?.targetChat?.id)
-            assertEquals(22L, openedChatId)
-            assertTrue(capturedQuery?.contains("check motor telemetry", ignoreCase = true) == true)
+            assertTrue(match.followUpQuery.orEmpty().contains("check motor telemetry", ignoreCase = true))
 
-            // 2. Verify manual_mic_priority_override NEVER aborts onSpeechRecognizerReady into PAUSED_OR_IDLE
-            WakeWordVoiceService.setManualMicPriorityOverrideActive(true)
-            val readyAccepted = coordinator.onSpeechRecognizerReady(
-                bypassReason = WakeWordVoiceCoordinator.BYPASS_MANUAL_MIC_PRIORITY_OVERRIDE,
-                isDictating = true
+            // 2. Verify unified 3-state VoiceSessionState transitions and AudioFocus <100ms mutex
+            val fakeElapsed = 20_000L
+            AudioStateMediator.updateVoiceSessionState(VoiceSessionState.LISTENING)
+            AudioStateMediator.recordExclusiveAudioFocusAcquired(fakeElapsed)
+            assertEquals(VoiceSessionState.LISTENING, AudioStateMediator.voiceSessionState.value)
+            assertFalse(
+                "Abandoning AudioFocus under 100ms must be rejected by mutex",
+                AudioStateMediator.canAbandonExclusiveAudioFocus(reason = "rapid_churn", nowElapsedMs = fakeElapsed + 40L)
             )
-            assertTrue("onSpeechRecognizerReady must accept manual_mic_priority_override", readyAccepted)
-            assertTrue(coordinator.isListening.value)
-            assertEquals(VoiceMicOwner.DICTATING, coordinator.micOwner.value)
 
-            // 3. Verify transitionToPassiveListening after UI dictation retains AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-            //    and synchronizes WakeManager.isListening = true without abandoning focus
-            assertEquals(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK, coordinator.passiveAudioFocusGainMode)
-            val resumed = coordinator.transitionToPassiveListening(
-                reason = WakeWordVoiceCoordinator.REASON_SERVICE_RESUMED_AFTER_UI_MIC,
-                rearmCaptureLoop = false
-            )
-            assertTrue("transitionToPassiveListening must succeed when Hands-Free Radar is active", resumed)
-            assertFalse("Manual mic override must clear upon passive resume", WakeWordVoiceService.isManualMicPriorityOverrideActive)
-            assertTrue("WakeWordManager.isListening must be true in passive standby", wakeManager.isListening.value)
-            assertTrue("Coordinator.isListening must be true in passive standby", coordinator.isListening.value)
-            assertEquals(VoiceMicOwner.WAKE_STANDBY, coordinator.micOwner.value)
-
-            // 4. Verify Battery Saver polling interval scaling & unified sensitivity sync
-            assertEquals(
-                WakeWordVoiceCoordinator.NORMAL_BACKGROUND_POLLING_INTERVAL_MS,
-                coordinator.computeEffectivePollingIntervalMs(
-                    batteryState = WakeBatterySaverUiState(batteryPercent = 85),
-                    screenOffSaverEnabled = false,
-                    lowPowerModePreference = false
-                )
-            )
-            assertEquals(
-                WakeWordVoiceCoordinator.BATTERY_SAVER_POLLING_INTERVAL_MS,
-                coordinator.computeEffectivePollingIntervalMs(
-                    batteryState = WakeBatterySaverUiState(batteryPercent = 30, isSmartBatterySaverThrottled = true),
-                    screenOffSaverEnabled = true,
-                    lowPowerModePreference = false
-                )
-            )
-            assertEquals(
-                WakeWordVoiceCoordinator.DEEP_SAVER_POLLING_INTERVAL_MS,
-                coordinator.computeEffectivePollingIntervalMs(
-                    batteryState = WakeBatterySaverUiState(batteryPercent = 12, isBelowThresholdUnplugged = true, isWakeBatterySaverActive = true),
-                    screenOffSaverEnabled = true,
-                    lowPowerModePreference = true
+            // Non-forced abandon while FSM == LISTENING is still blocked by mutex
+            assertFalse(
+                AudioStateMediator.canAbandonExclusiveAudioFocus(
+                    reason = "routine_turn",
+                    forceStopOrCall = false,
+                    nowElapsedMs = fakeElapsed + 150L
                 )
             )
 
-            val syncedSens = coordinator.syncUnifiedSensitivityImmediate(0.84f)
-            assertEquals(0.84f, syncedSens, 0.001f)
-            assertEquals(0.84f, wakeManager.wakeWordSensitivity, 0.001f)
-            assertEquals(0.84f, WakeWordVoiceService.customWakeWordSensitivity, 0.001f)
+            // Advance >= 100ms + explicit stop -> cleanly abandons focus back to IDLE
+            assertTrue(
+                AudioStateMediator.canAbandonExclusiveAudioFocus(
+                    reason = "explicit_user_stop",
+                    forceStopOrCall = true,
+                    nowElapsedMs = fakeElapsed + 150L
+                )
+            )
+            AudioStateMediator.recordExclusiveAudioFocusAbandoned()
+            AudioStateMediator.updateVoiceSessionState(VoiceSessionState.IDLE)
+            assertEquals(VoiceSessionState.IDLE, AudioStateMediator.voiceSessionState.value)
         } finally {
+            AudioStateMediator.recordExclusiveAudioFocusAbandoned()
+            AudioStateMediator.updateVoiceSessionState(VoiceSessionState.IDLE)
+            WakeWordVoiceService.setManualMicPriorityOverrideActive(false)
+            wakeManager.destroy()
+            srCoordinator.destroy()
             scope.cancel()
         }
     }

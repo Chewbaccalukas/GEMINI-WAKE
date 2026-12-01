@@ -1,6 +1,8 @@
 package com.example.voice
 
 import android.content.Context
+import android.view.MotionEvent
+import androidx.compose.ui.input.pointer.PointerType
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,7 +55,102 @@ sealed interface VoiceGestureVisualState {
     ) : VoiceGestureVisualState
 }
 
+enum class VoiceFsmGesture {
+    TAP,
+    DOUBLE_TAP,
+    LONG_PRESS,
+    SWIPE_DISMISS,
+    SPEN_BUTTON_OR_STYLUS_HUD
+}
+
+sealed interface VoiceFsmActionResult {
+    data object StartedListening : VoiceFsmActionResult
+    data object BargedInToListening : VoiceFsmActionResult
+    data object ToggledOrPaused : VoiceFsmActionResult
+    data object ExplicitStoppedIdle : VoiceFsmActionResult
+    data object OpenedDiagnostics : VoiceFsmActionResult
+    data object ResetPillPosition : VoiceFsmActionResult
+    data object NoOp : VoiceFsmActionResult
+}
+
 object VoiceGestureManager {
+    /**
+     * Routes touch, swipe, long-press, double-tap, and Samsung Galaxy Note 20 5G S-Pen
+     * stylus gestures directly to the 3-state Voice FSM (`IDLE`, `LISTENING`, `PROCESSING_TTS`)
+     * without consulting legacy wake-word coordinator or wake-word readiness gates.
+     */
+    fun handleVoiceFsmGesture(
+        currentSessionState: VoiceSessionState,
+        gesture: VoiceFsmGesture,
+        isHandsFreeActive: Boolean = false,
+        onStartListening: () -> Unit,
+        onBargeInToListening: () -> Unit,
+        onToggleWhileListening: () -> Unit = {},
+        onExplicitStopIdle: () -> Unit,
+        onOpenDiagnostics: () -> Unit = {},
+        onResetPillPosition: () -> Unit = {}
+    ): VoiceFsmActionResult {
+        return when (gesture) {
+            VoiceFsmGesture.TAP,
+            VoiceFsmGesture.SPEN_BUTTON_OR_STYLUS_HUD -> {
+                when (currentSessionState) {
+                    VoiceSessionState.IDLE -> {
+                        onStartListening()
+                        VoiceFsmActionResult.StartedListening
+                    }
+                    VoiceSessionState.PROCESSING_TTS -> {
+                        onBargeInToListening()
+                        VoiceFsmActionResult.BargedInToListening
+                    }
+                    VoiceSessionState.LISTENING -> {
+                        if (!isHandsFreeActive) {
+                            onStartListening()
+                            VoiceFsmActionResult.StartedListening
+                        } else {
+                            onToggleWhileListening()
+                            VoiceFsmActionResult.ToggledOrPaused
+                        }
+                    }
+                }
+            }
+            VoiceFsmGesture.SWIPE_DISMISS -> {
+                onExplicitStopIdle()
+                VoiceFsmActionResult.ExplicitStoppedIdle
+            }
+            VoiceFsmGesture.LONG_PRESS -> {
+                onOpenDiagnostics()
+                VoiceFsmActionResult.OpenedDiagnostics
+            }
+            VoiceFsmGesture.DOUBLE_TAP -> {
+                onResetPillPosition()
+                VoiceFsmActionResult.ResetPillPosition
+            }
+        }
+    }
+
+    /**
+     * Returns true when a MotionEvent originates from a stylus (`TOOL_TYPE_STYLUS`, e.g., Note 20 5G S-Pen)
+     * with its primary side barrel button (`BUTTON_STYLUS_PRIMARY`) pressed.
+     */
+    fun isStylusPrimaryButtonEvent(event: MotionEvent?): Boolean {
+        if (event == null) return false
+        val pointerCount = event.pointerCount
+        if (pointerCount <= 0) return false
+        val actionIdx = event.actionIndex.coerceIn(0, pointerCount - 1)
+        val hasStylusTool = event.getToolType(actionIdx) == MotionEvent.TOOL_TYPE_STYLUS ||
+            (0 until pointerCount).any { event.getToolType(it) == MotionEvent.TOOL_TYPE_STYLUS }
+        if (!hasStylusTool) return false
+        val primaryButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+        return when (event.actionMasked) {
+            MotionEvent.ACTION_BUTTON_PRESS ->
+                event.actionButton == MotionEvent.BUTTON_STYLUS_PRIMARY || primaryButtonPressed
+            MotionEvent.ACTION_DOWN -> primaryButtonPressed
+            else -> false
+        }
+    }
+
+    fun isStylusPointerType(pointerType: PointerType): Boolean = pointerType == PointerType.Stylus
+
     private const val PREFS_NAME = "voice_gesture_shortcuts_prefs"
     private const val KEY_ENABLED = "voice_gestures_master_enabled"
     private const val KEY_SHORTCUTS = "voice_gestures_shortcuts_json"

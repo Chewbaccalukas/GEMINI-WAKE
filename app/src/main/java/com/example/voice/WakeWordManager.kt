@@ -139,7 +139,7 @@ class WakeWordManager(
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
 
-    val audioFocusGainMode: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+    val audioFocusGainMode: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
 
     private val _hasAudioFocus = MutableStateFlow(false)
     val hasAudioFocus: StateFlow<Boolean> = _hasAudioFocus.asStateFlow()
@@ -604,6 +604,17 @@ class WakeWordManager(
                 android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
                 3000L
             )
+            val activeOfflineTag = com.example.util.AppSettingsManager.geminiNanoVoiceLanguageTag.value
+            val downloadedSttPacks = com.example.util.AppSettingsManager.downloadedOfflineSttPacks.value
+            val isOfflineGeminiActive = com.example.util.AppSettingsManager.geminiProcessingMode.value ==
+                com.example.util.GeminiProcessingMode.OFFLINE
+            if (activeOfflineTag in downloadedSttPacks || isOfflineGeminiActive) {
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, activeOfflineTag)
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeOfflineTag)
+                if (isOfflineGeminiActive || activeOfflineTag in downloadedSttPacks) {
+                    intent.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                }
+            }
             val resolvedCompleteSilenceMs = intent.getLongExtra(
                 android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
                 -1L
@@ -620,6 +631,7 @@ class WakeWordManager(
                 "EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS=${resolvedCompleteSilenceMs}ms " +
                     "EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS=${resolvedPossiblyCompleteSilenceMs}ms " +
                     "EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS=${minLengthMs}ms " +
+                    "lang=${intent.getStringExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE) ?: "system"} " +
                     "callingPackage=${callingPackage ?: "none"} flags=0x${Integer.toHexString(intent.flags)}"
             Log.d(TAG, "[SR-Trace] stage=RECOGNIZER_INTENT_CONFIGURED | $intentTrace")
             WakeWordVoiceService.dispatchDiagnosticTrace("RECOGNIZER_INTENT_CONFIGURED", intentTrace)
@@ -820,10 +832,6 @@ class WakeWordManager(
     internal var activeStreamingStartedAtMs = 0L
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val windowFocusScope = kotlinx.coroutines.CoroutineScope(
-        kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate
-    )
-    private var windowFocusDebounceJob: kotlinx.coroutines.Job? = null
 
     private val audioFocusGainRunnable = Runnable {
         if (_hasAudioFocus.value &&
@@ -834,54 +842,21 @@ class WakeWordManager(
             maybeResumeAfterYield()
         }
     }
-    private val windowFocusDebounceRunnable = Runnable {
-        if (!hasActiveWindowFocus && (!_isHandsFreeMode.value || _isSleepMode.value) && (audioRecord != null || isRecording)) {
-            releaseAudioRecordHardware(stopForegroundService = false)
-        }
-    }
     var onAudioFocusChangeCallback: ((Int) -> Unit)? = null
 
     /**
-     * Window focus guard: prevents `AudioRecord.startRecording()` from starting or looping
-     * in the background when `MainActivity` does not have active window focus.
+     * Phase A: Window focus never cancels, pauses, or tears down active voice sessions.
      */
     @Volatile
     var hasActiveWindowFocus: Boolean = true
         private set
 
-    /**
-     * Strict transient focus loss flag: set to `true` when window focus is lost and only cleared
-     * after the 1500ms focus-gain debounce completes.
-     */
-    @Volatile
-    var isTransientFocusLoss: Boolean = false
-        internal set
-
     fun setWindowFocused(focused: Boolean) {
-        hasActiveWindowFocus = focused
-        windowFocusDebounceJob?.cancel()
-        windowFocusDebounceJob = null
-        mainHandler.removeCallbacks(windowFocusDebounceRunnable)
-        if (!focused) {
-            isTransientFocusLoss = true
-        } else {
-            windowFocusDebounceJob = windowFocusScope.launch {
-                kotlinx.coroutines.delay(WINDOW_FOCUS_DEBOUNCE_MS)
-                if (hasActiveWindowFocus) {
-                    isTransientFocusLoss = false
-                }
-            }
-        }
+        hasActiveWindowFocus = true
     }
 
-    /**
-     * Hard-kills `ERROR_CLIENT` during transient window focus losses so the recognizer is never
-     * recreated or restarted in a loop.
-     */
     fun onError(error: Int) {
-        if (error == android.speech.SpeechRecognizer.ERROR_CLIENT && isTransientFocusLoss) {
-            return
-        }
+        // Window-focus transient error suppression removed in Phase A.
     }
 
     var onAudioFrameCaptured: ((ByteArray) -> Unit)? = null
@@ -1083,7 +1058,18 @@ class WakeWordManager(
      * Abandons audio focus when releasing AudioRecord.
      * Strictly idempotent so duplicate handoff calls when focus is already abandoned are no-ops.
      */
-    fun abandonExclusiveAudioFocus() {
+    @JvmOverloads
+    fun abandonExclusiveAudioFocus(
+        reason: String = "wake_word_manager_abandon",
+        forceStopOrCall: Boolean = false
+    ) {
+        if (!AudioStateMediator.canAbandonExclusiveAudioFocus(reason = reason, forceStopOrCall = forceStopOrCall)) {
+            appendDiagnosticTraceLog(
+                stage = "AUDIOFOCUS_ABANDON_DEFERRED_MUTEX",
+                details = "reason=$reason forceStopOrCall=$forceStopOrCall"
+            )
+            return
+        }
         val hadOwnership = hasActiveAudioFocusOwnership.getAndSet(false)
         val hadAudioFocusFlag = _hasAudioFocus.value
         if (!hadOwnership && !hadAudioFocusFlag) {
@@ -1091,7 +1077,7 @@ class WakeWordManager(
         }
         val manager = audioManager ?: run {
             _hasAudioFocus.value = false
-            AudioStateMediator.updateAudioFocusHeld(false)
+            AudioStateMediator.recordExclusiveAudioFocusAbandoned()
             WakeWordVoiceService.setExclusiveAudioFocusState(false)
             return
         }
@@ -1106,7 +1092,7 @@ class WakeWordManager(
             val responseLabel = WakeWordVoiceService.formatAudioFocusRequestResult(res)
             appendDiagnosticTraceLog(
                 stage = "AUDIOFOCUS_ABANDON",
-                details = "response=$responseLabel epochMs=${System.currentTimeMillis()}"
+                details = "response=$responseLabel reason=$reason epochMs=${System.currentTimeMillis()}"
             )
         } catch (e: Exception) {
             appendDiagnosticTraceLog(
@@ -1116,7 +1102,7 @@ class WakeWordManager(
             Log.w(TAG, "Error abandoning audio focus: ${e.message}")
         } finally {
             _hasAudioFocus.value = false
-            AudioStateMediator.updateAudioFocusHeld(false)
+            AudioStateMediator.recordExclusiveAudioFocusAbandoned()
             WakeWordVoiceService.setExclusiveAudioFocusState(false)
         }
     }
@@ -1217,7 +1203,6 @@ class WakeWordManager(
      */
     fun clearTextInputFocusPauseForVoiceStart() {
         _isTextInputFocused.value = false
-        isTransientFocusLoss = false
         hasActiveWindowFocus = true
         WakeWordVoiceService.clearInputFocusPaused()
     }
@@ -1239,17 +1224,14 @@ class WakeWordManager(
             if (_isListening.value || audioRecord != null) {
                 stopAndReleaseForYield("Paused for keyboard / Gboard input")
             }
-            abandonExclusiveAudioFocus()
-            WakeWordVoiceService.setIntentionallyPaused(true)
-            WakeWordVoiceService.hardTeardownServiceCaptureAndAbandonFocus("ime_gboard_input_focused")
+            WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("ime_gboard_input_focused")
             return
         }
         if (!previous) return
         if (_isUserVoiceTurn.value ||
             isExternalSpeechRecognizerActive ||
             WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
-            WakeWordVoiceService.isForegroundCoordinatorOwningMic ||
-            WakeWordVoiceService.isHandsFreeSuspendedForStopSendOrTts
+            WakeWordVoiceService.isForegroundCoordinatorOwningMic
         ) {
             return
         }
@@ -2913,7 +2895,7 @@ class WakeWordManager(
             } catch (_: InterruptedException) {}
         }
 
-        abandonExclusiveAudioFocus()
+        abandonExclusiveAudioFocus(reason = "release_audio_record_hardware", forceStopOrCall = false)
 
         if (stopForegroundService) {
             WakeWordVoiceService.stopServiceSafely(context)
@@ -2921,13 +2903,6 @@ class WakeWordManager(
     }
 
     fun startContinuousListening(forceActiveTurn: Boolean = false) {
-        if (!hasActiveWindowFocus) {
-            Log.d(TAG, "Ignoring startContinuousListening: MainActivity does not have active window focus")
-            if (audioRecord != null || isRecording) {
-                releaseAudioRecordHardware(stopForegroundService = false)
-            }
-            return
-        }
         if (isIntentionallyPaused || _isSleepMode.value) {
             Log.d(TAG, "Ignoring startContinuousListening: isIntentionallyPaused=$isIntentionallyPaused, isSleepMode=${_isSleepMode.value}")
             if (audioRecord != null || isRecording) {
@@ -3066,15 +3041,10 @@ class WakeWordManager(
                     Log.d(TAG, "AudioRecord STARTING (16000Hz MONO PCM_16BIT $sourceLabel, bufferSize=$bufferSize)")
 
                     val startedSuccessfully = try {
-                        if (!hasActiveWindowFocus) {
-                            Log.d(TAG, "Aborting AudioRecord.startRecording(): MainActivity lost window focus")
-                            false
-                        } else {
-                            if (record.state == AudioRecord.STATE_INITIALIZED) {
-                                record.startRecording()
-                            }
-                            record.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                        if (record.state == AudioRecord.STATE_INITIALIZED) {
+                            record.startRecording()
                         }
+                        record.recordingState == AudioRecord.RECORDSTATE_RECORDING
                     } catch (e: IllegalStateException) {
                         Log.e(TAG, "IllegalStateException calling AudioRecord.startRecording()", e)
                         com.example.util.VoiceCrashlyticsMonitor.recordVoiceException(
@@ -3462,8 +3432,6 @@ class WakeWordManager(
     }
 
     fun destroy() {
-        windowFocusDebounceJob?.cancel()
-        windowFocusDebounceJob = null
         try {
             audioManager?.unregisterAudioRecordingCallback(audioRecordingCallback)
         } catch (_: Exception) {}

@@ -10,6 +10,12 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.profile.AcousticProfileSlot
+import com.example.profile.AcousticProfileVaultManager
+import com.example.voice.AiTuningOutcome
+import com.example.voice.AiTuningStatus
+import com.example.voice.WakeSensitivityAiTuner
+import com.example.voice.WakeSensitivityConfig
 import com.example.voice.WakeWordVoiceService
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,7 +25,9 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.File
 import java.io.IOException
+import kotlin.math.roundToInt
 
 /**
  * Top-level Jetpack DataStore<Preferences> delegate for storing the user's custom wake word configuration.
@@ -39,6 +47,21 @@ data class CustomWakeWordDataStoreConfig(
     val screenOffBatterySaverEnabled: Boolean = false,
     val updatedAtEpochMs: Long = 0L
 )
+
+data class SensitivityWizardPersistedState(
+    val hasCompletedWizard: Boolean = false,
+    val isDismissed: Boolean = false,
+    val quietFloorDbfs: Float = -62.0f,
+    val noisyFloorDbfs: Float = -38.0f,
+    val suggestedBiasOffset: Float = 0.0f,
+    val completedAtEpochMs: Long = 0L
+) {
+    val shouldAutoLaunchAtInstall: Boolean
+        get() = !hasCompletedWizard && !isDismissed
+
+    val shouldShowUnconfiguredCard: Boolean
+        get() = !hasCompletedWizard && !isDismissed
+}
 
 /**
  * Manages persisting and observing the user's custom wake word in Jetpack [DataStore] (`Preferences`),
@@ -61,6 +84,26 @@ object WakeWordDataStoreManager {
     val KEY_SELECTED_FIRESTORE_WAKE_CHAT_TITLE = stringPreferencesKey("selected_firestore_wake_chat_title")
     val KEY_CUSTOM_WAKE_WORD_UPDATED_AT_MS = longPreferencesKey("custom_wake_word_updated_at_ms")
 
+    // AI-Assisted & Manual STT/VAD Sensitivity Threshold Configuration Keys (DataStore)
+    val KEY_AI_AUTO_SENSITIVITY_ENABLED = booleanPreferencesKey("ai_auto_sensitivity_enabled")
+    val KEY_MANUAL_SENSITIVITY_THRESHOLD = floatPreferencesKey("manual_sensitivity_threshold")
+    val KEY_AI_TARGET_SENSITIVITY = floatPreferencesKey("ai_target_sensitivity")
+    val KEY_AI_SENSITIVITY_BIAS_OFFSET = floatPreferencesKey("ai_sensitivity_bias_offset")
+    val KEY_LAST_WORKING_CALIBRATED_SENSITIVITY = floatPreferencesKey("last_working_calibrated_sensitivity")
+    val KEY_AI_SENSITIVITY_STATUS = stringPreferencesKey("ai_sensitivity_status")
+    val KEY_AI_SENSITIVITY_REASONING = stringPreferencesKey("ai_sensitivity_reasoning")
+    val KEY_AI_SENSITIVITY_CALIBRATED_AT_MS = longPreferencesKey("ai_sensitivity_calibrated_at_ms")
+    val KEY_AI_SENSITIVITY_FAILURE_MSG = stringPreferencesKey("ai_sensitivity_failure_msg")
+
+    // AI Sensitivity Calibration Wizard Persistence Keys (DataStore + Sync Mirror; ZERO Room v29 edits)
+    val KEY_HAS_COMPLETED_SENSITIVITY_WIZARD = booleanPreferencesKey("has_completed_sensitivity_wizard")
+    val KEY_SENSITIVITY_WIZARD_DISMISSED = booleanPreferencesKey("sensitivity_wizard_dismissed")
+    val KEY_WIZARD_QUIET_FLOOR_DBFS = floatPreferencesKey("wizard_quiet_floor_dbfs")
+    val KEY_WIZARD_NOISY_FLOOR_DBFS = floatPreferencesKey("wizard_noisy_floor_dbfs")
+    val KEY_WIZARD_SUGGESTED_BIAS_OFFSET = floatPreferencesKey("wizard_suggested_bias_offset")
+    val KEY_WIZARD_COMPLETED_AT_MS = longPreferencesKey("wizard_completed_at_ms")
+    private const val WIZARD_SYNC_PREFS_NAME = "wake_sensitivity_wizard_prefs"
+
     private val _customWakeWordState = MutableStateFlow(DEFAULT_CUSTOM_WAKE_WORD)
     val customWakeWordState: StateFlow<String> = _customWakeWordState.asStateFlow()
 
@@ -73,6 +116,13 @@ object WakeWordDataStoreManager {
      */
     val voiceSensitivityState: StateFlow<Float>
         get() = wakeWordSensitivityState
+
+    private val _wakeSensitivityConfigState = MutableStateFlow(WakeSensitivityConfig())
+    val wakeSensitivityConfigState: StateFlow<WakeSensitivityConfig> = _wakeSensitivityConfigState.asStateFlow()
+
+    private val _sensitivityWizardPersistedState = MutableStateFlow(SensitivityWizardPersistedState())
+    val sensitivityWizardPersistedState: StateFlow<SensitivityWizardPersistedState> =
+        _sensitivityWizardPersistedState.asStateFlow()
 
     private val _screenOffBatterySaverState = MutableStateFlow(false)
     val screenOffBatterySaverState: StateFlow<Boolean> = _screenOffBatterySaverState.asStateFlow()
@@ -92,12 +142,26 @@ object WakeWordDataStoreManager {
     private val dataStoreLock = Any()
     @Volatile
     private var sharedDataStore: DataStore<Preferences>? = null
+    @Volatile
+    private var sharedDataStoreBasePath: String? = null
 
     private fun resolveDataStore(context: Context): DataStore<Preferences> {
-        sharedDataStore?.let { return it }
+        val appContext = context.applicationContext ?: context
+        val basePath = runCatching { appContext.filesDir?.absolutePath }.getOrNull().orEmpty()
+        sharedDataStore?.let { cached ->
+            if (sharedDataStoreBasePath == basePath) {
+                return cached
+            }
+        }
         return synchronized(dataStoreLock) {
-            sharedDataStore ?: (context.applicationContext ?: context).wakeWordDataStore.also {
-                sharedDataStore = it
+            val existing = sharedDataStore
+            if (existing != null && sharedDataStoreBasePath == basePath) {
+                existing
+            } else {
+                appContext.wakeWordDataStore.also { created ->
+                    sharedDataStore = created
+                    sharedDataStoreBasePath = basePath
+                }
             }
         }
     }
@@ -279,6 +343,382 @@ object WakeWordDataStoreManager {
         return kotlinx.coroutines.withTimeoutOrNull(1500L) {
             observeWakeWordSensitivity(context).first()
         } ?: _wakeWordSensitivityState.value
+    }
+
+    /**
+     * Observes the complete [WakeSensitivityConfig] (AI auto-adjust toggle, manual threshold,
+     * AI target, bias offset, last working calibrated threshold, and diagnostic reasoning)
+     * from Jetpack [DataStore].
+     */
+    fun observeWakeSensitivityConfig(context: Context): Flow<WakeSensitivityConfig> {
+        val appContext = context.applicationContext ?: context
+        val dataStoreFlow = resolveDataStore(appContext).data
+            .catch { _ ->
+                emit(emptyPreferences())
+            }
+            .map { preferences ->
+                val currentMem = _wakeSensitivityConfigState.value
+                val hasConfigKeys = preferences.contains(KEY_AI_AUTO_SENSITIVITY_ENABLED) ||
+                    preferences.contains(KEY_MANUAL_SENSITIVITY_THRESHOLD) ||
+                    preferences.contains(KEY_AI_TARGET_SENSITIVITY)
+                if (!hasConfigKeys && currentMem != WakeSensitivityConfig()) {
+                    return@map currentMem
+                }
+                val legacySens = (preferences[KEY_VOICE_SENSITIVITY]
+                    ?: preferences[KEY_WAKE_WORD_DETECTION_SENSITIVITY]
+                    ?: preferences[KEY_CUSTOM_WAKE_WORD_SENSITIVITY]
+                    ?: AppSettingsManager.getWakeWordSensitivityThreshold(appContext))
+                    .coerceIn(WakeSensitivityAiTuner.MIN_SENSITIVITY, WakeSensitivityAiTuner.MAX_SENSITIVITY)
+                val manual = (preferences[KEY_MANUAL_SENSITIVITY_THRESHOLD] ?: legacySens)
+                    .coerceIn(WakeSensitivityAiTuner.MIN_SENSITIVITY, WakeSensitivityAiTuner.MAX_SENSITIVITY)
+                val aiAuto = preferences[KEY_AI_AUTO_SENSITIVITY_ENABLED] ?: currentMem.aiAutoEnabled
+                val aiTarget = (preferences[KEY_AI_TARGET_SENSITIVITY] ?: legacySens)
+                    .coerceIn(WakeSensitivityAiTuner.MIN_SENSITIVITY, WakeSensitivityAiTuner.MAX_SENSITIVITY)
+                val bias = (preferences[KEY_AI_SENSITIVITY_BIAS_OFFSET] ?: 0.0f)
+                    .coerceIn(WakeSensitivityAiTuner.MIN_BIAS_OFFSET, WakeSensitivityAiTuner.MAX_BIAS_OFFSET)
+                val lastWorking = (preferences[KEY_LAST_WORKING_CALIBRATED_SENSITIVITY] ?: aiTarget)
+                    .coerceIn(WakeSensitivityAiTuner.MIN_SENSITIVITY, WakeSensitivityAiTuner.MAX_SENSITIVITY)
+                val rawStatus = preferences[KEY_AI_SENSITIVITY_STATUS]
+                val status = AiTuningStatus.entries.firstOrNull { it.name == rawStatus }
+                    ?: AiTuningStatus.IDLE
+                val reasoning = preferences[KEY_AI_SENSITIVITY_REASONING].orEmpty()
+                val calibratedAt = preferences[KEY_AI_SENSITIVITY_CALIBRATED_AT_MS] ?: 0L
+                val failureMsg = preferences[KEY_AI_SENSITIVITY_FAILURE_MSG]?.takeIf { it.isNotBlank() }
+
+                val config = WakeSensitivityConfig(
+                    aiAutoEnabled = aiAuto,
+                    manualThreshold = manual,
+                    aiTargetThreshold = aiTarget,
+                    aiBiasOffset = bias,
+                    lastWorkingCalibratedThreshold = lastWorking,
+                    tuningStatus = status,
+                    lastReasoningSummary = reasoning,
+                    lastCalibratedEpochMs = calibratedAt,
+                    lastFailureMessage = failureMsg
+                ).sanitized()
+                if (currentMem.lastCalibratedEpochMs > calibratedAt && currentMem != WakeSensitivityConfig()) {
+                    return@map currentMem
+                }
+                _wakeSensitivityConfigState.value = config
+                val isDev = AcousticProfileVaultManager.activeVault.value.activeSlot == AcousticProfileSlot.DEVELOPER
+                val effective = config.resolveEffectiveThreshold(isDev)
+                _wakeWordSensitivityState.value = effective
+                config
+            }
+        return kotlinx.coroutines.flow.merge(_wakeSensitivityConfigState, dataStoreFlow)
+            .distinctUntilChanged()
+    }
+
+    /**
+     * Persists [config] into Jetpack [DataStore] and propagates its resolved effective threshold
+     * strictly to the single-engine STT/VAD runtime ([AppSettingsManager] & reactive state).
+     */
+    suspend fun saveWakeSensitivityConfig(
+        context: Context,
+        config: WakeSensitivityConfig,
+        isDeveloperSlotActive: Boolean =
+            AcousticProfileVaultManager.activeVault.value.activeSlot == AcousticProfileSlot.DEVELOPER
+    ): WakeSensitivityConfig {
+        val appContext = context.applicationContext ?: context
+        val safeConfig = config.sanitized()
+        val effective = safeConfig.resolveEffectiveThreshold(isDeveloperSlotActive)
+
+        _wakeSensitivityConfigState.value = safeConfig
+        _wakeWordSensitivityState.value = effective
+        _customWakeWordConfigState.value = _customWakeWordConfigState.value.copy(
+            sensitivity = effective,
+            updatedAtEpochMs = System.currentTimeMillis()
+        )
+        AppSettingsManager.setWakeWordSensitivityThreshold(appContext, effective)
+        AppSettingsManager.saveCustomWakeWordSensitivity(appContext, effective)
+
+        runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(1000L) {
+                resolveDataStore(appContext).edit { preferences ->
+                    preferences[KEY_AI_AUTO_SENSITIVITY_ENABLED] = safeConfig.aiAutoEnabled
+                    preferences[KEY_MANUAL_SENSITIVITY_THRESHOLD] = safeConfig.manualThreshold
+                    preferences[KEY_AI_TARGET_SENSITIVITY] = safeConfig.aiTargetThreshold
+                    preferences[KEY_AI_SENSITIVITY_BIAS_OFFSET] = safeConfig.aiBiasOffset
+                    preferences[KEY_LAST_WORKING_CALIBRATED_SENSITIVITY] = safeConfig.lastWorkingCalibratedThreshold
+                    preferences[KEY_AI_SENSITIVITY_STATUS] = safeConfig.tuningStatus.name
+                    preferences[KEY_AI_SENSITIVITY_REASONING] = safeConfig.lastReasoningSummary
+                    preferences[KEY_AI_SENSITIVITY_CALIBRATED_AT_MS] = safeConfig.lastCalibratedEpochMs
+                    if (safeConfig.lastFailureMessage != null) {
+                        preferences[KEY_AI_SENSITIVITY_FAILURE_MSG] = safeConfig.lastFailureMessage
+                    } else {
+                        preferences.remove(KEY_AI_SENSITIVITY_FAILURE_MSG)
+                    }
+                    preferences[KEY_VOICE_SENSITIVITY] = effective
+                    preferences[KEY_WAKE_WORD_DETECTION_SENSITIVITY] = effective
+                    preferences[KEY_CUSTOM_WAKE_WORD_SENSITIVITY] = effective
+                }
+            }
+        }
+        return safeConfig
+    }
+
+    /**
+     * Toggles AI auto-adjust sensitivity on or off. When enabled, optionally runs a hybrid
+     * on-device + Gemini calibration pass (retaining [WakeSensitivityConfig.lastWorkingCalibratedThreshold]
+     * if offline or unavailable).
+     */
+    suspend fun setAiAutoSensitivityEnabled(
+        context: Context,
+        enabled: Boolean,
+        runCalibrationNow: Boolean = true
+    ): WakeSensitivityConfig {
+        val appContext = context.applicationContext ?: context
+        val current = _wakeSensitivityConfigState.value
+        val updated = current.copy(
+            aiAutoEnabled = enabled,
+            tuningStatus = if (enabled && runCalibrationNow) AiTuningStatus.TUNING else if (!enabled) AiTuningStatus.IDLE else current.tuningStatus,
+            lastFailureMessage = if (!enabled) null else current.lastFailureMessage
+        ).sanitized()
+        return if (enabled && runCalibrationNow) {
+            _wakeSensitivityConfigState.value = updated
+            runAiSensitivityCalibrationNow(appContext)
+        } else {
+            saveWakeSensitivityConfig(appContext, updated)
+        }
+    }
+
+    /**
+     * Handles mode-aware slider adjustments:
+     * - When [isDeveloperSlotActive] is `true`: overrides AI, automatically turns `aiAutoEnabled` OFF,
+     *   persists [sliderValue] as the direct manual/developer threshold, and updates the Developer vault slot.
+     * - When `aiAutoEnabled` is `true` (standard slots): treats [sliderValue] as a bias offset
+     *   (`-0.15f..+0.15f`) around `lastWorkingCalibratedThreshold`.
+     * - When `aiAutoEnabled` is `false`: treats [sliderValue] as the direct manual threshold (`0.50f..0.98f`).
+     */
+    suspend fun applySensitivitySliderChange(
+        context: Context,
+        sliderValue: Float,
+        isDeveloperSlotActive: Boolean =
+            AcousticProfileVaultManager.activeVault.value.activeSlot == AcousticProfileSlot.DEVELOPER
+    ): WakeSensitivityConfig {
+        val appContext = context.applicationContext ?: context
+        val current = _wakeSensitivityConfigState.value
+        val nextConfig = when {
+            isDeveloperSlotActive -> {
+                val directThreshold = ((sliderValue.coerceIn(
+                    WakeSensitivityAiTuner.MIN_SENSITIVITY,
+                    WakeSensitivityAiTuner.MAX_SENSITIVITY
+                ) * 100f).roundToInt() / 100f)
+                AcousticProfileVaultManager.updateDeveloperSlotParameters(
+                    context = appContext,
+                    wakeSensitivity = directThreshold
+                )
+                current.copy(
+                    aiAutoEnabled = false,
+                    manualThreshold = directThreshold,
+                    tuningStatus = AiTuningStatus.IDLE,
+                    lastFailureMessage = null,
+                    lastReasoningSummary = if (current.aiAutoEnabled) {
+                        "Developer slider override applied (${(directThreshold * 100f).roundToInt()}%) — AI auto-adjust turned off."
+                    } else {
+                        current.lastReasoningSummary
+                    }
+                )
+            }
+            current.aiAutoEnabled -> {
+                val clampedBias = ((sliderValue.coerceIn(
+                    WakeSensitivityAiTuner.MIN_BIAS_OFFSET,
+                    WakeSensitivityAiTuner.MAX_BIAS_OFFSET
+                ) * 100f).roundToInt() / 100f)
+                current.copy(aiBiasOffset = clampedBias)
+            }
+            else -> {
+                val directThreshold = ((sliderValue.coerceIn(
+                    WakeSensitivityAiTuner.MIN_SENSITIVITY,
+                    WakeSensitivityAiTuner.MAX_SENSITIVITY
+                ) * 100f).roundToInt() / 100f)
+                current.copy(manualThreshold = directThreshold)
+            }
+        }
+        return saveWakeSensitivityConfig(
+            context = appContext,
+            config = nextConfig,
+            isDeveloperSlotActive = isDeveloperSlotActive
+        )
+    }
+
+    suspend fun resetAiSensitivityBias(context: Context): WakeSensitivityConfig {
+        val current = _wakeSensitivityConfigState.value
+        return saveWakeSensitivityConfig(
+            context = context,
+            config = current.copy(aiBiasOffset = 0.0f)
+        )
+    }
+
+    /**
+     * Executes a hybrid On-Device Acoustic Rules + Gemini calibration pass and persists the result.
+     * If offline or if Gemini inference fails/times out, holds [WakeSensitivityConfig.lastWorkingCalibratedThreshold].
+     */
+    suspend fun runAiSensitivityCalibrationNow(context: Context): WakeSensitivityConfig {
+        val appContext = context.applicationContext ?: context
+        val before = _wakeSensitivityConfigState.value
+        _wakeSensitivityConfigState.value = before.copy(
+            tuningStatus = AiTuningStatus.TUNING,
+            lastFailureMessage = null
+        )
+
+        val digest = WakeSensitivityAiTuner.buildTelemetryDigest(appContext, before)
+        val outcome = WakeSensitivityAiTuner.tuneSensitivity(digest)
+        val nowMs = System.currentTimeMillis()
+        val updated = when (outcome) {
+            is AiTuningOutcome.Success -> before.copy(
+                aiTargetThreshold = outcome.recommendedThreshold,
+                lastWorkingCalibratedThreshold = outcome.recommendedThreshold,
+                tuningStatus = AiTuningStatus.AI_APPLIED,
+                lastReasoningSummary = outcome.reasoningSummary,
+                lastCalibratedEpochMs = nowMs,
+                lastFailureMessage = null
+            )
+            is AiTuningOutcome.HeldLastKnownGood -> before.copy(
+                lastWorkingCalibratedThreshold = outcome.heldThreshold,
+                tuningStatus = outcome.status,
+                lastFailureMessage = outcome.reasonMessage,
+                lastReasoningSummary = outcome.reasonMessage
+            )
+        }
+        return saveWakeSensitivityConfig(appContext, updated)
+    }
+
+    private fun wizardPrefs(context: Context) =
+        (context.applicationContext ?: context).getSharedPreferences(WIZARD_SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun refreshSensitivityWizardPersistedStateSync(context: Context): SensitivityWizardPersistedState {
+        val sp = wizardPrefs(context)
+        val snapshot = SensitivityWizardPersistedState(
+            hasCompletedWizard = sp.getBoolean("has_completed", false),
+            isDismissed = sp.getBoolean("is_dismissed", false),
+            quietFloorDbfs = sp.getFloat("quiet_floor_dbfs", -62.0f).let { if (it.isFinite()) it else -62.0f },
+            noisyFloorDbfs = sp.getFloat("noisy_floor_dbfs", -38.0f).let { if (it.isFinite()) it else -38.0f },
+            suggestedBiasOffset = sp.getFloat("suggested_bias_offset", 0.0f).let {
+                if (it.isFinite()) it.coerceIn(WakeSensitivityAiTuner.MIN_BIAS_OFFSET, WakeSensitivityAiTuner.MAX_BIAS_OFFSET) else 0.0f
+            },
+            completedAtEpochMs = sp.getLong("completed_at_ms", 0L)
+        )
+        _sensitivityWizardPersistedState.value = snapshot
+        return snapshot
+    }
+
+    fun observeSensitivityWizardState(context: Context): Flow<SensitivityWizardPersistedState> {
+        val appContext = context.applicationContext ?: context
+        refreshSensitivityWizardPersistedStateSync(appContext)
+        val dataStoreFlow = resolveDataStore(appContext).data
+            .catch { emit(emptyPreferences()) }
+            .map { prefs ->
+                val syncSnapshot = refreshSensitivityWizardPersistedStateSync(appContext)
+                val completed = prefs[KEY_HAS_COMPLETED_SENSITIVITY_WIZARD] ?: syncSnapshot.hasCompletedWizard
+                val dismissed = prefs[KEY_SENSITIVITY_WIZARD_DISMISSED] ?: syncSnapshot.isDismissed
+                val quietDb = (prefs[KEY_WIZARD_QUIET_FLOOR_DBFS] ?: syncSnapshot.quietFloorDbfs)
+                    .let { if (it.isFinite()) it.coerceIn(-96.0f, 0.0f) else -62.0f }
+                val noisyDb = (prefs[KEY_WIZARD_NOISY_FLOOR_DBFS] ?: syncSnapshot.noisyFloorDbfs)
+                    .let { if (it.isFinite()) it.coerceIn(-96.0f, 0.0f) else -38.0f }
+                val bias = (prefs[KEY_WIZARD_SUGGESTED_BIAS_OFFSET] ?: syncSnapshot.suggestedBiasOffset)
+                    .let {
+                        if (it.isFinite()) {
+                            it.coerceIn(WakeSensitivityAiTuner.MIN_BIAS_OFFSET, WakeSensitivityAiTuner.MAX_BIAS_OFFSET)
+                        } else {
+                            0.0f
+                        }
+                    }
+                val completedAt = prefs[KEY_WIZARD_COMPLETED_AT_MS] ?: syncSnapshot.completedAtEpochMs
+                val resolved = SensitivityWizardPersistedState(
+                    hasCompletedWizard = completed,
+                    isDismissed = dismissed,
+                    quietFloorDbfs = quietDb,
+                    noisyFloorDbfs = noisyDb,
+                    suggestedBiasOffset = bias,
+                    completedAtEpochMs = completedAt
+                )
+                _sensitivityWizardPersistedState.value = resolved
+                resolved
+            }
+        return kotlinx.coroutines.flow.merge(_sensitivityWizardPersistedState, dataStoreFlow)
+            .distinctUntilChanged()
+    }
+
+    suspend fun dismissSensitivityWizard(context: Context): SensitivityWizardPersistedState {
+        val appContext = context.applicationContext ?: context
+        val current = refreshSensitivityWizardPersistedStateSync(appContext)
+        val next = current.copy(isDismissed = true)
+        _sensitivityWizardPersistedState.value = next
+        wizardPrefs(appContext).edit().putBoolean("is_dismissed", true).apply()
+        runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(1000L) {
+                resolveDataStore(appContext).edit { preferences ->
+                    preferences[KEY_SENSITIVITY_WIZARD_DISMISSED] = true
+                }
+            }
+        }
+        return next
+    }
+
+    suspend fun saveSensitivityWizardCompletion(
+        context: Context,
+        quietFloorDbfs: Float,
+        noisyFloorDbfs: Float,
+        suggestedBiasOffset: Float,
+        completedAtEpochMs: Long = System.currentTimeMillis()
+    ): SensitivityWizardPersistedState {
+        val appContext = context.applicationContext ?: context
+        val safeQuiet = if (quietFloorDbfs.isFinite()) quietFloorDbfs.coerceIn(-96.0f, 0.0f) else -62.0f
+        val safeNoisy = if (noisyFloorDbfs.isFinite()) noisyFloorDbfs.coerceIn(-96.0f, 0.0f) else -38.0f
+        val safeBias = if (suggestedBiasOffset.isFinite()) {
+            suggestedBiasOffset.coerceIn(WakeSensitivityAiTuner.MIN_BIAS_OFFSET, WakeSensitivityAiTuner.MAX_BIAS_OFFSET)
+        } else {
+            0.0f
+        }
+        val next = SensitivityWizardPersistedState(
+            hasCompletedWizard = true,
+            isDismissed = false,
+            quietFloorDbfs = safeQuiet,
+            noisyFloorDbfs = safeNoisy,
+            suggestedBiasOffset = safeBias,
+            completedAtEpochMs = completedAtEpochMs
+        )
+        _sensitivityWizardPersistedState.value = next
+        wizardPrefs(appContext).edit()
+            .putBoolean("has_completed", true)
+            .putBoolean("is_dismissed", false)
+            .putFloat("quiet_floor_dbfs", safeQuiet)
+            .putFloat("noisy_floor_dbfs", safeNoisy)
+            .putFloat("suggested_bias_offset", safeBias)
+            .putLong("completed_at_ms", completedAtEpochMs)
+            .apply()
+        runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(1000L) {
+                resolveDataStore(appContext).edit { preferences ->
+                    preferences[KEY_HAS_COMPLETED_SENSITIVITY_WIZARD] = true
+                    preferences[KEY_SENSITIVITY_WIZARD_DISMISSED] = false
+                    preferences[KEY_WIZARD_QUIET_FLOOR_DBFS] = safeQuiet
+                    preferences[KEY_WIZARD_NOISY_FLOOR_DBFS] = safeNoisy
+                    preferences[KEY_WIZARD_SUGGESTED_BIAS_OFFSET] = safeBias
+                    preferences[KEY_WIZARD_COMPLETED_AT_MS] = completedAtEpochMs
+                }
+            }
+        }
+        return next
+    }
+
+    suspend fun resetSensitivityWizardForTest(context: Context) {
+        val appContext = context.applicationContext ?: context
+        _sensitivityWizardPersistedState.value = SensitivityWizardPersistedState()
+        wizardPrefs(appContext).edit().clear().apply()
+        runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(1000L) {
+                resolveDataStore(appContext).edit { preferences ->
+                    preferences.remove(KEY_HAS_COMPLETED_SENSITIVITY_WIZARD)
+                    preferences.remove(KEY_SENSITIVITY_WIZARD_DISMISSED)
+                    preferences.remove(KEY_WIZARD_QUIET_FLOOR_DBFS)
+                    preferences.remove(KEY_WIZARD_NOISY_FLOOR_DBFS)
+                    preferences.remove(KEY_WIZARD_SUGGESTED_BIAS_OFFSET)
+                    preferences.remove(KEY_WIZARD_COMPLETED_AT_MS)
+                }
+            }
+        }
     }
 
     /**

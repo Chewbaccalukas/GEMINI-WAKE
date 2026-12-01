@@ -83,11 +83,10 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
     }
 
     @Test
-    fun errorClientTransientFocusSkip_neverStrandsLoopInProcessing_andSchedulesSingleBoundedRecovery() = runTest {
+    fun errorClientDuringProcessing_neverStrandsLoopInProcessing_andRecoversSingleEngine() = runTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val coordinatorScope = TestScope(SupervisorJob() + testDispatcher)
         var simulatedClockMs = 10_000L
-        var windowFocusGranted = false
         var passivePcmHandoffCount = 0
 
         val coordinator = SpeechRecognitionCoordinator(
@@ -96,68 +95,35 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
             mainDispatcher = testDispatcher,
             isContinuousModeEnabled = { true },
             isPassiveWakeListeningEnabled = { true },
-            hasActiveWindowFocus = { windowFocusGranted },
-            autoStartOnWindowFocus = false,
             onFallbackToPcmRequested = { passivePcmHandoffCount++ },
             clockMs = { simulatedClockMs }
         )
 
         try {
-            // Simulate coordinator entering PROCESSING while handsFree=true and window focus transiently drops
+            // Simulate coordinator entering PROCESSING while handsFree=true (single-engine active)
             coordinator.setProcessingState(true)
-            WakeWordVoiceService.setExternalSpeechRecognizerActive(true)
+            WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
             assertEquals(SpeechLoopUiState.PROCESSING, coordinator.debugHudState.value.loopState)
 
-            // Trigger ERROR_CLIENT(5) while window focus is temporarily unavailable -> hits CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP
+            // Trigger ERROR_CLIENT(5) -> single-engine transient reset MUST exit PROCESSING immediately
             coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_CLIENT)
             runCurrent()
 
-            // CRITICAL INVARIANT: Loop State MUST NOT remain stranded in PROCESSING!
             val hudAfterError = coordinator.debugHudState.value
             assertEquals(
-                "LoopState must exit PROCESSING immediately on CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP",
-                SpeechLoopUiState.PAUSED_OR_IDLE,
+                "LoopState must exit PROCESSING immediately on ERROR_CLIENT",
+                SpeechLoopUiState.PASSIVE_LISTENING,
                 hudAfterError.loopState
             )
-            assertFalse("isListening must be false", hudAfterError.isListening)
-            assertFalse(
-                "extSrActive must be reset to false",
-                WakeWordVoiceService.isExternalSpeechRecognizerActive.value
-            )
+            assertFalse("isListening must be false during cooldown", hudAfterError.isListening)
+            assertFalse("isProcessing must be cleared immediately", coordinator.isProcessing)
             assertTrue(
-                "Single bounded transient focus recovery must be scheduled",
-                coordinator.hasPendingTransientFocusRecovery
+                coordinator.traceHistory.value.any { it.contains("CB_ON_ERROR_CLIENT_TRANSIENT_RESET") }
             )
-            assertTrue(
-                coordinator.traceHistory.value.any { it.contains("CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP") }
-            )
-
-            // Duplicate ERROR_CLIENT calls while waiting for focus must coalesce into the single bounded retry (not stack)
-            coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_CLIENT)
-            runCurrent()
             assertEquals(
-                "Duplicate transient focus errors must not schedule duplicate recovery jobs",
-                1,
-                coordinator.traceHistory.value.count { it.contains("TRANSIENT_FOCUS_RECOVERY_SCHEDULED") }
-            )
-
-            // Restore window focus before the 1800ms recovery timer fires and verify clean recovery handoff
-            windowFocusGranted = true
-            coordinator.setWindowFocused(true)
-            simulatedClockMs += SpeechRecognitionCoordinator.TRANSIENT_FOCUS_RECOVERY_DELAY_MS + 100L
-            advanceTimeBy(SpeechRecognitionCoordinator.TRANSIENT_FOCUS_RECOVERY_DELAY_MS + 100L)
-            runCurrent()
-
-            assertFalse(coordinator.hasPendingTransientFocusRecovery)
-            assertTrue(
-                "Passive PCM monitoring handoff or listening recovery must execute once focus stabilizes",
-                passivePcmHandoffCount >= 1 || coordinator.traceHistory.value.any {
-                    it.contains("TRANSIENT_FOCUS_RECOVERY_EXECUTING") || it.contains("WINDOW_FOCUS_GAINED")
-                }
-            )
-            assertTrue(
-                "LoopState must never regress back into a stranded PROCESSING state",
-                coordinator.debugHudState.value.loopState != SpeechLoopUiState.PROCESSING
+                "Single-engine pipeline must NEVER fall back to legacy PCM AudioRecord spotter",
+                0,
+                passivePcmHandoffCount
             )
         } finally {
             coordinator.destroy()
@@ -183,7 +149,6 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
         )
 
         try {
-            coordinator.setWindowFocused(true)
             coordinator.setInChatDictationMode(true)
 
             // Hammer 50 rapid dictation_phrase_continuation restarts + ERROR_CLIENT cycles within a single 15s window
@@ -247,11 +212,19 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
                 nullifiedStages.size
             )
 
-            // Request audio focus once, then call abandonExclusiveAudioFocus() multiple times
+            // Request audio focus once: immediate (<100ms) abandon is rejected by Phase A mutex
             service.requestExclusiveAudioFocus()
             service.abandonExclusiveAudioFocus()
-            service.abandonExclusiveAudioFocus() // 400ms duplicate call -> must be a strict no-op!
-            service.abandonExclusiveAudioFocus()
+            assertTrue(
+                "Abandoning AudioFocus <100ms must emit SERVICE_AUDIOFOCUS_ABANDON_DEFERRED_MUTEX",
+                recordedServiceTraces.any { it.first == "SERVICE_AUDIOFOCUS_ABANDON_DEFERRED_MUTEX" }
+            )
+
+            // Advance past 100ms hold floor, then call abandonExclusiveAudioFocus() multiple times
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(150))
+            service.abandonExclusiveAudioFocus(forceStopOrCall = true)
+            service.abandonExclusiveAudioFocus(forceStopOrCall = true) // 400ms duplicate call -> must be a strict no-op!
+            service.abandonExclusiveAudioFocus(forceStopOrCall = true)
 
             val serviceAbandonStages = recordedServiceTraces.filter { it.first == "SERVICE_AUDIOFOCUS_ABANDON" }
             assertEquals(
@@ -274,6 +247,8 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
                 managerAbandonLogs.size
             )
         } finally {
+            AudioStateMediator.recordExclusiveAudioFocusAbandoned()
+            AudioStateMediator.updateVoiceSessionState(VoiceSessionState.IDLE)
             WakeWordVoiceService.onDiagnosticTraceCallback = previousCallback
             wakeWordManager.destroy()
             serviceController.destroy()
@@ -362,7 +337,6 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
 
         try {
             // 1. Arm coordinator into active DICTATING listening state
-            coordinator.setWindowFocused(true)
             coordinator.startDictation(userInitiated = true)
             coordinator.recognitionListener.onReadyForSpeech(android.os.Bundle())
             assertTrue(coordinator.isListening.value)
@@ -417,7 +391,7 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
                 fallbackToPcmCount
             )
             assertTrue(
-                coordinator.traceHistory.value.any { it.contains("CB_ON_ERROR_FALLBACK_TO_PCM_GUARDED_COORDINATOR_ACTIVE") }
+                coordinator.traceHistory.value.any { it.contains("CB_ON_ERROR_SINGLE_ENGINE_RECOVERY") }
             )
         } finally {
             WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs = 0L
@@ -449,8 +423,8 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
 
             assertFalse("Manual mic tap must exit sleep mode", viewModel.isSleepMode.value)
             assertFalse("Manual mic tap must dismiss open Chat Options Drawer", viewModel.isChatOptionsDrawerOpen.value)
-            assertTrue("Manual mic tap must restore foreground window focus", viewModel.hasWindowFocus.value)
-            assertTrue("Manual mic tap must activate in-chat dictation immediately", viewModel.isInChatDictationActive.value)
+            assertFalse("Phase A decouples audio lifecycle from window focus state", viewModel.hasWindowFocus.value)
+            assertTrue("Manual mic tap must activate in-chat dictation immediately even without window focus", viewModel.isInChatDictationActive.value)
             assertTrue(
                 "Coordinator must transition to DICTATING",
                 viewModel.speechRecognitionCoordinator.isInChatDictationMode
@@ -538,8 +512,7 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
         )
 
         try {
-            // 1. Start passive wake session with live SpeechRecognizer bound
-            coordinator.setWindowFocused(true)
+            // 1. Arm coordinator into active listening session with live SpeechRecognizer bound
             val passiveStarted = coordinator.startListening(
                 userInitiated = false,
                 bypassRateLimit = true,
@@ -674,9 +647,9 @@ class CoordinatorDeadlockAndAudioIdempotencyTest {
         }
 
         try {
-            // 1. Passive Hands-Free standby holds AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK and NEVER abandons on coordinator_prepare_start / foreground_viewmodel_owns_mic
+            // 1. Conversational standby holds AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE and NEVER abandons on coordinator_prepare_start / foreground_viewmodel_owns_mic
             assertEquals(
-                android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE,
                 WakeWordVoiceService.AUDIO_FOCUS_GAIN_MODE
             )
             viewModel.toggleHandsFreeVoice(true)

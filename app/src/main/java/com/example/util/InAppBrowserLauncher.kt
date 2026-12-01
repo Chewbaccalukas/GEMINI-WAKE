@@ -1,7 +1,6 @@
 package com.example.util
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -145,8 +144,8 @@ object InAppBrowserLauncher {
 
     /**
      * Records [rawUrl] in link history if [recordHistoryAndBridge] is `true`, stages it in
-     * [ChromeBridgeSocketManager], and launches it in Custom Tabs (matched to the active palette)
-     * or falls back to the in-app Compose `WebView` modal sheet when Custom Tabs is unavailable.
+     * [ChromeBridgeSocketManager], and opens it inside Gemi's embedded `WebView` modal sheet
+     * (never auto-launching Chrome Custom Tabs unless explicitly requested via [openExternally]).
      */
     fun openUrl(
         context: Context,
@@ -170,33 +169,47 @@ object InAppBrowserLauncher {
             ChromeBridgeSocketManager.stageUrlPayload(context, normalizedUrl)
         }
 
+        val resolvedTitle = title?.takeIf { it.isNotBlank() } ?: WebLinkHistoryManager.extractDomain(normalizedUrl)
+        InAppBrowserBridge.updatePageMetadata(url = normalizedUrl, title = resolvedTitle)
+        _fallbackWebViewRequest.value = InAppWebViewRequest(
+            url = normalizedUrl,
+            title = resolvedTitle
+        )
+        return InAppBrowserLaunchMode.WEBVIEW_FALLBACK
+    }
+
+    /**
+     * Explicitly opens [rawUrl] in an external browser / Custom Tabs browser when the user taps
+     * "Open in external browser" inside the embedded WebView toolbar.
+     */
+    fun openExternally(context: Context, rawUrl: String): Boolean {
+        val normalizedUrl = normalizeHttpUrlOrNull(rawUrl) ?: return false
         val customTabsPkg = resolveCustomTabsPackage(context)
         if (!customTabsPkg.isNullOrBlank()) {
-            try {
+            val launchedCustomTab = runCatching {
                 val customTabsIntent = buildCustomTabsIntent(context)
                 customTabsIntent.intent.setPackage(customTabsPkg)
                 if (context !is Activity) {
                     customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 customTabsIntent.launchUrl(context, Uri.parse(normalizedUrl))
-                return InAppBrowserLaunchMode.CUSTOM_TABS
-            } catch (anfe: ActivityNotFoundException) {
-                Log.w(TAG, "Custom Tabs launch failed ($customTabsPkg), using in-app WebView fallback: ${anfe.message}")
-            } catch (sec: SecurityException) {
-                Log.w(TAG, "Custom Tabs security exception ($customTabsPkg), using in-app WebView fallback: ${sec.message}")
-            } catch (t: Throwable) {
-                Log.w(TAG, "Custom Tabs unavailable ($customTabsPkg), using in-app WebView fallback: ${t.message}")
-            }
+                true
+            }.getOrDefault(false)
+            if (launchedCustomTab) return true
         }
-
-        _fallbackWebViewRequest.value = InAppWebViewRequest(
-            url = normalizedUrl,
-            title = title?.takeIf { it.isNotBlank() } ?: WebLinkHistoryManager.extractDomain(normalizedUrl)
-        )
-        return InAppBrowserLaunchMode.WEBVIEW_FALLBACK
+        return runCatching {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(normalizedUrl)).apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(viewIntent)
+            true
+        }.getOrDefault(false)
     }
 
     fun dismissFallbackWebView() {
         _fallbackWebViewRequest.value = null
+        InAppBrowserBridge.detachWebView(null)
     }
 }

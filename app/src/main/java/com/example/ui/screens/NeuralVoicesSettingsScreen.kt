@@ -31,7 +31,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Download
@@ -276,19 +275,14 @@ fun NeuralVoicesSettingsScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                expandedHeight = com.example.ui.components.rememberAdaptiveTopBarExpandedHeight(),
                 navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .testTag("neural_voices_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.neural_voices_back_desc)
-                        )
-                    }
+                    com.example.ui.components.GemiSecondaryBackButton(
+                        onBack = onBack,
+                        testTag = "neural_voices_back_button",
+                        contentDescription = stringResource(R.string.neural_voices_back_desc),
+                        hapticLabel = "Neural Voices Back"
+                    )
                 },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {

@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -109,16 +108,14 @@ fun FirestoreWakeChatSelectorScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                expandedHeight = com.example.ui.components.rememberAdaptiveTopBarExpandedHeight(),
                 navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("firestore_wake_selector_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
-                        )
-                    }
+                    com.example.ui.components.GemiSecondaryBackButton(
+                        onBack = onBack,
+                        testTag = "firestore_wake_selector_back_button",
+                        contentDescription = "Back",
+                        hapticLabel = "Firestore Wake Selector Back"
+                    )
                 },
                 title = {
                     Row(

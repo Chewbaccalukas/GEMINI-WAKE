@@ -223,7 +223,11 @@ object BridgeAndSyncTelemetryTracker {
         success: Boolean,
         queuedOffline: Boolean = false,
         docPath: String = "",
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.currentTimeMillis(),
+        context: Context? = null,
+        summary: String = "",
+        errorMessage: String? = null,
+        deferredAuth: Boolean = false
     ) {
         val safeLatency = latencyMs.coerceAtLeast(0L)
         synchronized(lock) {
@@ -242,6 +246,22 @@ object BridgeAndSyncTelemetryTracker {
             pruneLocked(timestampMs)
             emitSnapshotLocked(timestampMs)
         }
+        val outcome = when {
+            deferredAuth -> RoomFirestoreSyncOutcome.DEFERRED_AUTH
+            queuedOffline -> RoomFirestoreSyncOutcome.OFFLINE_QUEUED
+            !success -> RoomFirestoreSyncOutcome.FAILED
+            else -> RoomFirestoreSyncOutcome.SYNCED
+        }
+        RoomFirestoreSyncHistoryManager.recordSyncEvent(
+            context = context,
+            operation = operation,
+            docPath = docPath,
+            outcome = outcome,
+            latencyMs = safeLatency,
+            summary = summary,
+            errorMessage = errorMessage,
+            timestampMs = timestampMs
+        )
     }
 
     fun recordPacketVerification(
@@ -282,6 +302,14 @@ object BridgeAndSyncTelemetryTracker {
 
     fun refreshSummary(nowMs: Long = System.currentTimeMillis()) {
         synchronized(lock) {
+            pruneLocked(nowMs)
+            emitSnapshotLocked(nowMs)
+        }
+    }
+
+    fun clearSyncErrorsForAutoRecovery(nowMs: Long = System.currentTimeMillis()) {
+        synchronized(lock) {
+            lastFirestoreSyncSuccess = true
             pruneLocked(nowMs)
             emitSnapshotLocked(nowMs)
         }

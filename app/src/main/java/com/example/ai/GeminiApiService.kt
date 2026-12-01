@@ -333,11 +333,18 @@ class GeminiApiService {
         return root
     }
 
+    private data class RestFunctionCall(
+        val name: String,
+        val args: Map<String, String>
+    )
+
     /**
      * Executes a Gemini request directly via OkHttp against the Google Generative Language REST/SSE
-     * endpoint, bypassing Firebase App Check token enforcement completely in debug environments.
+     * endpoint, bypassing Firebase App Check token enforcement completely in debug environments,
+     * and handling multi-round `functionCall` dispatches inside [GeminiRepository]'s 6s timeout &
+     * guaranteed JSON payload envelope.
      */
-    private fun executeDirectRestBypass(
+    private suspend fun executeDirectRestBypass(
         apiKey: String,
         modelName: String = geminiRepository.getActiveModelName(),
         systemInstruction: String,
@@ -348,6 +355,7 @@ class GeminiApiService {
         attachmentMimeType: String?,
         allowAudioPayload: Boolean = false,
         additionalAttachmentParts: List<Pair<ByteArray, String>> = emptyList(),
+        context: Context? = null,
         onChunk: (GeminiStreamChunk) -> Unit
     ): Boolean {
         if (apiKey.isBlank()) return false
@@ -360,7 +368,7 @@ class GeminiApiService {
             Log.w(TAG, "Blocked empty/un-transcribed prompt on text-only REST endpoint")
             return false
         }
-        val payloadJson = buildDirectRestPayload(
+        val payloadRoot = buildDirectRestPayload(
             systemInstruction = systemInstruction,
             history = history,
             userPrompt = userPrompt,
@@ -369,59 +377,114 @@ class GeminiApiService {
             attachmentMimeType = if (hasValidAttachment) attachmentMimeType else null,
             allowAudioPayload = allowAudioPayload,
             additionalAttachmentParts = additionalAttachmentParts
-        ).toString()
+        )
 
         val resolvedModelName = modelName.trim().ifBlank { DIRECT_REST_DEFAULT_MODEL }
         val mediaType = "application/json; charset=utf-8".toMediaType()
         val sseUrl = "$DIRECT_REST_BASE_URL/$resolvedModelName:streamGenerateContent?alt=sse&key=$apiKey"
-        val request = Request.Builder()
-            .url(sseUrl)
-            .post(payloadJson.toRequestBody(mediaType))
-            .header("Accept", "text/event-stream")
-            .build()
 
         var emittedAnyText = false
-        okHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                val errBody = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
-                throw IllegalStateException(
-                    "Gemini REST API HTTP ${response.code}: ${errBody.take(240).ifBlank { response.message }}"
-                )
-            }
-            val bodyStream = response.body?.byteStream() ?: return false
-            BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8)).use { reader ->
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    val trimmed = line?.trim().orEmpty()
-                    if (trimmed.startsWith("data:")) {
-                        val jsonStr = trimmed.removePrefix("data:").trim()
-                        if (jsonStr.isNotEmpty() && jsonStr != "[DONE]") {
-                            val parsedText = extractTextFromCandidateJson(jsonStr)
-                            if (parsedText.isNotEmpty()) {
-                                emittedAnyText = true
-                                onChunk(
-                                    GeminiStreamChunk(
-                                        text = parsedText,
-                                        isAudio = false,
-                                        presentationTimestampMs = WakeWordManager.resolvePresentationTimestamp(
-                                            System.currentTimeMillis()
+        var toolRound = 0
+        while (toolRound <= 4) {
+            val request = Request.Builder()
+                .url(sseUrl)
+                .post(payloadRoot.toString().toRequestBody(mediaType))
+                .header("Accept", "text/event-stream")
+                .build()
+
+            val roundFunctionCalls = mutableListOf<RestFunctionCall>()
+            val roundModelRawParts = JSONArray()
+
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val errBody = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                    throw IllegalStateException(
+                        "Gemini REST API HTTP ${response.code}: ${errBody.take(240).ifBlank { response.message }}"
+                    )
+                }
+                val bodyStream = response.body?.byteStream() ?: return emittedAnyText
+                BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        val trimmed = line?.trim().orEmpty()
+                        if (trimmed.startsWith("data:")) {
+                            val jsonStr = trimmed.removePrefix("data:").trim()
+                            if (jsonStr.isNotEmpty() && jsonStr != "[DONE]") {
+                                val (parsedText, parsedCalls) = extractCandidatePartsFromJson(jsonStr)
+                                if (parsedText.isNotEmpty()) {
+                                    emittedAnyText = true
+                                    roundModelRawParts.put(JSONObject().put("text", parsedText))
+                                    onChunk(
+                                        GeminiStreamChunk(
+                                            text = parsedText,
+                                            isAudio = false,
+                                            presentationTimestampMs = WakeWordManager.resolvePresentationTimestamp(
+                                                System.currentTimeMillis()
+                                            )
                                         )
                                     )
-                                )
+                                }
+                                for (call in parsedCalls) {
+                                    roundFunctionCalls.add(call)
+                                    roundModelRawParts.put(
+                                        JSONObject().put(
+                                            "functionCall",
+                                            JSONObject()
+                                                .put("name", call.name)
+                                                .put("args", JSONObject(call.args))
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+
+            if (roundFunctionCalls.isEmpty() || toolRound >= 4) {
+                break
+            }
+            toolRound++
+            val contentsArray = payloadRoot.optJSONArray("contents") ?: JSONArray().also {
+                payloadRoot.put("contents", it)
+            }
+            contentsArray.put(
+                JSONObject()
+                    .put("role", "model")
+                    .put("parts", roundModelRawParts)
+            )
+            val responsePartsArray = JSONArray()
+            for (call in roundFunctionCalls) {
+                val safeToolName = call.name.ifBlank { "unknown_tool" }
+                val toolResultJson = geminiRepository.executeWorkspaceFunctionCall(
+                    functionName = safeToolName,
+                    args = call.args,
+                    context = context
+                )
+                responsePartsArray.put(
+                    JSONObject().put(
+                        "functionResponse",
+                        JSONObject()
+                            .put("name", safeToolName)
+                            .put("response", toolResultJson)
+                    )
+                )
+            }
+            contentsArray.put(
+                JSONObject()
+                    .put("role", "function")
+                    .put("parts", responsePartsArray)
+            )
         }
         return emittedAnyText
     }
 
-    private fun extractTextFromCandidateJson(jsonStr: String): String {
+    private fun extractCandidatePartsFromJson(jsonStr: String): Pair<String, List<RestFunctionCall>> {
         return try {
             val obj = JSONObject(jsonStr)
-            val candidates = obj.optJSONArray("candidates") ?: return ""
+            val candidates = obj.optJSONArray("candidates") ?: return "" to emptyList()
             val sb = StringBuilder()
+            val calls = mutableListOf<RestFunctionCall>()
             for (i in 0 until candidates.length()) {
                 val candidate = candidates.optJSONObject(i) ?: continue
                 val contentObj = candidate.optJSONObject("content") ?: continue
@@ -432,11 +495,26 @@ class GeminiApiService {
                     if (text.isNotEmpty()) {
                         sb.append(text)
                     }
+                    val fnObj = part.optJSONObject("functionCall")
+                        ?: part.optJSONObject("function_call")
+                    if (fnObj != null) {
+                        val fnName = fnObj.optString("name", "").trim()
+                        val argsObj = fnObj.optJSONObject("args")
+                        val argMap = mutableMapOf<String, String>()
+                        if (argsObj != null) {
+                            val keys = argsObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                argMap[k] = argsObj.opt(k)?.toString().orEmpty()
+                            }
+                        }
+                        calls.add(RestFunctionCall(name = fnName, args = argMap))
+                    }
                 }
             }
-            sb.toString()
+            sb.toString() to calls
         } catch (_: Exception) {
-            ""
+            "" to emptyList()
         }
     }
 
@@ -535,6 +613,7 @@ class GeminiApiService {
                         attachmentMimeType = if (hasAttachment) attachmentMimeType else null,
                         allowAudioPayload = false,
                         additionalAttachmentParts = additionalAttachmentParts,
+                        context = context,
                         onChunk = { pendingChunks.add(it) }
                     )
                     if (directSuccess && pendingChunks.isNotEmpty()) {
@@ -763,6 +842,7 @@ class GeminiApiService {
                         attachmentMimeType = if (hasAttachment) attachmentMimeType else null,
                         allowAudioPayload = false,
                         additionalAttachmentParts = additionalAttachmentParts,
+                        context = context,
                         onChunk = { pendingChunks.add(it) }
                     )
                     if (directSuccess && pendingChunks.isNotEmpty()) {

@@ -89,6 +89,7 @@ import com.example.util.BridgeAndSyncTelemetryTracker
 import androidx.compose.foundation.layout.height
 import com.example.util.WebSocketHealthStatus
 import com.example.voice.NavigationGateTimeoutPolicy
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -218,6 +219,8 @@ fun DraggableSyncStatusBarPill(
     onToggleActivityListening: (() -> Unit)? = null,
     onCancelPendingConfirmation: (() -> Unit)? = null,
     onOpenVoiceDiagnostics: (() -> Unit)? = null,
+    onBargeInAndResumeListening: (() -> Unit)? = null,
+    onExplicitStopHandsFree: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (!visible) return
@@ -318,7 +321,10 @@ fun DraggableSyncStatusBarPill(
     )
 
     val visualActivityInput = if (gateState?.isActive == true && activityState.pendingConfirmation == null) {
-        activityState.copy(phase = com.example.voice.VoiceActivityPhase.PROCESSING)
+        activityState.copy(
+            phase = com.example.voice.VoiceActivityPhase.PROCESSING,
+            sessionState = com.example.voice.VoiceSessionState.PROCESSING_TTS
+        )
     } else {
         activityState
     }
@@ -367,19 +373,6 @@ fun DraggableSyncStatusBarPill(
     val activeGateState = gateState?.takeIf { it.isActive }
     val pendingConfirmation = activityState.pendingConfirmation
     val hasActiveGate = activeGateState != null || pendingConfirmation != null
-    val latestHasPendingConfirm by rememberUpdatedState(hasActiveGate)
-    val latestOnCancelConfirm by rememberUpdatedState(onCancelPendingConfirmation)
-    val latestOnToggleActivity by rememberUpdatedState(onToggleActivityListening)
-    val latestOnOpenDiagnostics by rememberUpdatedState(onOpenVoiceDiagnostics)
-
-    val handleActivityZoneTap: () -> Unit = {
-        if (latestHasPendingConfirm) {
-            latestOnCancelConfirm?.invoke()
-        } else {
-            latestOnToggleActivity?.invoke()
-        }
-    }
-
     val isDestructivePending = activeGateState?.isDestructive
         ?: (pendingConfirmation?.timeoutPolicy == NavigationGateTimeoutPolicy.REQUIRE_CONFIRMATION_OR_CANCEL_ON_TIMEOUT)
     val effectiveRemainingMs = activeGateState?.remainingMs ?: pendingConfirmation?.remainingMs
@@ -391,28 +384,49 @@ fun DraggableSyncStatusBarPill(
     val remainingSecsText = effectiveRemainingMs?.let {
         String.format(java.util.Locale.US, "%.1fs", (it.coerceAtLeast(0L) / 1000f))
     }.orEmpty()
+    val effectiveSessionState = visualActivityInput.sessionState
+
+    val latestHasPendingConfirm by rememberUpdatedState(hasActiveGate)
+    val latestOnCancelConfirm by rememberUpdatedState(onCancelPendingConfirmation)
+    val latestOnToggleActivity by rememberUpdatedState(onToggleActivityListening)
+    val latestOnOpenDiagnostics by rememberUpdatedState(onOpenVoiceDiagnostics)
+    val latestEffectiveSessionState by rememberUpdatedState(effectiveSessionState)
+    val latestOnBargeIn by rememberUpdatedState(onBargeInAndResumeListening)
+    val latestOnExplicitStop by rememberUpdatedState(onExplicitStopHandsFree)
+
+    val handleActivityZoneTap: () -> Unit = {
+        if (latestHasPendingConfirm) {
+            latestOnCancelConfirm?.invoke()
+        } else if (latestEffectiveSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS && latestOnBargeIn != null) {
+            latestOnBargeIn?.invoke()
+        } else {
+            latestOnToggleActivity?.invoke()
+        }
+    }
     val activityLabel = when {
         hasActiveGate && isDestructivePending ->
             stringResource(R.string.activity_pill_confirm_cancel_label, remainingSecsText)
         hasActiveGate ->
             stringResource(R.string.activity_pill_cancel_label, remainingSecsText)
-        activityState.phase == com.example.voice.VoiceActivityPhase.LISTENING -> stringResource(R.string.activity_pill_listening)
-        activityState.phase == com.example.voice.VoiceActivityPhase.PAUSED -> stringResource(R.string.activity_pill_paused)
-        activityState.phase == com.example.voice.VoiceActivityPhase.PROCESSING -> stringResource(R.string.activity_pill_processing)
-        activityState.phase == com.example.voice.VoiceActivityPhase.RECONNECTING -> stringResource(R.string.activity_pill_reconnecting)
-        else -> stringResource(R.string.activity_pill_error_offline)
+        effectiveSessionState == com.example.voice.VoiceSessionState.LISTENING ->
+            stringResource(R.string.activity_pill_listening)
+        effectiveSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS ->
+            stringResource(R.string.activity_pill_processing)
+        !activityState.isNetworkConnected ->
+            stringResource(R.string.activity_pill_error_offline)
+        else -> stringResource(R.string.activity_pill_paused)
     }
     val activitySub = if (hasActiveGate) {
         effectiveTargetLabel
     } else {
-        activityState.statusDetail.ifBlank { activityState.phase.description }
+        activityState.statusDetail.ifBlank { effectiveSessionState.description }
     }
     val activityCd = if (hasActiveGate) {
         val cancelCd = stringResource(R.string.activity_pill_cancel_confirm_cd, effectiveTargetLabel)
         val countdownCd = stringResource(R.string.activity_pill_countdown_cd, remainingSecsText)
         "$cancelCd. $countdownCd"
     } else {
-        stringResource(R.string.activity_pill_tap_cd, activityState.phase.label)
+        stringResource(R.string.activity_pill_tap_cd, effectiveSessionState.displayLabel)
     }
 
     val chatThemeColors = com.example.ui.theme.LocalChatThemeColors.current
@@ -422,7 +436,7 @@ fun DraggableSyncStatusBarPill(
         label = "sync_pill_theme_container"
     )
     val pillBorderAccent by animateColorAsState(
-        targetValue = if (activityState.phase == com.example.voice.VoiceActivityPhase.PAUSED && !hasActiveGate) {
+        targetValue = if (effectiveSessionState == com.example.voice.VoiceSessionState.IDLE && !hasActiveGate) {
             chatThemeColors.statusPillBorder
         } else {
             activityColor
@@ -458,7 +472,7 @@ fun DraggableSyncStatusBarPill(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // Guard 2 LEFT ZONE: Strictly tap & long-press ONLY — zero drag modifiers attached
+                // Guard 2 LEFT ZONE: Tap/long-press and swipe-dismiss kept in separate pointerInput blocks (zero drag-reposition modifiers)
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -470,6 +484,40 @@ fun DraggableSyncStatusBarPill(
                             detectTapGestures(
                                 onTap = { handleActivityZoneTap() },
                                 onLongPress = { latestOnOpenDiagnostics?.invoke() }
+                            )
+                        }
+                        .pointerInput(Unit) {
+                            val swipeThresholdPx = with(this) { 36.dp.toPx() }
+                            var dragX = 0f
+                            var dragY = 0f
+                            detectDragGestures(
+                                onDragStart = {
+                                    dragX = 0f
+                                    dragY = 0f
+                                },
+                                onDragEnd = {
+                                    if (!latestHasPendingConfirm &&
+                                        hypot(dragX.toDouble(), dragY.toDouble()) >= swipeThresholdPx
+                                    ) {
+                                        val explicitStop = latestOnExplicitStop
+                                        if (explicitStop != null) {
+                                            explicitStop.invoke()
+                                        } else if (latestEffectiveSessionState != com.example.voice.VoiceSessionState.IDLE) {
+                                            latestOnToggleActivity?.invoke()
+                                        }
+                                    }
+                                    dragX = 0f
+                                    dragY = 0f
+                                },
+                                onDragCancel = {
+                                    dragX = 0f
+                                    dragY = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragX += dragAmount.x
+                                    dragY += dragAmount.y
+                                }
                             )
                         }
                         .semantics(mergeDescendants = true) {

@@ -275,6 +275,46 @@ object HapticFeedbackManager {
         )
     }
 
+    fun triggerUiGestureTick(
+        context: Context,
+        constantKind: HapticConstantKind = HapticConstantKind.CLOCK_TICK,
+        triggerLabel: String = "UI Gesture Tick",
+        view: View? = activeViewRef?.get()
+    ): HapticDispatchRecord? {
+        initContext(context)
+        return dispatchDualLayer(
+            context = context.applicationContext ?: context,
+            view = view,
+            pattern = HapticPatternPreset.CRISP_TICK,
+            lightColor = LightColorChoice.ELECTRIC_CYAN,
+            constantKind = constantKind,
+            triggerLabel = triggerLabel,
+            isPreview = false
+        )
+    }
+
+    fun triggerVoiceGestureFeedback(
+        context: Context,
+        gestureName: String,
+        constantKind: HapticConstantKind = HapticConstantKind.CONFIRM,
+        view: View? = activeViewRef?.get()
+    ): HapticDispatchRecord? {
+        initContext(context)
+        val config = HapticLightPreferenceRepository.configState.value
+        val link = config.generalElementLinks[GeneralHapticElement.VOICE_LISTENING.id]
+        val pattern = HapticPatternPreset.fromId(link?.patternId ?: HapticPatternPreset.CRISP_TICK.id)
+        val color = LightColorChoice.fromId(link?.lightColorId ?: LightColorChoice.ELECTRIC_CYAN.id)
+        return dispatchDualLayer(
+            context = context.applicationContext ?: context,
+            view = view,
+            pattern = pattern,
+            lightColor = color,
+            constantKind = constantKind,
+            triggerLabel = gestureName,
+            isPreview = false
+        )
+    }
+
     @Synchronized
     fun dispatchDualLayer(
         context: Context?,

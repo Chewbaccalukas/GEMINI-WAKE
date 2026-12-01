@@ -2,9 +2,7 @@ package com.example.ui.screens
 
 import com.example.ui.*
 import com.example.ui.components.gemiLightBorder
-import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Context
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -23,6 +21,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,14 +42,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -61,31 +57,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.Workspaces
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
@@ -116,7 +106,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -161,7 +150,6 @@ import com.example.ui.components.ChatImportProgressBanner
 import com.example.ai.ActiveKeyType
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Folder
-import com.example.ui.components.SubtleWakeWordWaveformPill
 import com.example.ui.components.VoiceWaveformVisualizer
 import com.example.ui.components.WakeWordListeningStatusBanner
 import com.example.ui.components.ForceImeSendActionScope
@@ -179,16 +167,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SwapHoriz
-import com.example.ui.components.ChatStopwatchDial
-import com.example.ui.components.ScreenClockCard
-import com.example.ui.components.UsageLimitVsCacheComparisonCard
-import com.example.ui.components.formatTrackedTime
 import com.example.data.model.PromptTemplate
 import com.example.ui.components.BottomBarNetworkStatusIcon
 import com.example.ui.components.CreatePromptDialog
@@ -208,7 +186,6 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.OpenWith
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.ui.text.LinkAnnotation
@@ -235,7 +212,6 @@ import com.example.ui.theme.GemiThemePalette
 import com.example.ui.theme.LocalChatThemeColors
 import com.example.ui.theme.ThemePreferenceRepository
 import com.example.util.AppSettingsManager
-import com.example.util.ChatTextSizeMode
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -316,6 +292,8 @@ fun ChatDetailScreen(
             onStartVoiceRecording()
         }
     },
+    activeVoiceEngineMode: com.example.voice.VoiceEngineMode = com.example.voice.VoiceEngineMode.GEMINI_ORION,
+    onToggleNeuralVoiceDictationMode: (() -> Unit)? = null,
     onSendVoiceRecording: (String) -> Unit = {},
     onCancelVoiceRecording: () -> Unit = {},
     onOpenControlSheet: () -> Unit = {},
@@ -412,6 +390,8 @@ fun ChatDetailScreen(
     onToggleActivityListening: (() -> Unit)? = null,
     onCancelPendingActivityConfirmation: () -> Unit = { viewModel?.cancelPendingDictionaryConfirmation() },
     onOpenVoiceDiagnostics: () -> Unit = {},
+    isTurnWatchdogPromptVisible: Boolean = false,
+    onCancelActiveTurn: () -> Unit = { viewModel?.cancelActiveGenerationTurn() },
     onShareChatAsText: (() -> Unit)? = null
 ) {
 
@@ -419,6 +399,8 @@ fun ChatDetailScreen(
     var fallbackChatOptionsDrawerOpen by remember(chat.id) { mutableStateOf(false) }
     val vmChatOptionsDrawerOpen = viewModel?.isChatOptionsDrawerOpen?.collectAsState()?.value
     val isChatOptionsDrawerOpen = vmChatOptionsDrawerOpen ?: fallbackChatOptionsDrawerOpen
+    val vmTurnWatchdogPromptVisible = viewModel?.isTurnWatchdogPromptVisible?.collectAsStateWithLifecycle()?.value == true
+    val effectiveTurnWatchdogPromptVisible = isTurnWatchdogPromptVisible || vmTurnWatchdogPromptVisible
     val inChatAcousticBanner by com.example.profile.AcousticProfileVaultManager.inChatWarningBanner.collectAsState()
     val localCtxForAcousticBanner = androidx.compose.ui.platform.LocalContext.current
 
@@ -1268,6 +1250,32 @@ fun ChatDetailScreen(
             }
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                androidx.compose.foundation.layout.BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                val isCompactLandscape = com.example.ui.components.isCompactPhoneLandscape(maxWidth, maxHeight)
+                val chatLowPowerMode by AppSettingsManager.lowPowerModeEnabled.collectAsState()
+                val chatView = androidx.compose.ui.platform.LocalView.current
+                val isServiceMicInitializedInChat by com.example.voice.WakeWordVoiceService.isMicrophoneInitialized.collectAsStateWithLifecycle()
+                val isActivelyListeningInChat = (
+                    isWakeWordListening ||
+                        isVoiceRecording ||
+                        isServiceMicInitializedInChat
+                    ) && !isSleepMode
+                val isHandsFreeRadarEnabled = isHandsFreeActive && !isSleepMode
+                val requestHandsFreeRadarToggle = com.example.ui.components.rememberHandsFreeToggleAction(
+                    isHandsFreeModeEnabled = isHandsFreeRadarEnabled,
+                    onSetHandsFreeModeEnabled = { wantEnabled ->
+                        if (wantEnabled && isSleepMode) {
+                            onExitSleepMode()
+                        } else if (viewModel != null) {
+                            viewModel.setHandsFreeModeEnabled(wantEnabled)
+                        } else if (wantEnabled != isHandsFreeActive) {
+                            onToggleHandsFree()
+                        }
+                    }
+                )
+
                 Scaffold(
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     topBar = {
@@ -1279,8 +1287,19 @@ fun ChatDetailScreen(
                         modifier = Modifier.padding(end = 6.dp)
                     ) {
                         IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.testTag("chat_back_button")
+                            onClick = {
+                                com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                                    context = context,
+                                    constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                                    triggerLabel = "Chat Back Navigation",
+                                    view = chatView
+                                )
+                                onBack()
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("chat_back_button")
                         ) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
@@ -1388,48 +1407,9 @@ fun ChatDetailScreen(
                     }
                 },
                 actions = {
-                    val isServiceMicInitializedInChat by com.example.voice.WakeWordVoiceService.isMicrophoneInitialized.collectAsStateWithLifecycle()
-                    val isActivelyListeningInChat = (
-                        isWakeWordListening ||
-                            isVoiceRecording ||
-                            isServiceMicInitializedInChat
-                        ) && !isSleepMode
-                    val isHandsFreeRadarEnabled = isHandsFreeActive && !isSleepMode
-                    val requestHandsFreeRadarToggle = com.example.ui.components.rememberHandsFreeToggleAction(
-                        isHandsFreeModeEnabled = isHandsFreeRadarEnabled,
-                        onSetHandsFreeModeEnabled = { wantEnabled ->
-                            if (wantEnabled && isSleepMode) {
-                                onExitSleepMode()
-                            } else if (viewModel != null) {
-                                viewModel.setHandsFreeModeEnabled(wantEnabled)
-                            } else if (wantEnabled != isHandsFreeActive) {
-                                onToggleHandsFree()
-                            }
-                        }
-                    )
-
                     com.example.ui.components.TopBarClockTrackerDrawerButton()
 
-                    // Compact Hands-Free Radar Toggle Pill with RECORD_AUDIO runtime permission check
-                    com.example.ui.components.TopBarHandsFreeRadarPill(
-                        isActive = isActivelyListeningInChat,
-                        audioRmsDb = audioRmsDb,
-                        isSleepMode = isSleepMode,
-                        isToggleEnabled = isHandsFreeRadarEnabled,
-                        onToggle = {
-                            if (isSleepMode) {
-                                requestHandsFreeRadarToggle(true)
-                            } else {
-                                requestHandsFreeRadarToggle(!isHandsFreeActive)
-                            }
-                        },
-                        testTagPrefix = "chat",
-                        modifier = Modifier
-                            .padding(start = 4.dp)
-                            .widthIn(min = 48.dp, max = 84.dp)
-                    )
-
-                    // Persistent Category Filter Toggle + Icon in Chat Interface Header
+                    // Persistent Category Filter Toggle + Icon in Chat Interface Header (>= 48.dp target)
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = if (!isChatCategoryBarCollapsed) {
@@ -1439,6 +1419,8 @@ fun ChatDetailScreen(
                         },
                         modifier = Modifier
                             .padding(start = 4.dp, end = 2.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(10.dp))
                             .clickable { isChatCategoryBarCollapsed = !isChatCategoryBarCollapsed }
                             .testTag("chat_header_category_filter_toggle")
@@ -1495,7 +1477,10 @@ fun ChatDetailScreen(
                                 isSummaryCardVisible = isSummaryCardExpanded
                             }
                         },
-                        modifier = Modifier.testTag("chat_header_summary_toggle_button")
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("chat_header_summary_toggle_button")
                     ) {
                         Box(contentAlignment = Alignment.TopEnd) {
                             Icon(
@@ -1539,7 +1524,10 @@ fun ChatDetailScreen(
                                 if (nextOpen) adventureDrawerState.open() else adventureDrawerState.close()
                             }
                         },
-                        modifier = Modifier.testTag("chat_header_adventure_drawer_button")
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("chat_header_adventure_drawer_button")
                     ) {
                         Box(contentAlignment = Alignment.TopEnd) {
                             Icon(
@@ -1568,7 +1556,10 @@ fun ChatDetailScreen(
                     if (isSpeaking) {
                         IconButton(
                             onClick = onStopSpeaking,
-                            modifier = Modifier.testTag("stop_speaking_button")
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("stop_speaking_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Stop,
@@ -1579,45 +1570,23 @@ fun ChatDetailScreen(
                     }
 
                 },
+                expandedHeight = if (isCompactLandscape) 52.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
                 )
             )
-                            val effectiveChatActivityState = voiceActivityState
-                                ?: com.example.voice.VoiceActivityStateResolver.resolve(
-                                    isHandsFreeEnabled = isHandsFreeActive,
-                                    isListening = isWakeWordListening || isInChatDictationActive || isVoiceRecording,
-                                    isSleepMode = isSleepMode,
-                                    isProcessing = isGenerating,
-                                    isNetworkConnected = networkState != NetworkConnectionState.OFFLINE,
-                                    audioRmsDb = audioRmsDb
-                                )
-                            val toggleChatActivity: () -> Unit = {
-                                if (onToggleActivityListening != null) {
-                                    onToggleActivityListening()
-                                } else if (viewModel != null) {
-                                    viewModel.toggleActivityListeningPauseResume()
-                                } else {
-                                    onToggleHandsFree()
-                                }
-                            }
-                            if (isImeOpen) {
-                                // Keyboard open: keep single compact strip with >= 48dp drawer button
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                            if (!isCompactLandscape) {
+                                if (isImeOpen) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
-                                            modifier = Modifier.weight(1f, fill = false),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                            horizontalArrangement = Arrangement.Start,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             IconButton(
                                                 onClick = openChatOptionsDrawer,
@@ -1633,48 +1602,18 @@ fun ChatDetailScreen(
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             }
-                                            com.example.ui.components.TopBarVoiceActivityBadge(
-                                                activityState = effectiveChatActivityState,
-                                                onToggleListening = toggleChatActivity,
-                                                onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
-                                                onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
-                                                testTag = "chat_top_bar_voice_activity_badge"
-                                            )
                                         }
-                                        com.example.ui.components.CollapsibleSyncNowPill(
-                                            isFlushing = isCloudSyncFlushing,
-                                            onFlush = onFlushToCloud,
-                                            isKeyboardOpen = true,
-                                            testTag = "chat_top_bar_sync_now_button"
-                                        )
                                     }
+                                } else {
+                                    ChatSecondaryControlsStrip(
+                                        chat = chat,
+                                        accentColor = accentColor,
+                                        isAutoSpeakEnabled = isAutoSpeakEnabled,
+                                        isSleepMode = isSleepMode,
+                                        isNexusTabVisible = isNexusTabVisible,
+                                        onOpenDrawer = openChatOptionsDrawer
+                                    )
                                 }
-                            } else {
-                                ChatSecondaryControlsStrip(
-                                    chat = chat,
-                                    accentColor = accentColor,
-                                    isAutoSpeakEnabled = isAutoSpeakEnabled,
-                                    isSleepMode = isSleepMode,
-                                    isNexusTabVisible = isNexusTabVisible,
-                                    onOpenDrawer = openChatOptionsDrawer,
-                                    trailingVoiceBadge = {
-                                        com.example.ui.components.TopBarVoiceActivityBadge(
-                                            activityState = effectiveChatActivityState,
-                                            onToggleListening = toggleChatActivity,
-                                            onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
-                                            onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
-                                            testTag = "chat_top_bar_voice_activity_badge"
-                                        )
-                                    },
-                                    trailingSyncAction = {
-                                        com.example.ui.components.CollapsibleSyncNowPill(
-                                            isFlushing = isCloudSyncFlushing,
-                                            onFlush = onFlushToCloud,
-                                            isKeyboardOpen = false,
-                                            testTag = "chat_top_bar_sync_now_button"
-                                        )
-                                    }
-                                )
                             }
                         }
                     },
@@ -1711,8 +1650,8 @@ fun ChatDetailScreen(
                     }
                 }
 
-                if (!isImeOpen) {
-                    // Multimodal & Vision Tool Row
+                if (!isImeOpen && !isCompactLandscape) {
+                    // Multimodal & Vision Tool Row (spacious portrait / tablet)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1801,15 +1740,10 @@ fun ChatDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            BottomBarNetworkStatusIcon(
-                                networkState = networkState,
-                                onRefreshNetwork = onRefreshNetwork
-                            )
                             FilledTonalButton(
                                 onClick = {
                                     isInputFloating = false
@@ -1833,6 +1767,168 @@ fun ChatDetailScreen(
                                 )
                             }
                         }
+                    }
+                } else if (isCompactLandscape) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .imePadding(),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        ChatBottomInputBar(
+                            inputText = inputText,
+                            onInputChange = { updated ->
+                                if (updated.text != inputText.text) {
+                                    viewModel?.onComposerManualInputDuringDictation()
+                                }
+                                if (updated.text.length > 4000) {
+                                    viewModel?.stagePastedText(updated.text)
+                                    inputText = TextFieldValue("")
+                                } else {
+                                    inputText = updated
+                                }
+                            },
+                            onSend = {
+                                val rawTyped = inputText.text.trim().ifBlank { draftSpokenText.trim() }
+                                val staged = viewModel?.stagedPastedText?.value
+                                val messageToSend = if (!staged.isNullOrBlank()) {
+                                    if (rawTyped.isNotBlank()) "$rawTyped\n\n```\n$staged\n```" else staged
+                                } else {
+                                    rawTyped
+                                }
+                                val hasMedia = attachedImageUri != null ||
+                                    stagedAttachment != null ||
+                                    (viewModel?.attachedMediaUris?.value?.isNotEmpty() == true)
+                                if ((messageToSend.isNotBlank() || hasMedia || isVoiceRecording) && !isSending && !isGenerating) {
+                                    isSending = true
+                                    inputText = TextFieldValue("")
+                                    viewModel?.clearStagedPastedText()
+                                    onSendMessage(messageToSend)
+                                    isSending = false
+                                }
+                            },
+                            isGenerating = isGenerating,
+                            isSending = isSending,
+                            customPrompts = customPrompts,
+                            showPromptsBar = showPromptsBar,
+                            onTogglePromptsBar = { showPromptsBar = !showPromptsBar },
+                            onSelectPrompt = { prompt ->
+                                val currentText = inputText.text
+                                val newText = if (currentText.isBlank()) prompt.promptText else "$currentText\n${prompt.promptText}"
+                                inputText = TextFieldValue(
+                                    text = newText,
+                                    selection = androidx.compose.ui.text.TextRange(newText.length)
+                                )
+                            },
+                            onOpenCreatePrompt = { showCreatePromptDialog = true },
+                            onDeletePrompt = onDeleteCustomPrompt,
+                            onPickImage = {
+                                attachImagePickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                )
+                            },
+                            onPasteClipboardImage = {
+                                tryPasteImageFromClipboard(true)
+                            },
+                            onTakePhoto = onTakePhoto,
+                            onBrowseFiles = onBrowseFiles,
+                            attachedImageUri = attachedImageUri,
+                            stagedAttachment = stagedAttachment,
+                            onClearStagedAttachment = onClearAttachedImage,
+                            isVoiceRecording = isVoiceRecording,
+                            isInChatDictationActive = isInChatDictationActive,
+                            audioRmsDb = audioRmsDb,
+                            viewModel = viewModel,
+                            onStartVoiceRecording = {
+                                if (viewModel != null) {
+                                    viewModel.onUserTappedInChatMicButton()
+                                } else {
+                                    onToggleInChatDictation()
+                                }
+                            },
+                            onToggleInChatDictation = {
+                                if (viewModel != null) {
+                                    viewModel.onUserTappedInChatMicButton()
+                                } else {
+                                    onToggleInChatDictation()
+                                }
+                            },
+                            onSendVoiceRecording = {
+                                val textToInclude = inputText.text.trim().ifBlank { draftSpokenText.trim() }
+                                if (!isSending) {
+                                    isSending = true
+                                    inputText = TextFieldValue("")
+                                    onSendVoiceRecording(textToInclude)
+                                    isSending = false
+                                }
+                            },
+                            onCancelVoiceRecording = {
+                                inputText = TextFieldValue("")
+                                onCancelVoiceRecording()
+                            },
+                            networkState = networkState,
+                            onRefreshNetwork = onRefreshNetwork,
+                            onUndockToFloating = {
+                                isInputFloating = true
+                                isFloatingCollapsedToDot = false
+                            },
+                            onTextInputFocusChanged = { focused ->
+                                isComposerInputFocused = focused
+                                if (focused) {
+                                    viewModel?.dismissInChatAcousticWarningBanner()
+                                }
+                                onTextInputFocusChanged(focused)
+                            },
+                            hasBufferedSpeech = isDictationScopedToComposer && draftSpokenText.isNotBlank(),
+                            isWakeWordListening = isWakeWordListening,
+                            isHandsFreeActive = isHandsFreeActive,
+                            isSleepMode = isSleepMode,
+                            accentColor = accentColor,
+                            isStagingAttachment = effectiveIsStagingAttachment,
+                            attachmentStagingError = effectiveAttachmentStagingError,
+                            onDismissAttachmentStagingError = onDismissAttachmentStagingError,
+                            inputFocusRequester = composerFocusRequester,
+                            isCompactLandscape = true,
+                            applyNavigationBarInsets = false,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        com.example.ui.components.CompactBottomStatusDock(
+                            networkState = networkState,
+                            onRefreshNetwork = onRefreshNetwork,
+                            isListening = isActivelyListeningInChat,
+                            isHandsFreeActive = isHandsFreeActive,
+                            isSleepMode = isSleepMode,
+                            lowPowerMode = chatLowPowerMode,
+                            audioRmsDb = audioRmsDb,
+                            onStartOrToggleVoice = {
+                                if (isSleepMode) {
+                                    requestHandsFreeRadarToggle(true)
+                                } else {
+                                    requestHandsFreeRadarToggle(!isHandsFreeActive)
+                                }
+                            },
+                            onBargeInVoice = {
+                                if (viewModel != null) {
+                                    viewModel.bargeInTtsAndRearmListening("chat_bottom_dock_barge_in")
+                                } else {
+                                    requestHandsFreeRadarToggle(true)
+                                }
+                            },
+                            onExplicitStopVoice = {
+                                if (viewModel != null) {
+                                    viewModel.explicitStopHandsFreeVoice("chat_bottom_dock_explicit_stop")
+                                } else {
+                                    requestHandsFreeRadarToggle(false)
+                                }
+                            },
+                            onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
+                            onSyncNow = onFlushToCloud,
+                            testTagPrefix = "chat",
+                            fillMaxWidth = false,
+                            applyNavigationBarInsets = false
+                        )
                     }
                 } else {
                     ChatBottomInputBar(
@@ -1947,9 +2043,67 @@ fun ChatDetailScreen(
                         isStagingAttachment = effectiveIsStagingAttachment,
                         attachmentStagingError = effectiveAttachmentStagingError,
                         onDismissAttachmentStagingError = onDismissAttachmentStagingError,
-                        inputFocusRequester = composerFocusRequester
+                        inputFocusRequester = composerFocusRequester,
+                        isCompactLandscape = false,
+                        applyNavigationBarInsets = false
                     )
                 }
+
+                if (!isCompactLandscape || isInputFloating) {
+                    com.example.ui.components.CompactBottomStatusDock(
+                        networkState = networkState,
+                        onRefreshNetwork = onRefreshNetwork,
+                        isListening = isActivelyListeningInChat,
+                        isHandsFreeActive = isHandsFreeActive,
+                        isSleepMode = isSleepMode,
+                        lowPowerMode = chatLowPowerMode,
+                        audioRmsDb = audioRmsDb,
+                        onStartOrToggleVoice = {
+                            if (isSleepMode) {
+                                requestHandsFreeRadarToggle(true)
+                            } else {
+                                requestHandsFreeRadarToggle(!isHandsFreeActive)
+                            }
+                        },
+                        onBargeInVoice = {
+                            if (viewModel != null) {
+                                viewModel.bargeInTtsAndRearmListening("chat_bottom_dock_barge_in")
+                            } else {
+                                requestHandsFreeRadarToggle(true)
+                            }
+                        },
+                        onExplicitStopVoice = {
+                            if (viewModel != null) {
+                                viewModel.explicitStopHandsFreeVoice("chat_bottom_dock_explicit_stop")
+                            } else {
+                                requestHandsFreeRadarToggle(false)
+                            }
+                        },
+                        onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
+                        onSyncNow = onFlushToCloud,
+                        testTagPrefix = "chat",
+                        applyNavigationBarInsets = true
+                    )
+                }
+            }
+        },
+        floatingActionButton = {
+            if (!isInputFloating && !isCompactLandscape) {
+                val isContinuousNeuralMode = isInChatDictationActive &&
+                    activeVoiceEngineMode == com.example.voice.VoiceEngineMode.GEMINI_ORION
+                com.example.ui.components.ChatVsNeuralVoiceDictationFab(
+                    isContinuousNeuralDictationActive = isContinuousNeuralMode,
+                    onToggleMode = {
+                        if (onToggleNeuralVoiceDictationMode != null) {
+                            onToggleNeuralVoiceDictationMode()
+                        } else if (viewModel != null) {
+                            viewModel.toggleStandardChatVsNeuralVoiceDictationMode()
+                        } else {
+                            onToggleInChatDictation()
+                        }
+                    },
+                    compactMode = isImeOpen
+                )
             }
         }
     ) { innerPadding ->
@@ -1986,30 +2140,33 @@ fun ChatDetailScreen(
             Column(
                 modifier = Modifier.fillMaxSize()
             ) {
-            com.example.ui.components.CompactAutoHideChatProfileBar(
-                chats = allChats.ifEmpty { listOf(chat) },
-                tagPrefix = "chat",
-                activeChatIdOverride = chat.id,
-                isScrolling = listState.isScrollInProgress,
-                isTyping = (isComposerInputFocused && inputText.text.isNotEmpty()) || isInChatDictationActive || isVoiceRecording,
-                onSelectProfile = { selectedProfile ->
-                    if (selectedProfile.id != chat.id) {
-                        onSelectChatFromCategoryBar(selectedProfile.id)
+            if (!isCompactLandscape) {
+                com.example.ui.components.CompactAutoHideChatProfileBar(
+                    chats = allChats.ifEmpty { listOf(chat) },
+                    tagPrefix = "chat",
+                    activeChatIdOverride = chat.id,
+                    isScrolling = listState.isScrollInProgress,
+                    isTyping = (isComposerInputFocused && inputText.text.isNotEmpty()) || isInChatDictationActive || isVoiceRecording,
+                    onSelectProfile = { selectedProfile ->
+                        if (selectedProfile.id != chat.id) {
+                            onSelectChatFromCategoryBar(selectedProfile.id)
+                        }
                     }
-                }
-            )
+                )
 
-            com.example.ui.components.TurnBufferGaugeAndFlushBar(
-                metrics = bufferMetrics,
-                onFlushRamBuffer = onFlushRamBuffer,
-                tagPrefix = "chat",
-                onOpenBufferDialog = onOpenBufferBridgeDialog,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-            )
+                com.example.ui.components.TurnBufferGaugeAndFlushBar(
+                    metrics = bufferMetrics,
+                    onFlushRamBuffer = onFlushRamBuffer,
+                    tagPrefix = "chat",
+                    onOpenBufferDialog = onOpenBufferBridgeDialog,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+            }
 
             ChatImportProgressBanner(
                 progressState = importProgressState,
-                onCancelImport = onCancelImport
+                onCancelImport = onCancelImport,
+                onOpenImportedChat = onSelectChatFromCategoryBar
             )
 
             AnimatedVisibility(visible = world3DState.isSplitPaneVisible) {
@@ -2599,6 +2756,43 @@ fun ChatDetailScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
+                if (isCompactLandscape) {
+                    item(key = "chat_compact_landscape_scrollable_header") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp)
+                        ) {
+                            ChatSecondaryControlsStrip(
+                                chat = chat,
+                                accentColor = accentColor,
+                                isAutoSpeakEnabled = isAutoSpeakEnabled,
+                                isSleepMode = isSleepMode,
+                                isNexusTabVisible = isNexusTabVisible,
+                                onOpenDrawer = openChatOptionsDrawer
+                            )
+                            com.example.ui.components.CompactAutoHideChatProfileBar(
+                                chats = allChats.ifEmpty { listOf(chat) },
+                                tagPrefix = "chat",
+                                activeChatIdOverride = chat.id,
+                                isScrolling = listState.isScrollInProgress,
+                                isTyping = (isComposerInputFocused && inputText.text.isNotEmpty()) || isInChatDictationActive || isVoiceRecording,
+                                onSelectProfile = { selectedProfile ->
+                                    if (selectedProfile.id != chat.id) {
+                                        onSelectChatFromCategoryBar(selectedProfile.id)
+                                    }
+                                }
+                            )
+                            com.example.ui.components.TurnBufferGaugeAndFlushBar(
+                                metrics = bufferMetrics,
+                                onFlushRamBuffer = onFlushRamBuffer,
+                                tagPrefix = "chat",
+                                onOpenBufferDialog = onOpenBufferBridgeDialog,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
                 if (hasMoreOlderMessages) {
                     item(key = "load_older_messages_header") {
                         Row(
@@ -2679,13 +2873,16 @@ fun ChatDetailScreen(
                     )
                 }
 
-                // Streaming in-progress message
-                if (streamingText != null) {
+                // Streaming / active generation in-progress turn indicator
+                val activeStreamingDisplayText = streamingText ?: if (isGenerating) "" else null
+                if (activeStreamingDisplayText != null) {
                     item(key = "streaming_in_progress_bubble") {
                         GeminiStreamingBubble(
-                            text = streamingText,
+                            text = activeStreamingDisplayText,
                             accentColor = accentColor,
-                            onOpenLink = onOpenChatLink
+                            onOpenLink = onOpenChatLink,
+                            showWatchdogCancelPrompt = effectiveTurnWatchdogPromptVisible,
+                            onCancelTurn = onCancelActiveTurn
                         )
                     }
                 }
@@ -2838,31 +3035,6 @@ fun ChatDetailScreen(
                 )
             }
 
-            // Persistent Right-Edge Collapsible Category Filter Chip Bar inside Chat Interface
-            com.example.ui.components.CollapsibleSideCategoryFilterBar(
-                selectedCategory = selectedChatCategoryFilter,
-                onSelectCategory = { selectedChatCategoryFilter = it },
-                isCollapsed = isChatCategoryBarCollapsed,
-                onToggleCollapsed = { isChatCategoryBarCollapsed = !isChatCategoryBarCollapsed },
-                chats = allChats,
-                chatCategoryMap = chatCategoryMap,
-                currentChatId = chat.id,
-                currentChatCategory = chatCategory,
-                isInChatInterface = true,
-                onNavigateToChat = { targetId: Long ->
-                    isChatCategoryBarCollapsed = true
-                    onSelectChatFromCategoryBar(targetId)
-                },
-                onReassignCurrentChatCategory = { newCategory: String ->
-                    selectedChatCategoryFilter = newCategory
-                    onReassignChatCategory(newCategory)
-                },
-                testTagPrefix = "chat",
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 2.dp)
-            )
-
             if (world3DState.isFloatingHudVisible) {
                 com.example.game.world3d.FloatingAdventureCameraController(
                     worldState = world3DState,
@@ -2876,6 +3048,33 @@ fun ChatDetailScreen(
             }
         }
     }
+
+                // Persistent Right-Edge Collapsible + Vertically Draggable Category Filter Chip Bar inside Chat Interface
+                // Placed in full-screen BoxWithConstraints so it shares exact safe bounds & collision resolution with NexusWorkspaceOverlay
+                com.example.ui.components.CollapsibleSideCategoryFilterBar(
+                    selectedCategory = selectedChatCategoryFilter,
+                    onSelectCategory = { selectedChatCategoryFilter = it },
+                    isCollapsed = isChatCategoryBarCollapsed,
+                    onToggleCollapsed = { isChatCategoryBarCollapsed = !isChatCategoryBarCollapsed },
+                    chats = allChats,
+                    chatCategoryMap = chatCategoryMap,
+                    currentChatId = chat.id,
+                    currentChatCategory = chatCategory,
+                    isInChatInterface = true,
+                    onNavigateToChat = { targetId: Long ->
+                        isChatCategoryBarCollapsed = true
+                        onSelectChatFromCategoryBar(targetId)
+                    },
+                    onReassignCurrentChatCategory = { newCategory: String ->
+                        selectedChatCategoryFilter = newCategory
+                        onReassignChatCategory(newCategory)
+                    },
+                    testTagPrefix = "chat",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(end = 2.dp)
+                )
+                }
             }
         }
     }
@@ -3973,7 +4172,9 @@ fun LinkifiedMessageText(
 fun GeminiStreamingBubble(
     text: String,
     accentColor: Color = Color(0xFF38BDF8),
-    onOpenLink: (String, String?) -> Unit = { _, _ -> }
+    onOpenLink: (String, String?) -> Unit = { _, _ -> },
+    showWatchdogCancelPrompt: Boolean = false,
+    onCancelTurn: () -> Unit = {}
 ) {
     val textSizeMode by AppSettingsManager.chatTextSizeMode.collectAsState()
     val extendedColors = com.example.ui.theme.LocalGemiExtendedColors.current
@@ -4015,36 +4216,81 @@ fun GeminiStreamingBubble(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 DisableSelection {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .height(11.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(accentColor.copy(alpha = alpha))
-                        )
-                        Text(
-                            text = stringResource(R.string.chat_sender_gemi_label),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = textSizeMode.headerFontSizeSp.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = accentColor
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(accentColor.copy(alpha = alpha))
-                        )
-                        Text(
-                            text = "Gemini is replying...",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = accentColor.copy(alpha = 0.85f)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(11.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(accentColor.copy(alpha = alpha))
+                            )
+                            Text(
+                                text = stringResource(R.string.chat_sender_gemi_label),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = textSizeMode.headerFontSizeSp.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = accentColor
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(accentColor.copy(alpha = alpha))
+                            )
+                            Text(
+                                text = "Gemini is replying...",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = accentColor.copy(alpha = 0.85f)
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = showWatchdogCancelPrompt,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            Surface(
+                                onClick = onCancelTurn,
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF0A0D12),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = Color(0xFF00E5FF).copy(alpha = 0.72f)
+                                ),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("active_turn_watchdog_cancel_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Stop,
+                                        contentDescription = stringResource(R.string.active_turn_watchdog_cancel_cd),
+                                        tint = Color(0xFF00E5FF),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.active_turn_watchdog_cancel_label),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color(0xFF00E5FF),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 if (text.isNotBlank()) {
@@ -4113,7 +4359,10 @@ fun ChatBottomInputBar(
     isStagingAttachment: Boolean = false,
     attachmentStagingError: String? = null,
     onDismissAttachmentStagingError: () -> Unit = {},
-    inputFocusRequester: FocusRequester = remember { FocusRequester() }
+    inputFocusRequester: FocusRequester = remember { FocusRequester() },
+    isCompactLandscape: Boolean = false,
+    applyNavigationBarInsets: Boolean = true,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val activeAttachedMediaUris = viewModel?.attachedMediaUris?.collectAsState()?.value ?: emptyList()
@@ -4121,11 +4370,10 @@ fun ChatBottomInputBar(
     val resolvedAccentColor = accentColor ?: MaterialTheme.colorScheme.primary
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .wrapContentHeight()
-            .navigationBarsPadding()
-            .imePadding()
+            .then(if (applyNavigationBarInsets) Modifier.navigationBarsPadding().imePadding() else Modifier)
             .gemiLightBorder(
                 surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.CHAT_COMPOSER,
                 cornerRadius = 16.dp
@@ -4138,10 +4386,11 @@ fun ChatBottomInputBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .wrapContentHeight()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 10.dp, vertical = if (isCompactLandscape) 4.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 4.dp else 6.dp)
         ) {
-            // Compact Top Utility Strip: Network Status Icon + Secondary Quick Actions (Options, Photo Picker, Paste Image, Float Input)
+            if (!isCompactLandscape) {
+            // Compact Top Utility Strip: Secondary Quick Actions (Options, Photo Picker, Paste Image, Float Input)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4149,11 +4398,13 @@ fun ChatBottomInputBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BottomBarNetworkStatusIcon(
-                    networkState = networkState,
-                    onRefreshNetwork = onRefreshNetwork
-                )
-                Spacer(modifier = Modifier.width(6.dp))
+                if (applyNavigationBarInsets) {
+                    BottomBarNetworkStatusIcon(
+                        networkState = networkState,
+                        onRefreshNetwork = onRefreshNetwork
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
                 Row(
                     modifier = Modifier
                         .weight(1f, fill = false)
@@ -4296,6 +4547,7 @@ fun ChatBottomInputBar(
                         }
                     }
                 }
+            }
             }
 
             // Attachment Staging Progress Indicator
@@ -4669,9 +4921,10 @@ fun ChatBottomInputBar(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (isVideo) {
-                                        if (videoThumb != null) {
+                                        val thumbBitmap = videoThumb
+                                        if (thumbBitmap != null) {
                                             Image(
-                                                bitmap = videoThumb!!.asImageBitmap(),
+                                                bitmap = thumbBitmap.asImageBitmap(),
                                                 contentDescription = "Video attachment preview",
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
@@ -4937,8 +5190,8 @@ fun ChatBottomInputBar(
 
                     val stagedPastedTextState by (viewModel?.stagedPastedText?.collectAsState()
                         ?: remember { mutableStateOf<String?>(null) })
-                    if (!stagedPastedTextState.isNullOrBlank()) {
-                        val stagedText = stagedPastedTextState!!
+                    val stagedText = stagedPastedTextState
+                    if (!stagedText.isNullOrBlank()) {
                         val charCount = stagedText.length
                         val lineCount = stagedText.lines().size
                         val kChars = String.format(java.util.Locale.US, "%.1fk", charCount / 1000f)
@@ -5080,7 +5333,7 @@ fun ChatBottomInputBar(
                                 modifier = Modifier
                                     .weight(1f)
                                     .widthIn(min = 120.dp)
-                                    .heightIn(min = 48.dp, max = 160.dp)
+                                    .heightIn(min = 48.dp, max = if (isCompactLandscape) 84.dp else 160.dp)
                                     .focusRequester(inputFocusRequester)
                                     .handleEnterToSend(
                                         canSend = { !isSending && !isGenerating },
@@ -5095,7 +5348,7 @@ fun ChatBottomInputBar(
                                     .testTag("chat_input_textfield"),
                                 shape = RoundedCornerShape(24.dp),
                                 singleLine = false,
-                                maxLines = 6,
+                                maxLines = if (isCompactLandscape) 2 else 6,
                                 keyboardOptions = KeyboardOptions(
                                     imeAction = ImeAction.Send,
                                     autoCorrectEnabled = false

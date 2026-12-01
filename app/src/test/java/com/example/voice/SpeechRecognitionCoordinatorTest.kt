@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,6 +32,11 @@ class SpeechRecognitionCoordinatorTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        WakeWordVoiceService.onAudioFocusOwnershipChangedCallback = null
+        WakeWordVoiceService.onResumePassiveCoordinatorListeningCallback = null
+        WakeWordVoiceService.onServiceListeningStateChangedCallback = null
+        WakeWordVoiceService.onDiagnosticTraceCallback = null
+        WakeWordVoiceService.onWakeWordDetectedCallback = null
         WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs = 0L
         WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs = 0L
         WakeWordVoiceService.isUiDictationHandoffActive = false
@@ -44,6 +50,29 @@ class SpeechRecognitionCoordinatorTest {
         WakeWordVoiceService.setBatterySaverPaused(false)
         WakeWordVoiceService.setIntentionallyPaused(false)
         WakeWordVoiceService.clearInputFocusPaused()
+        AudioStateMediator.resetForTest()
+        WakeWordVoiceService.abandonExclusiveAudioFocus(
+            context = context,
+            reason = "explicit_test_setup",
+            forceStopOrCall = true
+        )
+        WakeWordVoiceService.setExclusiveAudioFocusState(false)
+    }
+
+    @After
+    fun tearDown() {
+        AudioStateMediator.resetForTest()
+        WakeWordVoiceService.abandonExclusiveAudioFocus(
+            context = context,
+            reason = "explicit_test_teardown",
+            forceStopOrCall = true
+        )
+        WakeWordVoiceService.setExclusiveAudioFocusState(false)
+        WakeWordVoiceService.onAudioFocusOwnershipChangedCallback = null
+        WakeWordVoiceService.onResumePassiveCoordinatorListeningCallback = null
+        WakeWordVoiceService.onServiceListeningStateChangedCallback = null
+        WakeWordVoiceService.onDiagnosticTraceCallback = null
+        WakeWordVoiceService.onWakeWordDetectedCallback = null
     }
 
     @Test
@@ -385,7 +414,7 @@ class SpeechRecognitionCoordinatorTest {
     }
 
     @Test
-    fun setWindowFocused_whenTrueAndHandsFreeEnabledAndNotProcessing_clearsIntentionallyPausedAndRearms() = runTest {
+    fun phaseA_uiAndWindowFocusChangesNeverPauseOrRecreateCoordinator() = runTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
 
@@ -396,88 +425,17 @@ class SpeechRecognitionCoordinatorTest {
             isContinuousModeEnabled = { true }
         )
 
-        // When hands-free is active, losing window focus sets isTransientFocusLoss = true without setting isIntentionallyPaused
-        coordinator.setWindowFocused(false)
-        assertTrue(coordinator.isTransientFocusLoss)
-        assertFalse(coordinator.isIntentionallyPaused)
-        assertTrue(
-            coordinator.traceHistory.value.any { it.contains("focused=false isTransientFocusLoss=true") }
-        )
-
-        // Simulate a stale background pause
-        coordinator.setIntentionallyPaused(true)
-        assertTrue(coordinator.isIntentionallyPaused)
-
-        // Re-focus window while hands-free is enabled and not processing a command
-        coordinator.setWindowFocused(true)
-        // Verify isTransientFocusLoss is IMMEDIATELY reset to false before the 150ms re-arm job executes
-        assertFalse(
-            "setWindowFocused(true) must immediately reset isTransientFocusLoss = false before scheduling the 150ms re-arm job",
-            coordinator.isTransientFocusLoss
-        )
-        assertTrue(
-            coordinator.traceHistory.value.any { it.contains("focused=true isTransientFocusLoss=false debounceMs=150") }
-        )
-
-        testScheduler.advanceTimeBy(SpeechRecognitionCoordinator.WINDOW_FOCUS_DEBOUNCE_MS + 100L)
-
-        assertFalse(coordinator.isTransientFocusLoss)
-        assertFalse(
-            "setWindowFocused(true) must force isIntentionallyPaused = false when hands-free is active and not processing",
-            coordinator.isIntentionallyPaused
-        )
-        assertTrue(
-            coordinator.traceHistory.value.any { it.contains("SET_WINDOW_FOCUSED_REARM") }
-        )
-    }
-
-    @Test
-    fun onErrorClient_whenIsTransientFocusLossTrue_returnsImmediatelyWithoutRecreatingOrQueueingRestart() = runTest {
-        val testDispatcher = StandardTestDispatcher(testScheduler)
-        val scope = TestScope(testDispatcher)
-
-        val coordinator = SpeechRecognitionCoordinator(
-            context = context,
-            scope = scope,
-            mainDispatcher = testDispatcher,
-            isContinuousModeEnabled = { true }
-        )
-
-        // Queue a pending restart first, then lose window focus
-        coordinator.scheduleDebouncedRestart(delayMs = 500L)
-        assertTrue(coordinator.hasPendingRestart)
-
-        coordinator.setWindowFocused(false)
-        assertTrue(coordinator.isTransientFocusLoss)
-        assertFalse(
-            "Losing window focus must immediately cancel any pending restartJob",
-            coordinator.hasPendingRestart
-        )
-
+        // Under Phase A, window focus is completely decoupled from audio lifecycle:
+        // losing or regaining UI focus never forces intentional pause or recreates SpeechRecognizer.
+        coordinator.setIntentionallyPaused(false)
         val initialRecreations = coordinator.recognizerRecreationCount
+        assertFalse(coordinator.shouldAbortListening())
+        assertEquals(initialRecreations, coordinator.recognizerRecreationCount)
 
-        // Fire 20 consecutive ERROR_CLIENT callbacks while isTransientFocusLoss == true
-        repeat(20) {
-            coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_CLIENT)
-        }
-
-        assertEquals(
-            "onError(ERROR_CLIENT) must NEVER recreate SpeechRecognizer while isTransientFocusLoss is true",
-            initialRecreations,
-            coordinator.recognizerRecreationCount
-        )
-        assertFalse(
-            "onError(ERROR_CLIENT) must NEVER queue a restart while isTransientFocusLoss is true",
-            coordinator.hasPendingRestart
-        )
-
-        // Also verify WakeWordManager hard-kills onError(ERROR_CLIENT) during transient focus loss
-        val wakeManager = WakeWordManager(context)
-        wakeManager.setWindowFocused(false)
-        assertTrue(wakeManager.isTransientFocusLoss)
-        wakeManager.onError(SpeechRecognizer.ERROR_CLIENT)
-        assertTrue(wakeManager.isTransientFocusLoss)
-        wakeManager.destroy()
+        // ERROR_CLIENT while continuous mode is active recovers without transient-focus skip
+        coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_CLIENT)
+        assertTrue(coordinator.hasPendingRestart)
+        coordinator.destroy()
     }
 
     @Test
@@ -489,24 +447,26 @@ class SpeechRecognitionCoordinatorTest {
         val coordinator = viewModel.speechRecognitionCoordinator
         val wakeManager = viewModel.wakeWordManager
 
-        // Trigger wake word with a spoken prompt routing to chat
-        wakeManager.onKeywordHit("Gemini", initialQuery = "what is the weather today")
+        try {
+            // Trigger wake word with a spoken prompt routing to chat
+            wakeManager.onKeywordHit("Gemini", initialQuery = "what is the weather today")
 
-        assertFalse(
-            "SpeechRecognitionCoordinator must NOT be listening after wake word handoff",
-            coordinator.isListening.value
-        )
-        assertFalse(
-            "SpeechRecognitionCoordinator must NOT have a pending restart during wake query processing",
-            coordinator.hasPendingRestart
-        )
-        assertFalse(
-            "WakeWordManager must release exclusive audio focus before Gemini / TTS begins",
-            wakeManager.hasAudioFocus.value
-        )
-        assertEquals(0, wakeManager.activeAudioRecordCount)
-
-        viewModel.cleanShutdown(null)
+            assertFalse(
+                "SpeechRecognitionCoordinator must NOT be listening after wake word handoff",
+                coordinator.isListening.value
+            )
+            assertFalse(
+                "SpeechRecognitionCoordinator must NOT have a pending restart during wake query processing",
+                coordinator.hasPendingRestart
+            )
+            assertFalse(
+                "WakeWordManager must release exclusive audio focus before Gemini / TTS begins",
+                wakeManager.hasAudioFocus.value
+            )
+            assertEquals(0, wakeManager.activeAudioRecordCount)
+        } finally {
+            viewModel.cleanShutdown(null)
+        }
     }
 
     @Test
@@ -648,7 +608,8 @@ class SpeechRecognitionCoordinatorTest {
         )
         assertFalse(coordinator.hasActiveRecognizerInstance)
 
-        // 2. Backgrounding the app must also call SpeechRecognizer.destroy() and release the Processing Mutex
+        // 2. Under Phase A single-engine pipeline, backgrounding preserves continuous service listening (no teardown to legacy spotter),
+        //    while cleanShutdown() / explicit stop destroys the coordinator and releases the Processing Mutex.
         viewModel.resetHandsFreeToggleDebounceForTest()
         viewModel.toggleHandsFreeVoice(enabled = true)
         coordinator.setProcessingState(true)
@@ -656,28 +617,35 @@ class SpeechRecognitionCoordinatorTest {
         val destroyCountBeforeBg = coordinator.destroyCount
 
         viewModel.onAppBackgrounded()
-        assertTrue(
-            "Backgrounding the app must call SpeechRecognizer.destroy()",
-            coordinator.destroyCount > destroyCountBeforeBg
+        assertEquals(
+            "Phase A single-engine pipeline must NOT destroy coordinator on app backgrounding while Hands-Free is active",
+            destroyCountBeforeBg,
+            coordinator.destroyCount
         )
-        assertFalse(
-            "Backgrounding the app must release the Processing Mutex (isProcessing = false)",
-            coordinator.isProcessing
-        )
-        assertFalse(coordinator.hasActiveRecognizerInstance)
+        assertFalse(WakeWordVoiceService.isMainActivityInForeground)
         assertTrue(
             "Backgrounding must preserve isHandsFreeActive = true",
             viewModel.isHandsFreeActive.value
         )
 
         viewModel.cleanShutdown(null)
+        assertTrue(
+            "cleanShutdown must call SpeechRecognizer.destroy()",
+            coordinator.destroyCount > destroyCountBeforeBg
+        )
+        assertFalse(
+            "cleanShutdown must release the Processing Mutex (isProcessing = false)",
+            coordinator.isProcessing
+        )
+        assertFalse(coordinator.hasActiveRecognizerInstance)
     }
 
     @Test
     fun ttsSpeak_synchronouslyReleasesWakeWordVoiceServiceAndRearmsAfter500msDebounce() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-        assertEquals(500L, TextToSpeechManager.ACOUSTIC_SETTLING_DELAY_MS)
+        assertEquals(300L, TextToSpeechManager.ACOUSTIC_SETTLING_DELAY_MS)
+        assertEquals(200L, AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS)
 
         var settledCount = 0
         val ttsManager = TextToSpeechManager(
@@ -705,36 +673,36 @@ class SpeechRecognitionCoordinatorTest {
         assertTrue(WakeWordVoiceService.isIntentionallyPaused)
         assertFalse(WakeWordVoiceService.isMicrophoneInitialized.value)
 
-        // 2. Simulate UtteranceProgressListener.onStart -> onDone and verify 500ms debounced delay
+        // 2. Simulate UtteranceProgressListener.onStart -> onDone and verify Phase A 200ms acoustic debounce
         ttsManager.utteranceProgressListener.onStart("utt_1")
         assertTrue(ttsManager.isSpeaking.value)
         WakeWordVoiceService.setIntentionallyPaused(true)
 
         ttsManager.utteranceProgressListener.onDone("utt_1")
-        // At 300ms (< 500ms), must NOT have re-armed yet
-        advanceTimeBy(300L)
+        // At 100ms (< 200ms), must NOT have re-armed yet
+        advanceTimeBy(100L)
         runCurrent()
         assertEquals(0, settledCount)
         assertTrue(WakeWordVoiceService.isIntentionallyPaused)
 
-        // After 500ms total, WakeWordVoiceService is re-armed and onPlaybackSettledAndReadyToListen fires
-        advanceTimeBy(250L)
+        // After 200ms total, WakeWordVoiceService is re-armed and onPlaybackSettledAndReadyToListen fires
+        advanceTimeBy(150L)
         runCurrent()
         assertTrue(settledCount >= 1)
         assertFalse(
-            "After 500ms onDone debounce, WakeWordVoiceService must be unpaused",
+            "After 200ms onDone debounce, WakeWordVoiceService must be unpaused",
             WakeWordVoiceService.isIntentionallyPaused
         )
 
-        // 3. Verify onStop also enforces the 500ms debounced re-arming
+        // 3. Verify onStop also enforces the Phase A 200ms debounced re-arming
         val settledBeforeStop = settledCount
         ttsManager.utteranceProgressListener.onStart("utt_2")
         WakeWordVoiceService.setIntentionallyPaused(true)
         ttsManager.utteranceProgressListener.onStop("utt_2", true)
-        advanceTimeBy(300L)
+        advanceTimeBy(100L)
         runCurrent()
         assertEquals(settledBeforeStop, settledCount)
-        advanceTimeBy(250L)
+        advanceTimeBy(150L)
         runCurrent()
         assertEquals(settledBeforeStop + 1, settledCount)
         assertFalse(WakeWordVoiceService.isIntentionallyPaused)
@@ -1017,7 +985,8 @@ class SpeechRecognitionCoordinatorTest {
 
             // 2. Verify AudioFocus request, abandon, and callback logs include exact OS response names
             service.requestExclusiveAudioFocus()
-            service.abandonExclusiveAudioFocus()
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(150))
+            service.abandonExclusiveAudioFocus(reason = "explicit_stop", forceStopOrCall = true)
             viewModel.speechRecognitionCoordinator.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
             viewModel.speechRecognitionCoordinator.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN)
 
@@ -1041,27 +1010,42 @@ class SpeechRecognitionCoordinatorTest {
                 }
             )
 
-            // 3. Verify createRecognizerIntent & configureRecognizerIntent dump exact 3000ms/5000ms/3000ms EOU silence extras
+            // 3. Verify createRecognizerIntent & configureRecognizerIntent dump Phase A conversational VAD (1800ms/2000ms/3000ms)
+            //    and dictation (5500ms/6500ms/3000ms) EOU silence extras
             val coordIntent = viewModel.speechRecognitionCoordinator.createRecognizerIntent()
             assertEquals(
-                3000L,
+                com.example.voice.AudioStateMediator.CONVERSATIONAL_VAD_SILENCE_MS,
                 coordIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
             )
             assertEquals(
-                5000L,
+                2000L,
                 coordIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
             )
             assertEquals(
                 3000L,
                 coordIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, -1L)
             )
+            val dictationCoordIntent = viewModel.speechRecognitionCoordinator.createRecognizerIntent(forDictation = true)
+            assertEquals(
+                5500L,
+                dictationCoordIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
+            )
+            assertEquals(
+                6500L,
+                dictationCoordIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
+            )
             val intentTraces = viewModel.speechTraceHistory.value
             assertTrue(
-                "Expected stage=RECOGNIZER_INTENT_CONFIGURED with 5000ms complete & 3000ms possibly-complete/min-length silence values in [SR-Trace]",
+                "Expected stage=RECOGNIZER_INTENT_CONFIGURED with 2000ms complete & 1800ms possibly-complete VAD values and 6500ms/5500ms dictation values in [SR-Trace]",
                 intentTraces.any {
                     it.contains("stage=RECOGNIZER_INTENT_CONFIGURED") &&
-                        it.contains("EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS=5000ms") &&
-                        it.contains("EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS=3000ms") &&
+                        it.contains("EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS=2000ms") &&
+                        it.contains("EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS=1800ms") &&
+                        it.contains("EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS=3000ms")
+                } && intentTraces.any {
+                    it.contains("stage=RECOGNIZER_INTENT_CONFIGURED") &&
+                        it.contains("EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS=6500ms") &&
+                        it.contains("EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS=5500ms") &&
                         it.contains("EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS=3000ms")
                 }
             )
@@ -2103,12 +2087,10 @@ class SpeechRecognitionCoordinatorTest {
                 rawTranscript = "Hey Gemini open note 20 session"
             )
             WakeWordVoiceService.isMainActivityInForeground = false
-            WakeWordVoiceService.isWindowFocusedGlobal = false
             val sentIntent = try {
                 WakeWordVoiceService.launchChatActivityFromBackgroundService(app, detection)
             } finally {
                 WakeWordVoiceService.isMainActivityInForeground = true
-                WakeWordVoiceService.isWindowFocusedGlobal = true
             }
             assertEquals(requiredFlags, sentIntent.flags and requiredFlags)
             assertTrue(
@@ -2862,7 +2844,6 @@ class SpeechRecognitionCoordinatorTest {
                 // drain prior started activity records
             }
             WakeWordVoiceService.isMainActivityInForeground = true
-            WakeWordVoiceService.isWindowFocusedGlobal = true
             val sendCountBefore = WakeWordVoiceService.backgroundPendingIntentSendCount
             val detection = WakeWordDetectionResult(
                 wakeWord = com.example.data.model.WakeWord(
@@ -3076,17 +3057,22 @@ class SpeechRecognitionCoordinatorTest {
                 prefs.getLong(com.example.ui.MainViewModel.KEY_PERSISTED_ACTIVE_CHAT_ID, -1L)
             )
 
-            // 2. Passive wake-word listening must use silent PCM spotter (not SpeechRecognizer silence_timeout_loop)
+            // 2. Phase A single-engine hands-free mode enters VoiceSessionState.LISTENING without any background AudioRecord wake polling loop
             coldStartViewModel.resetHandsFreeToggleDebounceForTest()
             coldStartViewModel.toggleHandsFreeVoice(enabled = true)
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            assertFalse(
-                "Passive wake-word listening must NOT start SpeechRecognizer in a dinging silence_timeout_loop",
-                coldStartViewModel.speechRecognitionCoordinator.isListening.value
+            assertTrue(
+                "Toggling hands-free ON must activate hands-free conversational persistence",
+                coldStartViewModel.isHandsFreeActive.value
+            )
+            assertEquals(
+                "Toggling hands-free ON must transition 3-state Voice FSM to LISTENING",
+                VoiceSessionState.LISTENING,
+                AudioStateMediator.voiceSessionState.value
             )
             assertFalse(
-                "Passive wake-word listening must keep extSrActive = false so silent PCM spotter runs",
-                WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+                "Phase A single-engine pipeline must never start a background AudioRecord wake polling loop",
+                WakeWordVoiceService.isMicrophoneInitialized.value
             )
 
             // 3. Turn Hands-Free OFF with 0s single-turn silence threshold, then tap in-chat mic button -> single-turn dictation must NOT set isPassiveWakeSessionActive
@@ -3146,8 +3132,8 @@ class SpeechRecognitionCoordinatorTest {
             manifestXml.contains("android.permission.FOREGROUND_SERVICE_DATA_SYNC")
         )
 
-        // 2. Verify WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously abandons exclusive audio focus
-        //    even after setting isExternalSpeechRecognizerActive = true
+        // 2. Verify Phase A single-engine AudioFocus mutex: internal UI mic handoff releases AudioRecord while retaining
+        //    AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE across same-process handoffs (<100ms protected), abandoning only on explicit_stop
         val serviceController = org.robolectric.Robolectric.buildService(WakeWordVoiceService::class.java)
         val service = serviceController.create().get()
         try {
@@ -3157,8 +3143,15 @@ class SpeechRecognitionCoordinatorTest {
                 WakeWordVoiceService.hasExclusiveAudioFocus.value
             )
             WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("ui_mic_dictation_handoff")
+            assertFalse(WakeWordVoiceService.isMicrophoneInitialized.value)
+            assertTrue(
+                "Phase A mutex must retain AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE across internal UI mic handoff",
+                WakeWordVoiceService.hasExclusiveAudioFocus.value
+            )
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(150))
+            service.abandonExclusiveAudioFocus(reason = "explicit_stop", forceStopOrCall = true)
             assertFalse(
-                "WakeWordVoiceService must abandon AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE during UI mic handoff even while extSrActive=true",
+                "WakeWordVoiceService must abandon AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE after >=100ms explicit_stop",
                 WakeWordVoiceService.hasExclusiveAudioFocus.value
             )
         } finally {
@@ -3185,7 +3178,6 @@ class SpeechRecognitionCoordinatorTest {
             },
             onDictationModeExited = { exitedDictationCount++ }
         )
-        coordinator.setWindowFocused(true)
         coordinator.setInChatDictationMode(true)
         coordinator.recognitionListener.onReadyForSpeech(Bundle())
         assertTrue(coordinator.isListening.value)
@@ -3196,6 +3188,7 @@ class SpeechRecognitionCoordinatorTest {
         coordinator.recognitionListener.onPartialResults(partialBundle)
         simulatedClockMs += SpeechRecognitionCoordinator.TRAILING_SILENCE_DEBOUNCE_MS + 50L
         testScheduler.advanceTimeBy(SpeechRecognitionCoordinator.TRAILING_SILENCE_DEBOUNCE_MS + 50L)
+        coordinator.recognitionListener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
         testScheduler.runCurrent()
 
         assertEquals("Partial silence finalize should dispatch once", listOf("hello galaxy note twenty"), dispatchedFinals)
@@ -3712,14 +3705,14 @@ class SpeechRecognitionCoordinatorTest {
             onDiagnosticTrace = { stage, details -> traces.add(stage to details) }
         )
 
-        // 1. Verify Dictation Silence Grace Period (4500L / 6500L in dictation mode vs 3000L / 5000L in passive mode)
+        // 1. Verify Dictation Silence Grace Period (5500L / 6500L in dictation mode vs 1800L / 2000L Phase A VAD in conversational mode)
         val passiveIntent = coordinator.createRecognizerIntent(forDictation = false)
         assertEquals(
-            3000L,
+            com.example.voice.AudioStateMediator.CONVERSATIONAL_VAD_SILENCE_MS,
             passiveIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
         )
         assertEquals(
-            5000L,
+            2000L,
             passiveIntent.getLongExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, -1L)
         )
 
@@ -3773,12 +3766,15 @@ class SpeechRecognitionCoordinatorTest {
             "Must log CB_ON_ERROR_CLIENT_DICTATION_RECOVERY",
             traces.any { it.first == "CB_ON_ERROR_CLIENT_DICTATION_RECOVERY" }
         )
-        assertEquals("PCM spotter handoff should wait for 500ms cooldown", 0, pcmSpotterFallbackCount)
+        assertEquals("Phase A single-engine pipeline must NOT invoke legacy PCM spotter fallback before cooldown", 0, pcmSpotterFallbackCount)
+        assertTrue("500ms dictation cooldown restart must be pending", coordinator.hasPendingRestart)
 
-        // Advance 500ms cooldown and verify handoff to passive PCM spotter monitoring
+        // Advance 500ms cooldown and verify single-engine SpeechRecognitionCoordinator restarts directly (no PCM spotter handoff)
         advanceTimeBy(500L)
         runCurrent()
-        assertEquals("PCM spotter handoff must fire once after 500ms cooldown", 1, pcmSpotterFallbackCount)
+        assertEquals("Phase A single-engine pipeline must keep PCM spotter fallback at 0 after 500ms cooldown", 0, pcmSpotterFallbackCount)
+        assertFalse("500ms cooldown restart job should have executed", coordinator.hasPendingRestart)
+        assertFalse("processing must remain false after 500ms cooldown restart", coordinator.isProcessing)
 
         // 3. Verify CUSTOM_WAKE_WORD_CONFIGURED deduplication across repeated calls
         WakeWordVoiceService.resetCustomWakeWordDedupCache()
@@ -4040,8 +4036,8 @@ class SpeechRecognitionCoordinatorTest {
         )
 
         try {
-            assertEquals(69, com.example.BuildConfig.VERSION_CODE)
-            assertEquals("69.0", com.example.BuildConfig.VERSION_NAME)
+            assertEquals(70, com.example.BuildConfig.VERSION_CODE)
+            assertEquals("70.0", com.example.BuildConfig.VERSION_NAME)
 
             // 1. Queue both SCHEDULE_RESTART_QUEUED and WAKE_TO_DICTATION_HANDOFF_DEFERRED
             com.example.util.AppSettingsManager.setVoiceResponseDelayMs(context, 220L)
@@ -4160,10 +4156,8 @@ class SpeechRecognitionCoordinatorTest {
             assertTrue(coordinator.isListening.value)
             assertEquals(SpeechRecognitionCoordinator.SpeechLoopUiState.PASSIVE_LISTENING, coordinator.computeCurrentSpeechLoopUiState())
 
-            // Simulate transient Bluetooth system toast stealing window focus right as SCO disconnects (state=0)
+            // Simulate transient Bluetooth system toast right as SCO disconnects (state=0)
             windowFocused = false
-            coordinator.setWindowFocused(false)
-            assertTrue(coordinator.isTransientFocusLoss)
 
             val recreationsBeforeSco = coordinator.recognizerRecreationCount
             coordinator.handleAudioRouteChanged("ACTION_SCO_AUDIO_STATE_UPDATED(state=0)")
@@ -4209,7 +4203,6 @@ class SpeechRecognitionCoordinatorTest {
             // Verify Fix 2c: SERVICE_RESUMED_AFTER_UI_MIC sets allowServiceRestart=true and resumes startListening()
             // whenever loopState == PASSIVE_LISTENING && !isIntentionallyPaused && !isSleepMode && !listening
             windowFocused = true
-            coordinator.setWindowFocused(true)
             coordinator.stopListening(markIntentionallyPaused = false)
             assertFalse(coordinator.isListening.value)
             assertFalse(coordinator.isIntentionallyPaused)
@@ -4270,8 +4263,8 @@ class SpeechRecognitionCoordinatorTest {
     @Test
     @org.robolectric.annotation.Config(qualifiers = "w800dp-h1280dp-xhdpi")
     fun v50_wakeWordSettingsScreenAndSettingsDeduplication_preservesDeterministicRoutingAndVersion50() = runTest {
-        assertEquals(69, com.example.BuildConfig.VERSION_CODE)
-        assertEquals("69.0", com.example.BuildConfig.VERSION_NAME)
+        assertEquals(70, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("70.0", com.example.BuildConfig.VERSION_NAME)
 
         // 1. Single-source AppRoutes & UiRoutingDiagnosticScanner validation for Screen.WakeWordSettings
         assertEquals("settings/wake_word", com.example.AppRoutes.WAKE_WORD_SETTINGS)
@@ -4476,8 +4469,8 @@ class SpeechRecognitionCoordinatorTest {
     @Test
     @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp-xxhdpi")
     fun v56_silenceThresholdReanchoring_continuationCapAutoFinalize_andSrTraceRingBuffer() = runTest {
-        assertEquals(69, com.example.BuildConfig.VERSION_CODE)
-        assertEquals("69.0", com.example.BuildConfig.VERSION_NAME)
+        assertEquals(70, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("70.0", com.example.BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.geminiwake.vztrkq", com.example.BuildConfig.APPLICATION_ID)
 
         val testDispatcher = StandardTestDispatcher(testScheduler)
@@ -4503,16 +4496,21 @@ class SpeechRecognitionCoordinatorTest {
 
         try {
             coordinator.clearTraceHistory()
-            coordinator.setWindowFocused(true)
 
             // 1. Re-anchor silence thresholds across PAUSED_OR_IDLE -> PASSIVE_LISTENING -> WAKE_HANDOFF -> DICTATING
             assertEquals(
                 SpeechRecognitionCoordinator.SpeechLoopUiState.PAUSED_OR_IDLE,
                 coordinator.speechLoopUiState.value
             )
-            assertEquals(2500L, coordinator.anchoredSilenceThresholds.value.partialFloorMs)
-            assertEquals(3000L, coordinator.anchoredSilenceThresholds.value.possiblyCompleteMs)
-            assertEquals(5000L, coordinator.anchoredSilenceThresholds.value.completeMs)
+            assertEquals(
+                com.example.voice.AudioStateMediator.CONVERSATIONAL_VAD_SILENCE_MS,
+                coordinator.anchoredSilenceThresholds.value.partialFloorMs
+            )
+            assertEquals(
+                com.example.voice.AudioStateMediator.CONVERSATIONAL_VAD_SILENCE_MS,
+                coordinator.anchoredSilenceThresholds.value.possiblyCompleteMs
+            )
+            assertEquals(2000L, coordinator.anchoredSilenceThresholds.value.completeMs)
 
             passiveEnabled = true
             coordinator.setSleeping(false)
@@ -4629,9 +4627,8 @@ class SpeechRecognitionCoordinatorTest {
             assertTrue(coordinator.startListening(userInitiated = true))
             assertTrue(coordinator.isListening.value)
 
-            // Simulate orphaned 15s processingWatchdog + stale suspension right as a 4x SCO disconnect burst hits
+            // Simulate orphaned 15s processingWatchdog right as a 4x SCO disconnect burst hits
             coordinator.setProcessingState(true, lockForActiveTurn = true)
-            WakeWordVoiceService.setHandsFreeSuspendedForStopSendOrTts(true, "stale_pre_sco_send")
             assertTrue(coordinator.hasPendingProcessingWatchdog)
             assertTrue(coordinator.isProcessing)
 
@@ -4662,10 +4659,6 @@ class SpeechRecognitionCoordinatorTest {
             assertFalse(
                 "Orphaned turn lock must be cleared immediately during SCO re-bind",
                 coordinator.isTurnProcessingLocked
-            )
-            assertFalse(
-                "Stale handsFreeSuspendedForStopSendOrTts must be cleared during SCO re-bind",
-                WakeWordVoiceService.isHandsFreeSuspendedForStopSendOrTts
             )
             assertTrue(
                 coordinator.traceHistory.value.any { it.contains("SCO_DISCONNECT_WATCHDOG_ABORTED") }
@@ -4703,7 +4696,6 @@ class SpeechRecognitionCoordinatorTest {
                 }
             )
         } finally {
-            WakeWordVoiceService.setHandsFreeSuspendedForStopSendOrTts(false, "v65_test_cleanup")
             coordinator.destroy()
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             shadowPm.removeResolveInfosForIntent(
@@ -4716,8 +4708,8 @@ class SpeechRecognitionCoordinatorTest {
     @Test
     @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp-xxhdpi")
     fun v67_internalDialogWindowFocusLossWhileResumed_neverPausesDictation_andLogsIgnoredTrace() {
-        assertEquals(69, com.example.BuildConfig.VERSION_CODE)
-        assertEquals("69.0", com.example.BuildConfig.VERSION_NAME)
+        assertEquals(70, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("70.0", com.example.BuildConfig.VERSION_NAME)
 
         val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
         val fakeSrService = android.content.ComponentName(context.packageName, "com.example.voice.FakeV68DialogFocusRecognitionService")
@@ -4750,35 +4742,26 @@ class SpeechRecognitionCoordinatorTest {
 
             coordinator.clearTraceHistory()
             // Simulate opening an internal Compose AlertDialog / ModalBottomSheet / summary sheet
-            // which fires onWindowFocusChanged(false) while MainActivity remains RESUMED.
+            // which fires onWindowFocusChanged(false). Under Phase A UI/window focus never pauses audio capture.
             viewModel.onWindowFocusChanged(false)
 
-            assertTrue(
-                "Internal dialog focus loss while Activity is resumed must keep hasWindowFocus=true",
-                viewModel.hasWindowFocus.value
-            )
             assertFalse(
-                "Internal dialog focus loss while Activity is resumed must NOT set isTransientFocusLoss",
-                coordinator.isTransientFocusLoss
-            )
-            assertFalse(
-                "Internal dialog focus loss while Activity is resumed must NOT pause recognizer",
+                "Window focus loss must NOT pause recognizer in Phase A",
                 coordinator.isIntentionallyPaused
             )
             assertTrue(
-                "In-chat dictation must remain active across internal dialog focus loss",
+                "In-chat dictation must remain active across window focus loss",
                 coordinator.isInChatDictationMode && coordinator.isListening.value
             )
-            assertTrue(
-                "Must log WINDOW_FOCUS_LOSS_IGNORED_ACTIVITY_RESUMED",
-                coordinator.traceHistory.value.any { it.contains("WINDOW_FOCUS_LOSS_IGNORED_ACTIVITY_RESUMED") }
-            )
 
-            // Now simulate genuine Activity pause/backgrounding -> focus loss is respected normally
+            // Activity pause keeps decoupling from audio capture unless explicitly stopped or slept
             viewModel.onAppPaused()
             assertFalse(viewModel.isActivityResumed)
             viewModel.onWindowFocusChanged(false)
-            assertFalse(viewModel.hasWindowFocus.value)
+            assertTrue(
+                "In-chat dictation remains active until explicit user stop / call / sleep",
+                coordinator.isInChatDictationMode
+            )
         } finally {
             viewModel.cleanShutdown(null)
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
@@ -4793,6 +4776,17 @@ class SpeechRecognitionCoordinatorTest {
     fun v67_pausedEngine_rejectsScheduleRestart_andSuppressesErrorClient5AndNoMatch7AndLateReadyPingPong() = runTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
+        val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        val fakeSrService = android.content.ComponentName(context.packageName, "com.example.voice.FakeV67PausedEngineRecognitionService")
+        val serviceInfo = android.content.pm.ServiceInfo().apply {
+            packageName = fakeSrService.packageName
+            name = fakeSrService.className
+        }
+        val resolveInfo = android.content.pm.ResolveInfo().apply {
+            this.serviceInfo = serviceInfo
+        }
+        shadowPm.addResolveInfoForIntent(android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE), resolveInfo)
+
         val coordinator = SpeechRecognitionCoordinator(
             context = context,
             scope = scope,
@@ -4855,11 +4849,27 @@ class SpeechRecognitionCoordinatorTest {
             assertEquals(0, coordinator.errorCount.value)
         } finally {
             coordinator.destroy()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            shadowPm.removeResolveInfosForIntent(
+                android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE),
+                fakeSrService.packageName
+            )
         }
     }
 
     @Test
     fun v67_wakeWordVoiceServiceHostsSingleSpeechRecognizer_andStreamsEventsToCoordinator() = runTest {
+        val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        val fakeSrService = android.content.ComponentName(context.packageName, "com.example.voice.FakeV67ServiceHostRecognitionService")
+        val serviceInfo = android.content.pm.ServiceInfo().apply {
+            packageName = fakeSrService.packageName
+            name = fakeSrService.className
+        }
+        val resolveInfo = android.content.pm.ResolveInfo().apply {
+            this.serviceInfo = serviceInfo
+        }
+        shadowPm.addResolveInfoForIntent(android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE), resolveInfo)
+
         val serviceController = org.robolectric.Robolectric.buildService(
             WakeWordVoiceService::class.java,
             android.content.Intent(context, WakeWordVoiceService::class.java)
@@ -4920,6 +4930,104 @@ class SpeechRecognitionCoordinatorTest {
         } finally {
             coordinator.destroy()
             serviceController.destroy()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            shadowPm.removeResolveInfosForIntent(
+                android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE),
+                fakeSrService.packageName
+            )
+        }
+    }
+
+    @Test
+    fun phaseA_turnProcessingLockUnlocksBefore200msPostTtsRearmSoStartListeningNeverSkipped() = runTest {
+        val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        val fakeSrService = android.content.ComponentName(
+            context.packageName,
+            "com.example.voice.FakePhaseATurnUnlockRecognitionService"
+        )
+        val serviceInfo = android.content.pm.ServiceInfo().apply {
+            packageName = fakeSrService.packageName
+            name = fakeSrService.className
+        }
+        val resolveInfo = android.content.pm.ResolveInfo().apply {
+            this.serviceInfo = serviceInfo
+        }
+        shadowPm.addResolveInfoForIntent(
+            android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE),
+            resolveInfo
+        )
+
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(kotlinx.coroutines.SupervisorJob() + testDispatcher)
+        val coordinator = SpeechRecognitionCoordinator(
+            context = context,
+            scope = scope,
+            mainDispatcher = testDispatcher,
+            hasRecordAudioPermission = { true },
+            hasActiveWindowFocus = { true },
+            isContinuousModeEnabled = { true },
+            isPassiveWakeListeningEnabled = { true }
+        )
+
+        var startListeningAttempted = false
+        var startListeningSucceeded = false
+        var ttsFinishedAtRearm = false
+        val ttsManager = TextToSpeechManager(
+            context = context,
+            scope = scope,
+            mainDispatcher = testDispatcher,
+            onPlaybackSettledAndReadyToListen = {
+                startListeningAttempted = true
+                ttsFinishedAtRearm = !coordinator.isTurnProcessingLocked
+                startListeningSucceeded = coordinator.startListening(
+                    userInitiated = false,
+                    bypassRateLimit = true,
+                    reason = "post_tts_200ms_rearm"
+                )
+            },
+            onTurnUnlockBeforeRearm = {
+                coordinator.unlockTurnProcessingForRearm("test_tts_on_done_unlock")
+            },
+            isHandsFreeLoopExpected = { true }
+        )
+
+        try {
+            coordinator.setProcessingState(true, lockForActiveTurn = true)
+            assertTrue(coordinator.isTurnProcessingLocked)
+
+            ttsManager.utteranceProgressListener.onStart("utt_unlock_check")
+            ttsManager.utteranceProgressListener.onDone("utt_unlock_check")
+
+            // Synchronously unlocked BEFORE the 200ms post-TTS re-arm delay finishes
+            assertFalse(
+                "isTurnProcessingLocked must unlock cleanly before 200ms post-TTS re-arm",
+                coordinator.isTurnProcessingLocked
+            )
+            assertFalse(coordinator.isProcessing)
+
+            advanceTimeBy(150L)
+            runCurrent()
+            assertFalse("Re-arm must still respect 200ms acoustic debounce", startListeningAttempted)
+
+            advanceTimeBy(60L)
+            runCurrent()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertTrue("200ms post-TTS re-arm must invoke startListening()", startListeningAttempted)
+            assertTrue("Coordinator lock must be unlocked when re-arm fires", ttsFinishedAtRearm)
+            assertTrue(
+                "startListening() must succeed after unlock instead of being skipped (traces=${coordinator.traceHistory.value})",
+                startListeningSucceeded
+            )
+            assertTrue(coordinator.isListening.value)
+        } finally {
+            ttsManager.shutdown()
+            coordinator.destroy()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            shadowPm.removeResolveInfosForIntent(
+                android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE),
+                fakeSrService.packageName
+            )
         }
     }
 }

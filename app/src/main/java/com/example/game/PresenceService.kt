@@ -2,17 +2,16 @@ package com.example.game
 
 import android.content.Context
 import android.util.Log
-import androidx.work.Constraints
 import androidx.work.CoroutineWorker
-import androidx.work. Data
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.data.db.AppDatabase
 import com.example.util.AppSettingsManager
+import com.example.util.rethrowIfCancellation
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
@@ -70,6 +69,7 @@ class PresenceService(
             }
             Result.success()
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             Log.w(TAG, "PresenceService ($mode) failed: ${e.message}", e)
             Result.retry()
         }

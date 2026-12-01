@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -65,16 +64,13 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Workspaces
 import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Clear
@@ -114,20 +110,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.ui.draw.scale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.importer.ImportProgressState
 import com.example.ui.components.ChatImportProgressBanner
 import androidx.compose.runtime.setValue
@@ -148,24 +139,17 @@ import com.example.ui.components.WeeklyActivityHeatmapCard
 import com.example.ui.components.computeWeeklyActivityHeatmap
 import com.example.ui.components.getIconForName
 
-import android.os.Build
 import android.widget.Toast
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.ui.platform.LocalContext
-import com.example.ui.components.ActiveChatTimerHUD
 import com.example.ui.components.ChatStopwatchItemToggle
-import com.example.ui.components.ScreenClockCard
 import com.example.voice.VoiceEngineMode
-import com.example.ui.components.BottomBarNetworkStatusIcon
-import com.example.ui.components.VoiceOutputSettingsCard
 import com.example.ui.components.WebSearchAndHistoryBar
 import com.example.util.NetworkConnectionState
 import com.example.util.VoiceCommandHistoryEntry
 import com.example.util.WebLinkHistoryEntry
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     chats: List<ChatSession>,
@@ -230,6 +214,7 @@ fun HomeScreen(
     onExitSleepMode: () -> Unit = {},
     onDismissWakeReadyCue: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
+    onOpenHiddenSyncDiagnostics: () -> Unit = {},
     onNavigateToWakeWordStudio: () -> Unit = {},
     onNavigateToDiagnostics: () -> Unit = {},
     userEmail: String? = null,
@@ -310,7 +295,11 @@ fun HomeScreen(
     voiceActivityState: com.example.voice.VoiceActivityIndicatorState? = null,
     onToggleActivityListening: (() -> Unit)? = null,
     onCancelPendingActivityConfirmation: () -> Unit = {},
-    onOpenVoiceDiagnostics: () -> Unit = onNavigateToDiagnostics
+    onOpenVoiceDiagnostics: () -> Unit = onNavigateToDiagnostics,
+    onLaunchArchiveImportPicker: (() -> Unit)? = null,
+    onOpenAnalyticsDashboard: (() -> Unit)? = null,
+    onBargeInVoice: (() -> Unit)? = null,
+    onExplicitStopVoice: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val globalGeminiModelTier by com.example.util.AppSettingsManager.geminiModelTier.collectAsState()
@@ -387,11 +376,27 @@ fun HomeScreen(
         }
     }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showFabActionMenu by rememberSaveable { mutableStateOf(false) }
     var showClearThreadPickerDialog by remember { mutableStateOf(false) }
     val homeListState = rememberLazyListState()
     var isHomeSearchFocused by remember { mutableStateOf(false) }
     val homeSearchFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val homeView = androidx.compose.ui.platform.LocalView.current
+    val completedImportNotice by com.example.importer.ZipChatImportPipeline.lastCompletedImportNotice.collectAsState()
+    var lastHandledImportNoticeId by rememberSaveable { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(completedImportNotice?.noticeId) {
+        val notice = completedImportNotice
+        if (notice != null && notice.noticeId != lastHandledImportNoticeId) {
+            lastHandledImportNoticeId = notice.noticeId
+            selectedCategoryFilter = null
+            onSelectCategoryFilter?.invoke(null)
+            selectedTagFilter = null
+            localSearchQuery = ""
+            onSearchQueryChange?.invoke("")
+            runCatching { homeListState.scrollToItem(0) }
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(activateTextInputEvent) {
         if (activateTextInputEvent > 0L) {
             runCatching { homeSearchFocusRequester.requestFocus() }
@@ -401,6 +406,13 @@ fun HomeScreen(
     val isNexusTabVisible by com.example.util.AppSettingsManager.nexusTabVisible.collectAsState()
     val isChatProfileTabVisible by com.example.util.AppSettingsManager.chatProfileTabVisible.collectAsState()
     val isChatProfileTabPinned by com.example.util.AppSettingsManager.chatProfileTabPinned.collectAsState()
+    val homeCoroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+    val sensitivityWizardFlow = remember(context) {
+        com.example.util.WakeWordDataStoreManager.observeSensitivityWizardState(context)
+    }
+    val sensitivityWizardPersisted by sensitivityWizardFlow.collectAsState(
+        initial = com.example.util.WakeWordDataStoreManager.sensitivityWizardPersistedState.value
+    )
 
     val filteredChats = remember(
         chats,
@@ -452,8 +464,8 @@ fun HomeScreen(
 
     var chatPendingClearChannelHistory by remember { mutableStateOf<ChatSession?>(null) }
 
-    if (chatPendingClearChannelHistory != null) {
-        val targetChat = chatPendingClearChannelHistory!!
+    val targetChat = chatPendingClearChannelHistory
+    if (targetChat != null) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { chatPendingClearChannelHistory = null },
             modifier = Modifier.testTag("home_confirm_clear_channel_history_dialog"),
@@ -587,11 +599,15 @@ fun HomeScreen(
         globalDrawerActions.isLeftNavDrawerOpen ||
         globalDrawerActions.isRightQuickActionDrawerOpen
 
-    BackHandler(enabled = effectiveWakeRadarOpen && !anyGlobalDrawerOpen) {
+    BackHandler(enabled = showFabActionMenu && !anyGlobalDrawerOpen) {
+        showFabActionMenu = false
+    }
+
+    BackHandler(enabled = effectiveWakeRadarOpen && !anyGlobalDrawerOpen && !showFabActionMenu) {
         closeWakeRadarAction()
     }
 
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .onKeyEvent { keyEvent ->
@@ -609,6 +625,306 @@ fun HomeScreen(
                 }
             }
     ) {
+    val isCompactLandscape = com.example.ui.components.isCompactPhoneLandscape(maxWidth, maxHeight)
+
+    val homeSecondaryControlsBlock: @Composable () -> Unit = {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = effectiveWakeRadarOpen,
+                            onClick = toggleWakeRadarAction,
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.home_wake_radar_panel_title),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Hearing,
+                                    contentDescription = stringResource(R.string.home_wake_radar_toggle_desc),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_wake_radar_toggle_button")
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        )
+
+                        FilterChip(
+                            selected = effectiveAnalyticsDrawerOpen,
+                            onClick = toggleAnalyticsDrawerAction,
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.home_analytics_drawer_panel_title),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = stringResource(R.string.home_analytics_drawer_toggle_desc),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_analytics_drawer_toggle_button")
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        )
+                    }
+
+                    com.example.ui.components.TurnBufferGaugeAndFlushBar(
+                        metrics = bufferMetrics,
+                        onFlushRamBuffer = onFlushRamBuffer,
+                        tagPrefix = "home",
+                        onOpenBufferDialog = onOpenBufferBridgeDialog,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                    OutlinedTextField(
+                        value = effectiveSearchQuery,
+                        onValueChange = { updated ->
+                            localSearchQuery = updated
+                            onSearchQueryChange?.invoke(updated)
+                        },
+                        placeholder = {
+                            Text(
+                                text = "Deep search chats, messages, topics, or wake words...",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search Chats and Message History",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        trailingIcon = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(end = 4.dp)
+                            ) {
+                                if (effectiveSearchQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = {
+                                            localSearchQuery = ""
+                                            onSearchQueryChange?.invoke("")
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .pointerHoverIcon(PointerIcon.Hand)
+                                            .testTag("home_search_clear_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = "Clear Search Query"
+                                        )
+                                    }
+                                }
+                                if (onVoiceToTextSearch != null) {
+                                    IconButton(
+                                        onClick = {
+                                            onVoiceToTextSearch.invoke()
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .pointerHoverIcon(PointerIcon.Hand)
+                                            .testTag("home_search_voice_to_text_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isVoiceToTextActive) Icons.Default.Hearing else Icons.Default.Mic,
+                                            contentDescription = if (isVoiceToTextActive) "Stop voice-to-text input" else "Start voice-to-text input",
+                                            tint = if (isVoiceToTextActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Search
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                            onSearch = {
+                                if (effectiveSearchQuery.isNotBlank()) {
+                                    onRecordSearchQuery(effectiveSearchQuery.trim())
+                                }
+                            }
+                        ),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .focusRequester(homeSearchFocusRequester)
+                            .onFocusChanged { focusState ->
+                                isHomeSearchFocused = focusState.isFocused
+                                onTextInputFocusChanged(focusState.isFocused)
+                            }
+                            .testTag("home_search_bar")
+                    )
+
+                    if (searchHistory.isNotEmpty()) {
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_search_history_row"),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            item(key = "recent_search_label") {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.History,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Recent:",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            items(
+                                items = searchHistory,
+                                key = { "search_history_chip_$it" }
+                            ) { recentTerm ->
+                                val isSelectedQuery = effectiveSearchQuery.trim().equals(recentTerm, ignoreCase = true)
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (isSelectedQuery) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                    },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            localSearchQuery = recentTerm
+                                            onSearchQueryChange?.invoke(recentTerm)
+                                            onSelectSearchHistoryQuery(recentTerm)
+                                        }
+                                        .testTag("home_search_history_chip_${recentTerm.lowercase().replace(" ", "_")}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = recentTerm,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSelectedQuery) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = "Remove $recentTerm from recent searches",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clickable { onDeleteSearchHistoryQuery(recentTerm) }
+                                                .testTag("delete_search_history_chip_${recentTerm.lowercase().replace(" ", "_")}")
+                                        )
+                                    }
+                                }
+                            }
+                            item(key = "clear_all_recent_searches") {
+                                TextButton(
+                                    onClick = onClearSearchHistory,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("clear_all_search_history_button")
+                                ) {
+                                    Text(
+                                        text = "Clear",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Sticky Horizontal Category / Folder Filter Bar ("All", "General", "Work", "Personal", "Projects")
+            com.example.ui.components.StickyHorizontalCategoryFilterBar(
+                selectedCategory = selectedCategoryFilter,
+                onSelectCategory = { newCategory ->
+                    selectedCategoryFilter = newCategory
+                    onSelectCategoryFilter?.invoke(newCategory)
+                },
+                chats = chats,
+                chatCategoryMap = chatCategoryMap,
+                chatTagsMap = chatTagsMap,
+                availableCategories = availableCategories
+            )
+
+            // 2b. Quick-Access Online/Offline Mode Toggle & Gemini Model Tier Bar
+            com.example.ui.components.HomeGeminiModelTierDropdownBar(
+                selectedTier = effectiveGeminiModelTier,
+                onSelectTier = { selected ->
+                    if (onSetGeminiModelTier != null) {
+                        onSetGeminiModelTier(selected)
+                    } else {
+                        com.example.util.AppSettingsManager.setGeminiModelTier(context, selected)
+                    }
+                },
+                selectedProcessingMode = effectiveGeminiProcessingMode,
+                onSelectProcessingMode = { mode ->
+                    if (onSetGeminiProcessingMode != null) {
+                        onSetGeminiProcessingMode(mode)
+                    } else {
+                        com.example.util.AppSettingsManager.setGeminiProcessingMode(context, mode)
+                    }
+                }
+            )
+
+            // 3. Compact, Auto-Hiding & Pinnable Chat Profiles Switcher (collapses on scroll, typing, or 4s idle)
+            com.example.ui.components.CompactAutoHideChatProfileBar(
+                chats = chats,
+                tagPrefix = "home",
+                isScrolling = homeListState.isScrollInProgress,
+                isTyping = isHomeSearchFocused && effectiveSearchQuery.isNotEmpty(),
+                onSelectProfile = { profileChat ->
+                    if (onSwitchProfile != null) {
+                        onSwitchProfile(profileChat.id, false)
+                    } else {
+                        onSetDefaultWakeChat(profileChat.id)
+                    }
+                },
+                onCreateProfile = onCreateChat
+            )
+        }
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -676,27 +992,13 @@ fun HomeScreen(
                         }
                     },
                     actions = {
-                        // Prominent Hands-Free Radar Toggle Pill bound directly to live listening & audioRmsDb
-                        com.example.ui.components.TopBarHandsFreeRadarPill(
-                            isActive = isListening && !isSleepMode,
-                            audioRmsDb = audioRmsDb,
-                            isSleepMode = isSleepMode,
-                            isToggleEnabled = isHandsFreeActive && !isSleepMode,
-                            onToggle = {
-                                if (isSleepMode) {
-                                    onExitSleepMode()
-                                } else {
-                                    onToggleListening()
-                                }
-                            },
-                            modifier = Modifier.widthIn(min = 48.dp, max = 84.dp),
-                            testTagPrefix = "home"
-                        )
-
                         // Cloud Backup & Restore Vault Top-Bar Icon
                         IconButton(
                             onClick = onOpenCloudBackupVault,
-                            modifier = Modifier.testTag("home_cloud_summary_drawer_toggle")
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("home_cloud_summary_drawer_toggle")
                         ) {
                             Box(contentAlignment = Alignment.TopEnd) {
                                 Icon(
@@ -718,13 +1020,29 @@ fun HomeScreen(
 
                         com.example.ui.components.TopBarClockTrackerDrawerButton()
 
-                        IconButton(
-                            onClick = onNavigateToSettings,
-                            modifier = Modifier.testTag("home_settings_button")
+                        val settingsHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClickLabel = "Open Settings",
+                                    onLongClickLabel = "Open hidden Room-to-Firestore sync diagnostics",
+                                    onClick = onNavigateToSettings,
+                                    onLongClick = {
+                                        settingsHaptic.performHapticFeedback(
+                                            androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
+                                        )
+                                        onOpenHiddenSyncDiagnostics()
+                                    }
+                                )
+                                .testTag("home_settings_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Settings,
-                                contentDescription = "Wake Word & Sensitivity Settings",
+                                contentDescription = stringResource(R.string.settings_button_cd),
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -990,283 +1308,140 @@ fun HomeScreen(
                             }
                         }
                     },
+                    expandedHeight = if (isCompactLandscape) 52.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.background
                     )
                 )
 
-                // 1. Separate Top-Bar Latched Toggles + Turn Buffer Gauge + Search Bar Filter at the top of HomeScreen
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
+                if (!isCompactLandscape) {
+                    homeSecondaryControlsBlock()
+                }
+            }
+        },
+        floatingActionButton = {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AnimatedVisibility(
+                    visible = showFabActionMenu,
+                    enter = fadeIn(),
+                    exit = fadeOut()
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        val effectiveHomeActivityState = voiceActivityState
-                            ?: com.example.voice.VoiceActivityStateResolver.resolve(
-                                isHandsFreeEnabled = isHandsFreeActive,
-                                isListening = isListening,
-                                isSleepMode = isSleepMode,
-                                isNetworkConnected = networkState != NetworkConnectionState.OFFLINE,
-                                audioRmsDb = audioRmsDb
-                            )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF0A0D12).copy(alpha = 0.98f),
+                        tonalElevation = 8.dp,
+                        shadowElevation = 10.dp,
+                        border = androidx.compose.foundation.BorderStroke(1.2.dp, Color(0xFF00E5FF).copy(alpha = 0.72f)),
+                        modifier = Modifier
+                            .widthIn(min = 220.dp, max = 272.dp)
+                            .testTag("home_fab_action_menu")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            com.example.ui.components.TopBarVoiceActivityBadge(
-                                activityState = effectiveHomeActivityState,
-                                onToggleListening = {
-                                    if (onToggleActivityListening != null) {
-                                        onToggleActivityListening()
-                                    } else {
-                                        onToggleListening()
-                                    }
-                                },
-                                onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
-                                onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
-                                testTag = "home_top_bar_voice_activity_badge"
-                            )
-                            com.example.ui.components.CollapsibleSyncNowPill(
-                                isFlushing = isCloudSyncFlushing,
-                                onFlush = onFlushToCloud,
-                                testTag = "home_top_bar_sync_now_button"
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(
-                                selected = effectiveWakeRadarOpen,
-                                onClick = toggleWakeRadarAction,
-                                label = {
-                                    Text(
-                                        text = stringResource(R.string.home_wake_radar_panel_title),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Hearing,
-                                        contentDescription = stringResource(R.string.home_wake_radar_toggle_desc),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("home_wake_radar_toggle_button")
-                                    .minimumInteractiveComponentSize()
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            )
-
-                            FilterChip(
-                                selected = effectiveAnalyticsDrawerOpen,
-                                onClick = toggleAnalyticsDrawerAction,
-                                label = {
-                                    Text(
-                                        text = stringResource(R.string.home_analytics_drawer_panel_title),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Tune,
-                                        contentDescription = stringResource(R.string.home_analytics_drawer_toggle_desc),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("home_analytics_drawer_toggle_button")
-                                    .minimumInteractiveComponentSize()
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            )
-                        }
-
-                        com.example.ui.components.TurnBufferGaugeAndFlushBar(
-                            metrics = bufferMetrics,
-                            onFlushRamBuffer = onFlushRamBuffer,
-                            tagPrefix = "home",
-                            onOpenBufferDialog = onOpenBufferBridgeDialog,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        )
-                        OutlinedTextField(
-                            value = effectiveSearchQuery,
-                            onValueChange = { updated ->
-                                localSearchQuery = updated
-                                onSearchQueryChange?.invoke(updated)
-                            },
-                            placeholder = {
-                                Text(
-                                    text = "Deep search chats, messages, topics, or wake words...",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Search,
-                                    contentDescription = "Search Chats and Message History",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            },
-                            trailingIcon = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(end = 4.dp)
-                                ) {
-                                    if (effectiveSearchQuery.isNotEmpty()) {
-                                        IconButton(
-                                            onClick = {
-                                                localSearchQuery = ""
-                                                onSearchQueryChange?.invoke("")
-                                            },
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .pointerHoverIcon(PointerIcon.Hand)
-                                                .testTag("home_search_clear_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Clear,
-                                                contentDescription = "Clear Search Query"
-                                            )
-                                        }
-                                    }
-                                    if (onVoiceToTextSearch != null) {
-                                        IconButton(
-                                            onClick = {
-                                                onVoiceToTextSearch.invoke()
-                                            },
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .pointerHoverIcon(PointerIcon.Hand)
-                                                .testTag("home_search_voice_to_text_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isVoiceToTextActive) Icons.Default.Hearing else Icons.Default.Mic,
-                                                contentDescription = if (isVoiceToTextActive) "Stop voice-to-text input" else "Start voice-to-text input",
-                                                tint = if (isVoiceToTextActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-                            },
-                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                imeAction = androidx.compose.ui.text.input.ImeAction.Search
-                            ),
-                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                                onSearch = {
-                                    if (effectiveSearchQuery.isNotBlank()) {
-                                        onRecordSearchQuery(effectiveSearchQuery.trim())
-                                    }
-                                }
-                            ),
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            textStyle = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                                .focusRequester(homeSearchFocusRequester)
-                                .onFocusChanged { focusState ->
-                                    isHomeSearchFocused = focusState.isFocused
-                                    onTextInputFocusChanged(focusState.isFocused)
-                                }
-                                .testTag("home_search_bar")
-                        )
-
-                        if (searchHistory.isNotEmpty()) {
-                            LazyRow(
+                            // Primary Option 1: Import Chat (.zip / JSON)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF00E5FF).copy(alpha = 0.14f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00E5FF).copy(alpha = 0.65f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("home_search_history_row"),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        showFabActionMenu = false
+                                        com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                                            context = context,
+                                            constantKind = com.example.haptics.HapticConstantKind.CONFIRM,
+                                            triggerLabel = "FAB Import Chat (.zip / JSON)",
+                                            view = homeView
+                                        )
+                                        (onLaunchArchiveImportPicker ?: onOpenImportDialog).invoke()
+                                    }
+                                    .testTag("fab_menu_import_chat_zip")
                             ) {
-                                item(key = "recent_search_label") {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Default.History,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDone,
+                                        contentDescription = null,
+                                        tint = Color(0xFF00E5FF),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Recent:",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = "Import Chat (.zip / JSON)",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = Color(0xFF00E5FF),
+                                            maxLines = 1
                                         )
-                                    }
-                                }
-                                items(
-                                    items = searchHistory,
-                                    key = { "search_history_chip_$it" }
-                                ) { recentTerm ->
-                                    val isSelectedQuery = effectiveSearchQuery.trim().equals(recentTerm, ignoreCase = true)
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = if (isSelectedQuery) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                                        },
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .clickable {
-                                                localSearchQuery = recentTerm
-                                                onSearchQueryChange?.invoke(recentTerm)
-                                                onSelectSearchHistoryQuery(recentTerm)
-                                            }
-                                            .testTag("home_search_history_chip_${recentTerm.lowercase().replace(" ", "_")}")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = recentTerm,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (isSelectedQuery) {
-                                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                maxLines = 1
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Icon(
-                                                imageVector = Icons.Default.Clear,
-                                                contentDescription = "Remove $recentTerm from recent searches",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier
-                                                    .size(14.dp)
-                                                    .clickable { onDeleteSearchHistoryQuery(recentTerm) }
-                                                    .testTag("delete_search_history_chip_${recentTerm.lowercase().replace(" ", "_")}")
-                                            )
-                                        }
-                                    }
-                                }
-                                item(key = "clear_all_recent_searches") {
-                                    TextButton(
-                                        onClick = onClearSearchHistory,
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                        modifier = Modifier.testTag("clear_all_search_history_button")
-                                    ) {
                                         Text(
-                                            text = "Clear",
+                                            text = "Restore exported chat archive",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.error
+                                            color = Color(0xFF94A3B8),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Option 2: Blank New Chat
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF10B981).copy(alpha = 0.12f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        showFabActionMenu = false
+                                        com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                                            context = context,
+                                            constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                                            triggerLabel = "FAB Blank New Chat",
+                                            view = homeView
+                                        )
+                                        onCreateChat()
+                                    }
+                                    .testTag("fab_menu_blank_new_chat")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = null,
+                                        tint = Color(0xFF10B981),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Blank New Chat",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = Color(0xFFE2E8F0),
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = "Start a fresh Gemi conversation",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF94A3B8),
+                                            maxLines = 1
                                         )
                                     }
                                 }
@@ -1275,121 +1450,78 @@ fun HomeScreen(
                     }
                 }
 
-                // 2. Sticky Horizontal Category / Folder Filter Bar ("All", "General", "Work", "Personal", "Projects")
-                com.example.ui.components.StickyHorizontalCategoryFilterBar(
-                    selectedCategory = selectedCategoryFilter,
-                    onSelectCategory = { newCategory ->
-                        selectedCategoryFilter = newCategory
-                        onSelectCategoryFilter?.invoke(newCategory)
-                    },
-                    chats = chats,
-                    chatCategoryMap = chatCategoryMap,
-                    chatTagsMap = chatTagsMap,
-                    availableCategories = availableCategories
-                )
-
-                // 2b. Quick-Access Online/Offline Mode Toggle & Gemini Model Tier Bar
-                com.example.ui.components.HomeGeminiModelTierDropdownBar(
-                    selectedTier = effectiveGeminiModelTier,
-                    onSelectTier = { selected ->
-                        if (onSetGeminiModelTier != null) {
-                            onSetGeminiModelTier(selected)
-                        } else {
-                            com.example.util.AppSettingsManager.setGeminiModelTier(context, selected)
-                        }
-                    },
-                    selectedProcessingMode = effectiveGeminiProcessingMode,
-                    onSelectProcessingMode = { mode ->
-                        if (onSetGeminiProcessingMode != null) {
-                            onSetGeminiProcessingMode(mode)
-                        } else {
-                            com.example.util.AppSettingsManager.setGeminiProcessingMode(context, mode)
-                        }
+                if (!isCompactLandscape && !showFabActionMenu) {
+                    FloatingActionButton(
+                        onClick = onQuickShareCsv,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("fab_share_csv_statistics")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Share Session Statistics CSV via FileProvider"
+                        )
                     }
-                )
+                }
 
-                // 3. Compact, Auto-Hiding & Pinnable Chat Profiles Switcher (collapses on scroll, typing, or 4s idle)
-                com.example.ui.components.CompactAutoHideChatProfileBar(
-                    chats = chats,
-                    tagPrefix = "home",
-                    isScrolling = homeListState.isScrollInProgress,
-                    isTyping = isHomeSearchFocused && effectiveSearchQuery.isNotEmpty(),
-                    onSelectProfile = { profileChat ->
-                        if (onSwitchProfile != null) {
-                            onSwitchProfile(profileChat.id, false)
-                        } else {
-                            onSetDefaultWakeChat(profileChat.id)
-                        }
-                    },
-                    onCreateProfile = onCreateChat
-                )
-            }
-        },
-        floatingActionButton = {
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
                 FloatingActionButton(
-                    onClick = onQuickShareCsv,
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.testTag("fab_share_csv_statistics")
+                    onClick = {
+                        com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                            context = context,
+                            constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                            triggerLabel = "Toggle Home + FAB Menu",
+                            view = homeView
+                        )
+                        showFabActionMenu = !showFabActionMenu
+                    },
+                    containerColor = Color(0xFF0A0D12),
+                    contentColor = Color(0xFF00E5FF),
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
+                        .gemiLightBorder(
+                            surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.HOME_CARDS,
+                            cornerRadius = 16.dp
+                        )
+                        .testTag("create_chat_fab")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = "Share Session Statistics CSV via FileProvider"
+                        imageVector = if (showFabActionMenu) Icons.Default.Close else Icons.Default.Add,
+                        contentDescription = if (showFabActionMenu) "Close Chat & Import Menu" else "Import Chat (.zip / JSON) or Blank New Chat"
                     )
-                }
-                FloatingActionButton(
-                    onClick = onCreateChat,
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.testTag("create_chat_fab")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "New Chat")
                 }
             }
         },
         bottomBar = {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 3.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .imePadding()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BottomBarNetworkStatusIcon(
-                        networkState = networkState,
-                        onRefreshNetwork = onRefreshNetwork
-                    )
-                    val bottomStatusColor = when {
-                        lowPowerMode -> Color(0xFFF59E0B)
-                        isSleepMode -> MaterialTheme.colorScheme.onSurfaceVariant
-                        isListening -> Color(0xFF10B981)
-                        isHandsFreeActive -> Color(0xFFF59E0B)
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+            com.example.ui.components.CompactBottomStatusDock(
+                networkState = networkState,
+                onRefreshNetwork = onRefreshNetwork,
+                isListening = isListening,
+                isHandsFreeActive = isHandsFreeActive,
+                isSleepMode = isSleepMode,
+                lowPowerMode = lowPowerMode,
+                audioRmsDb = audioRmsDb,
+                onStartOrToggleVoice = {
+                    if (isSleepMode) {
+                        onExitSleepMode()
+                    } else if (onToggleActivityListening != null) {
+                        onToggleActivityListening()
+                    } else {
+                        onToggleListening()
                     }
-                    Text(
-                        text = when {
-                            lowPowerMode -> "Low Power Mode (Mic Paused)"
-                            isSleepMode -> "Sleep Mode (Paused)"
-                            isListening -> "Wake Radar Active (${audioRmsDb.toInt()} dB)"
-                            isHandsFreeActive -> "Wake Radar Reconnecting…"
-                            else -> "Wake Radar Standby"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = bottomStatusColor
-                    )
-                }
-            }
+                },
+                onBargeInVoice = {
+                    (onBargeInVoice ?: onToggleListening).invoke()
+                },
+                onExplicitStopVoice = {
+                    onExplicitStopVoice?.invoke()
+                },
+                onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
+                onSyncNow = onSyncNow,
+                testTagPrefix = "home",
+                applyNavigationBarInsets = true
+            )
         }
     ) { innerPadding ->
         Box(
@@ -1403,7 +1535,8 @@ fun HomeScreen(
             ) {
                 ChatImportProgressBanner(
                     progressState = importProgressState,
-                    onCancelImport = onCancelImport
+                    onCancelImport = onCancelImport,
+                    onOpenImportedChat = onSelectChat
                 )
 
                 SleepModeVisualBanner(
@@ -1418,12 +1551,14 @@ fun HomeScreen(
                     onDismiss = onDismissWakeReadyCue
                 )
 
-                com.example.ui.components.MicrophonePermissionStatusBanner(
-                    hideWhenGranted = true,
-                    onActivateVoiceListening = onToggleListening,
-                    testTag = "home_microphone_permission_banner",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
+                if (!isCompactLandscape) {
+                    com.example.ui.components.MicrophonePermissionStatusBanner(
+                        hideWhenGranted = true,
+                        onActivateVoiceListening = onToggleListening,
+                        testTag = "home_microphone_permission_banner",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
 
                 val savedWakeWordForIndicator by com.example.util.AppSettingsManager.customWakeWordPhrase.collectAsState()
                 val screenOffSaverForIndicator by com.example.util.AppSettingsManager.screenOffBatterySaverEnabled.collectAsState()
@@ -1760,7 +1895,8 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .imePadding(),
+                        .imePadding()
+                        .testTag("home_chats_lazy_column"),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = if (isSideCategoryBarCollapsed) 24.dp else 112.dp,
@@ -1769,6 +1905,33 @@ fun HomeScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (isCompactLandscape) {
+                        item(key = "home_compact_landscape_mic_banner") {
+                            com.example.ui.components.MicrophonePermissionStatusBanner(
+                                hideWhenGranted = true,
+                                onActivateVoiceListening = onToggleListening,
+                                testTag = "home_microphone_permission_banner"
+                            )
+                        }
+                        item(key = "home_compact_landscape_controls_header") {
+                            homeSecondaryControlsBlock()
+                        }
+                    }
+                    if (sensitivityWizardPersisted.shouldShowUnconfiguredCard) {
+                        item(key = "home_sensitivity_wizard_item") {
+                            com.example.ui.components.SensitivityCalibrationWizardCard(
+                                tagPrefix = "home",
+                                onStartWizard = {
+                                    com.example.voice.SensitivityCalibrationWizardEngine.openWizard(context)
+                                },
+                                onDismissCard = {
+                                    homeCoroutineScope.launch {
+                                        com.example.util.WakeWordDataStoreManager.dismissSensitivityWizard(context)
+                                    }
+                                }
+                            )
+                        }
+                    }
                     if (!effectiveWakeRadarOpen) {
                         item(key = "home_wake_status_indicators") {
                             Column(
@@ -1847,32 +2010,8 @@ fun HomeScreen(
                         }
                     }
 
-                    // Active Chats Visual Priority & Category Dashboard + Quiet Mode + Cross-Chat Search
-                    item(key = "home_priority_and_search_dashboard") {
-                        com.example.ui.components.ActiveChatsPriorityAndSearchDashboardCard(
-                            chats = chats,
-                            chatCategoryMap = chatCategoryMap,
-                            onSelectChat = onSelectChat
-                        )
-                    }
-
-                    // Device Contact List Integration & Contact Conversation Management
-                    item(key = "home_contact_chats_management_card") {
-                        com.example.ui.components.ContactChatsManagementCard(
-                            savedContacts = savedContacts,
-                            chats = chats,
-                            allMessages = allMessages,
-                            pinnedChatIds = pinnedChatIds,
-                            onLaunchSystemContactPicker = onLaunchSystemContactPicker,
-                            onOpenOrInitiateContactChat = onOpenOrInitiateContactChat,
-                            onAddManualContactChat = onAddManualContactChat,
-                            onTogglePinContactChat = onTogglePinContactChat,
-                            onDeleteContactProfile = onDeleteContactProfile,
-                            onNavigateToHistory = onNavigateToHistory
-                        )
-                    }
-
-                    // Compact header with tag filter chips + active count
+                    // Compact header with tag filter chips + active count — placed ABOVE secondary management cards
+                    // so newly imported .zip / JSON chats (lastUpdatedAt = now) appear immediately at the top of "All"
                     item(key = "chat_category_and_tag_filter_bar") {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
@@ -2034,31 +2173,57 @@ fun HomeScreen(
                         }
                     }
 
+                    // Active Chats Visual Priority & Category Dashboard + Quiet Mode + Cross-Chat Search
+                    item(key = "home_priority_and_search_dashboard") {
+                        com.example.ui.components.ActiveChatsPriorityAndSearchDashboardCard(
+                            chats = chats,
+                            chatCategoryMap = chatCategoryMap,
+                            onSelectChat = onSelectChat
+                        )
+                    }
+
+                    // Device Contact List Integration & Contact Conversation Management
+                    item(key = "home_contact_chats_management_card") {
+                        com.example.ui.components.ContactChatsManagementCard(
+                            savedContacts = savedContacts,
+                            chats = chats,
+                            allMessages = allMessages,
+                            pinnedChatIds = pinnedChatIds,
+                            onLaunchSystemContactPicker = onLaunchSystemContactPicker,
+                            onOpenOrInitiateContactChat = onOpenOrInitiateContactChat,
+                            onAddManualContactChat = onAddManualContactChat,
+                            onTogglePinContactChat = onTogglePinContactChat,
+                            onDeleteContactProfile = onDeleteContactProfile,
+                            onNavigateToHistory = onNavigateToHistory
+                        )
+                    }
+
                     item {
                         Spacer(modifier = Modifier.height(72.dp))
                     }
                 }
             }
-
-            // Right-edge Collapsible Category Filter Chip Bar ('All', 'Work', 'Personal', 'Projects')
-            com.example.ui.components.CollapsibleSideCategoryFilterBar(
-                selectedCategory = selectedCategoryFilter,
-                onSelectCategory = {
-                    selectedCategoryFilter = it
-                    onSelectCategoryFilter?.invoke(it)
-                },
-                isCollapsed = isSideCategoryBarCollapsed,
-                onToggleCollapsed = { isSideCategoryBarCollapsed = !isSideCategoryBarCollapsed },
-                chats = chats,
-                chatCategoryMap = chatCategoryMap,
-                isInChatInterface = false,
-                testTagPrefix = "home",
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 2.dp)
-            )
         }
     }
+
+    // Right-edge Collapsible + Vertically Draggable Category Filter Chip Bar ('All', 'Work', 'Personal', 'Projects')
+    // Placed in full-screen BoxWithConstraints so it shares exact safe bounds & collision resolution with NexusWorkspaceOverlay
+    com.example.ui.components.CollapsibleSideCategoryFilterBar(
+        selectedCategory = selectedCategoryFilter,
+        onSelectCategory = {
+            selectedCategoryFilter = it
+            onSelectCategoryFilter?.invoke(it)
+        },
+        isCollapsed = isSideCategoryBarCollapsed,
+        onToggleCollapsed = { isSideCategoryBarCollapsed = !isSideCategoryBarCollapsed },
+        chats = chats,
+        chatCategoryMap = chatCategoryMap,
+        isInChatInterface = false,
+        testTagPrefix = "home",
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(end = 2.dp)
+    )
 
     if (!hasGlobalDrawerHost) {
         com.example.ui.components.MainLeftNavigationSidePanel(
@@ -2079,6 +2244,7 @@ fun HomeScreen(
                     is com.example.Screen.VoiceInteractionHistory ->
                         (onNavigateToVoiceInteractionHistory ?: onNavigateToHistory).invoke()
                     is com.example.Screen.DiagnosticLog -> onNavigateToDiagnostics()
+                    is com.example.Screen.HiddenSyncDiagnostics -> onOpenHiddenSyncDiagnostics()
                     is com.example.Screen.CloudBackupVault -> onOpenCloudBackupVault()
                     is com.example.Screen.TasksWindow -> onOpenTasksWindow()
                     is com.example.Screen.RedditPostStudio -> onOpenRedditStudio()
@@ -2086,7 +2252,7 @@ fun HomeScreen(
                     is com.example.Screen.HapticManager -> onNavigateToSettings()
                     is com.example.Screen.GeneralHapticElements -> onNavigateToSettings()
                     is com.example.Screen.AdaptiveHapticCalibration -> onNavigateToSettings()
-                    is com.example.Screen.AnalyticsDashboard -> onNavigateToDiagnostics()
+                    is com.example.Screen.AnalyticsDashboard -> (onOpenAnalyticsDashboard ?: onNavigateToDiagnostics).invoke()
                     is com.example.Screen.Chat -> onSelectChat(targetScreen.chatId)
                 }
             },
@@ -2114,9 +2280,13 @@ fun WakeWordRadarCard(
     onOpenWakeSettings: () -> Unit,
     isHandsFreeActive: Boolean = isListening
 ) {
-    val isReconnecting = !isListening && isHandsFreeActive
+    val voiceSessionState by com.example.voice.AudioStateMediator.voiceSessionState.collectAsState()
+    val hwEffects by com.example.voice.AudioStateMediator.hardwareEffectsStatus.collectAsState()
+    val isFsmListening = voiceSessionState == com.example.voice.VoiceSessionState.LISTENING ||
+        (voiceSessionState == com.example.voice.VoiceSessionState.IDLE && isListening)
+    val isFsmProcessing = voiceSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS
     val activeAccent = Color(0xFF10B981)
-    val reconnectingAccent = Color(0xFFF59E0B)
+    val processingAccent = Color(0xFF38BDF8)
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -2127,8 +2297,8 @@ fun WakeWordRadarCard(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
         ),
         border = when {
-            isListening -> androidx.compose.foundation.BorderStroke(1.5.dp, activeAccent.copy(alpha = 0.55f))
-            isReconnecting -> androidx.compose.foundation.BorderStroke(1.5.dp, reconnectingAccent.copy(alpha = 0.55f))
+            isFsmListening -> androidx.compose.foundation.BorderStroke(1.5.dp, activeAccent.copy(alpha = 0.55f))
+            isFsmProcessing -> androidx.compose.foundation.BorderStroke(1.5.dp, processingAccent.copy(alpha = 0.55f))
             else -> null
         },
         onClick = onOpenWakeSettings
@@ -2140,7 +2310,7 @@ fun WakeWordRadarCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // 1. Status Section (Routes to Screen.WakeWordSettings on card tap)
+            // 1. Unified 3-State FSM Status Section
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Box(
                     modifier = Modifier
@@ -2148,8 +2318,8 @@ fun WakeWordRadarCard(
                         .clip(CircleShape)
                         .background(
                             when {
-                                isListening -> activeAccent
-                                isReconnecting -> reconnectingAccent
+                                isFsmListening -> activeAccent
+                                isFsmProcessing -> processingAccent
                                 else -> MaterialTheme.colorScheme.outline
                             }
                         )
@@ -2158,20 +2328,25 @@ fun WakeWordRadarCard(
                 Column(modifier = Modifier.weight(1f, fill = false)) {
                     Text(
                         text = when {
-                            isListening -> stringResource(R.string.wake_radar_card_active_label)
-                            isReconnecting -> stringResource(R.string.wake_radar_card_reconnecting_label)
+                            isFsmListening -> stringResource(R.string.wake_radar_card_active_label)
+                            isFsmProcessing -> stringResource(R.string.wake_radar_card_reconnecting_label)
                             else -> stringResource(R.string.wake_radar_card_paused_label)
                         },
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
                         color = when {
-                            isListening -> activeAccent
-                            isReconnecting -> reconnectingAccent
+                            isFsmListening -> activeAccent
+                            isFsmProcessing -> processingAccent
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (lastHeardText.isNotBlank() && isListening) {
+                    val effectsTag = buildString {
+                        append("VAD 1.8s")
+                        if (hwEffects.aecActive) append(" • AEC")
+                        if (hwEffects.nsActive) append(" • NS")
+                    }
+                    if (lastHeardText.isNotBlank() && isFsmListening) {
                         Text(
                             text = "Heard: \"$lastHeardText\"",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
@@ -2181,8 +2356,10 @@ fun WakeWordRadarCard(
                         )
                     } else {
                         Text(
-                            text = if (isReconnecting) {
+                            text = if (isFsmProcessing) {
                                 stringResource(R.string.wake_radar_card_reconnecting_hint)
+                            } else if (isFsmListening) {
+                                effectsTag
                             } else {
                                 stringResource(R.string.wake_radar_card_settings_hint)
                             },
@@ -2197,7 +2374,7 @@ fun WakeWordRadarCard(
 
             // 2. Waveform Visualizer Section
             VoiceWaveformVisualizer(
-                isListening = isListening,
+                isListening = isFsmListening,
                 audioRmsDb = audioRmsDb,
                 modifier = Modifier.weight(0.95f).padding(horizontal = 6.dp),
                 height = 24.dp,
@@ -2232,7 +2409,7 @@ fun WakeWordRadarCard(
                                 return@combinedClickable
                             }
                             lastHudClickAtMs = now
-                            if (isListening || isReconnecting) {
+                            if (isFsmListening || isFsmProcessing) {
                                 currentOnToggleListening()
                             } else {
                                 hudMicPermController.onMicTap()
@@ -2249,31 +2426,31 @@ fun WakeWordRadarCard(
                         .clip(CircleShape)
                         .background(
                             when {
-                                isListening -> MaterialTheme.colorScheme.errorContainer
-                                isReconnecting -> reconnectingAccent.copy(alpha = 0.2f)
+                                isFsmListening -> MaterialTheme.colorScheme.errorContainer
+                                isFsmProcessing -> processingAccent.copy(alpha = 0.2f)
                                 else -> MaterialTheme.colorScheme.primary
                             }
                         )
                         .border(
                             width = 1.5.dp,
                             color = when {
-                                isListening -> hudExtendedColors.wakeWordHighlight
-                                isReconnecting -> reconnectingAccent
+                                isFsmListening -> hudExtendedColors.wakeWordHighlight
+                                isFsmProcessing -> processingAccent
                                 else -> hudExtendedColors.micHighlightRing
                             },
                             shape = CircleShape
                         )
                 ) {
                     Icon(
-                        imageVector = if (isListening || isReconnecting) Icons.Default.MicOff else Icons.Default.Mic,
+                        imageVector = if (isFsmListening || isFsmProcessing) Icons.Default.MicOff else Icons.Default.Mic,
                         contentDescription = when {
-                            isListening || isReconnecting -> "Pause Radar Listening"
+                            isFsmListening || isFsmProcessing -> "Pause Conversation Listening"
                             !hudMicPermController.isMicPermissionGranted -> "Grant Microphone Permission"
-                            else -> "Enable Radar Listening"
+                            else -> "Enable Conversation Listening"
                         },
                         tint = when {
-                            isListening -> MaterialTheme.colorScheme.error
-                            isReconnecting -> reconnectingAccent
+                            isFsmListening -> MaterialTheme.colorScheme.error
+                            isFsmProcessing -> processingAccent
                             else -> MaterialTheme.colorScheme.onPrimary
                         },
                         modifier = Modifier.size(18.dp)

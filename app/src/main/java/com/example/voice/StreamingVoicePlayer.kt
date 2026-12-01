@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.audiofx.LoudnessEnhancer
 import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.CoroutineDispatcher
@@ -61,9 +62,14 @@ class StreamingVoicePlayer(
     val transferMode: Int = TRANSFER_MODE
 
     private var audioTrack: AudioTrack? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     private val audioQueue = Channel<ByteArray>(Channel.UNLIMITED)
     private var playbackJob: Job? = null
     private var pitchCollectorJob: Job? = null
+    private var volumeBoostCollectorJob: Job? = null
+    @Volatile
+    private var isVolumeBoost3DbEnabled: Boolean = AudioStateMediator.ttsVolumeBoostEnabled.value ||
+        com.example.util.AppSettingsManager.ttsVolumeBoostEnabled.value
     private val playbackGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     private val _isPlaying = MutableStateFlow(false)
@@ -83,6 +89,20 @@ class StreamingVoicePlayer(
         pitchCollectorJob = scope.launch(Dispatchers.Default) {
             com.example.util.AppSettingsManager.ttsSpeechPitch.collect { updatedPitch ->
                 setPlaybackPitch(updatedPitch)
+            }
+        }
+        volumeBoostCollectorJob = scope.launch(Dispatchers.Default) {
+            kotlinx.coroutines.flow.combine(
+                AudioStateMediator.ttsVolumeBoostEnabled,
+                AudioStateMediator.effectiveTtsOutputVolume,
+                com.example.util.AppSettingsManager.ttsVolumeBoostEnabled
+            ) { mediatorBoosted, _, settingsBoosted ->
+                mediatorBoosted || settingsBoosted
+            }.collect { boosted ->
+                setVolumeBoost3DbEnabled(boosted)
+                runCatching {
+                    audioTrack?.setVolume(AudioStateMediator.resolveTrackOutputVolume())
+                }
             }
         }
     }
@@ -117,6 +137,7 @@ class StreamingVoicePlayer(
                 runCatching { track.setVolume(currentVolume.coerceIn(0f, 1f)) }
                 applyPitchToTrack(track, currentPitch)
                 audioTrack = track
+                applyVolumeBoostToTrack(track, isVolumeBoost3DbEnabled)
             } else {
                 Log.w(TAG, "AudioTrack failed to initialize in MODE_STREAM")
                 track.release()
@@ -237,13 +258,14 @@ class StreamingVoicePlayer(
     }
 
     /**
-     * Updates the playback volume (0.0 to 1.0).
+     * Updates the playback volume (0.0 to 1.0) via [AudioStateMediator].
      */
     fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
         currentVolume = clamped
+        AudioStateMediator.setBaseTtsOutputVolume(clamped, source = "streaming_voice_player")
         try {
-            audioTrack?.setVolume(clamped)
+            audioTrack?.setVolume(AudioStateMediator.resolveTrackOutputVolume())
         } catch (e: Exception) {
             Log.w(TAG, "Error setting volume: ${e.message}")
         }
@@ -263,6 +285,33 @@ class StreamingVoicePlayer(
         }
         currentPitch = clamped
         audioTrack?.let { applyPitchToTrack(it, clamped) }
+    }
+
+    fun setVolumeBoost3DbEnabled(enabled: Boolean) {
+        isVolumeBoost3DbEnabled = enabled
+        audioTrack?.let { applyVolumeBoostToTrack(it, enabled) }
+    }
+
+    private fun applyVolumeBoostToTrack(track: AudioTrack, boostEnabled: Boolean) {
+        runCatching {
+            if (track.state != AudioTrack.STATE_INITIALIZED) return
+            track.setVolume(AudioStateMediator.resolveTrackOutputVolume())
+            val existing = loudnessEnhancer
+            if (boostEnabled) {
+                val enhancer = existing ?: runCatching {
+                    LoudnessEnhancer(track.audioSessionId)
+                }.getOrNull()?.also { loudnessEnhancer = it }
+                val gainMb = AudioStateMediator.ttsOutputGainMillibels.value
+                    .takeIf { it > 0 } ?: com.example.util.AppSettingsManager.TTS_VOLUME_BOOST_MILLIBELS
+                enhancer?.apply {
+                    setTargetGain(gainMb)
+                    enabled = true
+                }
+            } else if (existing != null) {
+                existing.setTargetGain(0)
+                existing.enabled = false
+            }
+        }
     }
 
     private fun applyPitchToTrack(track: AudioTrack, pitch: Float) {
@@ -424,9 +473,16 @@ class StreamingVoicePlayer(
         stop()
         pitchCollectorJob?.cancel()
         pitchCollectorJob = null
+        volumeBoostCollectorJob?.cancel()
+        volumeBoostCollectorJob = null
         playbackJob?.cancel()
         playbackJob = null
         audioQueue.close()
+        runCatching {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+            loudnessEnhancer = null
+        }
         try {
             audioTrack?.release()
             audioTrack = null

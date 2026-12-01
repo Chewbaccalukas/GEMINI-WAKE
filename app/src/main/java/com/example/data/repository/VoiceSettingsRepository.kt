@@ -164,7 +164,12 @@ class VoiceSettingsRepository private constructor(
     suspend fun refreshOrphanSyncNow() {
         val params = latestSyncParams ?: return
         val pinnedIds = params.pinnedIdsFlow.value
-        val chats = runCatching { params.chatsFlow.first() }.getOrDefault(emptyList())
+        val chats = when (val flow = params.chatsFlow) {
+            is StateFlow<List<ChatSession>> -> flow.value
+            else -> kotlinx.coroutines.withTimeoutOrNull(1_000L) {
+                flow.catch { emit(emptyList()) }.first()
+            }.orEmpty()
+        }
         reconcileFromSources(
             pinnedIds = pinnedIds,
             chats = chats,
@@ -322,7 +327,11 @@ class VoiceSettingsRepository private constructor(
             )
         }
 
-        val currentPersisted = dataStore.data.catch { emit(emptyList()) }.first()
+        val currentPersisted = _rawTriggers.value.ifEmpty {
+            kotlinx.coroutines.withTimeoutOrNull(1_000L) {
+                dataStore.data.catch { emit(emptyList()) }.first()
+            } ?: _rawTriggers.value
+        }
         val validation = TriggerPhraseValidator.validate(
             rawPhrase = rawPhrase,
             existingTriggers = currentPersisted,

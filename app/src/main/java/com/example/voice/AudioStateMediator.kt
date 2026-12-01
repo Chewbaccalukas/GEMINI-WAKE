@@ -45,7 +45,24 @@ enum class VoiceActivityState(val displayLabel: String) {
     val isMicCapturing: Boolean
         get() = this == LISTENING || this == DICTATING || this == RECONNECTING
 
+    fun toVoiceSessionState(): VoiceSessionState = when (this) {
+        IDLE -> VoiceSessionState.IDLE
+        PROCESSING -> VoiceSessionState.PROCESSING_TTS
+        LISTENING,
+        DICTATING,
+        RECONNECTING -> VoiceSessionState.LISTENING
+    }
+
     companion object {
+        fun fromVoiceSessionState(
+            sessionState: VoiceSessionState,
+            isDictating: Boolean = false
+        ): VoiceActivityState = when (sessionState) {
+            VoiceSessionState.IDLE -> IDLE
+            VoiceSessionState.LISTENING -> if (isDictating) DICTATING else LISTENING
+            VoiceSessionState.PROCESSING_TTS -> PROCESSING
+        }
+
         fun fromIndicatorState(indicator: VoiceActivityIndicatorState): VoiceActivityState {
             return when (indicator.phase) {
                 VoiceActivityPhase.LISTENING -> if (indicator.isDictating) DICTATING else LISTENING
@@ -169,9 +186,34 @@ class DeferredAudibleQueue(
     }
 }
 
+enum class VoiceSessionRecoveryPhase(val displayLabel: String) {
+    HEALTHY("Healthy"),
+    RECOVERING("Recovering"),
+    SETTLED_IDLE("Settled Idle")
+}
+
+data class VoiceSessionRecoveryState(
+    val phase: VoiceSessionRecoveryPhase = VoiceSessionRecoveryPhase.HEALTHY,
+    val attempt: Int = 0,
+    val maxAttempts: Int = AudioStateMediator.MAX_TRANSIENT_RECOVERY_ATTEMPTS,
+    val lastErrorLabel: String? = null,
+    val nextBackoffMs: Long = 0L,
+    val totalAutoResets: Int = 0,
+    val lastSettledReason: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+data class VoiceSessionSyncResult(
+    val synchronizedState: VoiceSessionState,
+    val previousState: VoiceSessionState,
+    val clearedTransientErrors: Boolean,
+    val lowPowerOverrideActive: Boolean,
+    val summary: String
+)
+
 /**
  * Snapshot of [AudioStateMediator]'s live audio-focus discipline, suppression counts,
- * deferred queue depth, playback lease state, and isolated modal registry.
+ * deferred queue depth, playback lease state, TTS output gain/volume, and recovery phase.
  */
 data class AudioDisciplineState(
     val voiceActivityState: VoiceActivityState = VoiceActivityState.IDLE,
@@ -186,6 +228,11 @@ data class AudioDisciplineState(
     val activePlaybackLeaseToken: Long? = null,
     val activeIsolatedModalIds: Set<String> = emptySet(),
     val isNonAuditoryNavigationGateActive: Boolean = false,
+    val baseTtsVolume: Float = 1.0f,
+    val isTtsVolumeBoost3DbEnabled: Boolean = false,
+    val effectiveTtsOutputVolume: Float = 1.0f,
+    val ttsOutputGainMillibels: Int = 0,
+    val voiceSessionRecoveryPhase: VoiceSessionRecoveryPhase = VoiceSessionRecoveryPhase.HEALTHY,
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -232,16 +279,36 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
 
     const val DEFERRED_ALERT_TTL_MS = DeferredAudibleQueue.DEFAULT_TTL_MS
     const val POST_TTS_SETTLE_BUFFER_MS = WakeWordManager.POST_TTS_SETTLE_BUFFER_MS
+    const val CONVERSATIONAL_VAD_SILENCE_MS = 1800L
+    const val CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS = 200L
+    const val MIN_AUDIO_FOCUS_HOLD_BEFORE_ABANDON_MS = 100L
+    const val TTS_NORMAL_VOLUME_MULTIPLIER = 1.0f
+    const val TTS_BOOST_3DB_MULTIPLIER = 1.4125376f
+    const val TTS_BOOST_3DB_MILLIBELS = 300
+    const val MAX_TRANSIENT_RECOVERY_ATTEMPTS = 3
+    const val INITIAL_RECOVERY_BACKOFF_MS = 500L
+    const val MAX_RECOVERY_BACKOFF_MS = 4000L
 
     private val alertIdSeq = AtomicLong(0L)
     private val leaseTokenSeq = AtomicLong(0L)
     private val playbackLock = Any()
     private val settleLock = Any()
+    private val focusMutexLock = Any()
 
     private val deferredQueue = DeferredAudibleQueue(ttlMs = DEFERRED_ALERT_TTL_MS)
 
     @Volatile
     private var clockMsProvider: () -> Long = { System.currentTimeMillis() }
+
+    @Volatile
+    private var elapsedRealtimeMsProvider: () -> Long = { android.os.SystemClock.elapsedRealtime() }
+
+    @Volatile
+    private var exclusiveAudioFocusAcquiredElapsedMs: Long = -1L
+
+    @Volatile
+    var audioFocusAbandonRejectedRapidCycleCount: Int = 0
+        private set
 
     @Volatile
     private var settleDispatcher: CoroutineDispatcher = Dispatchers.Default
@@ -255,8 +322,48 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
     @Volatile
     private var consolidatedChimeOverride: ((List<DeferredAudibleAlert>) -> Unit)? = null
 
+    @Volatile
+    private var voiceRecoveryJob: Job? = null
+
+    @Volatile
+    private var autoResetBackoffBaseMs: Long = INITIAL_RECOVERY_BACKOFF_MS
+
+    @Volatile
+    private var voiceSessionSyncHook: ((forceLowPowerOverride: Boolean, reason: String) -> VoiceSessionState?)? = null
+
+    @Volatile
+    private var voiceRecoveryAttemptHook: ((attempt: Int, errorLabel: String) -> Boolean)? = null
+
+    @Volatile
+    private var voiceSettleToIdleHook: ((reason: String) -> Unit)? = null
+
+    private val _voiceSessionState = MutableStateFlow(VoiceSessionState.IDLE)
+    val voiceSessionState: StateFlow<VoiceSessionState> = _voiceSessionState.asStateFlow()
+
+    @Volatile
+    var lastVoiceStateTransitionSource: String = ""
+        private set
+
     private val _voiceActivityState = MutableStateFlow(VoiceActivityState.IDLE)
     val voiceActivityState: StateFlow<VoiceActivityState> = _voiceActivityState.asStateFlow()
+
+    private val _voiceSessionRecoveryState = MutableStateFlow(VoiceSessionRecoveryState())
+    val voiceSessionRecoveryState: StateFlow<VoiceSessionRecoveryState> = _voiceSessionRecoveryState.asStateFlow()
+
+    private val _ttsVolumeBoostEnabled = MutableStateFlow(false)
+    val ttsVolumeBoostEnabled: StateFlow<Boolean> = _ttsVolumeBoostEnabled.asStateFlow()
+
+    private val _baseTtsOutputVolume = MutableStateFlow(1.0f)
+    val baseTtsOutputVolume: StateFlow<Float> = _baseTtsOutputVolume.asStateFlow()
+
+    private val _effectiveTtsOutputVolume = MutableStateFlow(1.0f)
+    val effectiveTtsOutputVolume: StateFlow<Float> = _effectiveTtsOutputVolume.asStateFlow()
+
+    private val _ttsOutputGainMillibels = MutableStateFlow(0)
+    val ttsOutputGainMillibels: StateFlow<Int> = _ttsOutputGainMillibels.asStateFlow()
+
+    private val _hardwareEffectsStatus = MutableStateFlow(HardwareAudioEffectsStatus())
+    val hardwareEffectsStatus: StateFlow<HardwareAudioEffectsStatus> = _hardwareEffectsStatus.asStateFlow()
 
     private val _micOwner = MutableStateFlow(VoiceMicOwner.NONE)
     val micOwner: StateFlow<VoiceMicOwner> = _micOwner.asStateFlow()
@@ -270,6 +377,68 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
 
     fun updateAudioFocusHeld(held: Boolean) {
         _hasPassiveOrActiveAudioFocus.value = held
+    }
+
+    fun updateHardwareEffectsStatus(
+        aecAvailable: Boolean,
+        aecActive: Boolean,
+        nsAvailable: Boolean,
+        nsActive: Boolean,
+        audioSessionId: Int = -1
+    ) {
+        _hardwareEffectsStatus.value = HardwareAudioEffectsStatus(
+            aecAvailable = aecAvailable,
+            aecActive = aecActive,
+            nsAvailable = nsAvailable,
+            nsActive = nsActive,
+            audioSessionId = audioSessionId,
+            updatedAtMs = clockMsProvider()
+        )
+    }
+
+    fun recordExclusiveAudioFocusAcquired(nowElapsedMs: Long = elapsedRealtimeMsProvider()) {
+        synchronized(focusMutexLock) {
+            if (exclusiveAudioFocusAcquiredElapsedMs < 0L) {
+                exclusiveAudioFocusAcquiredElapsedMs = nowElapsedMs
+            }
+            _hasPassiveOrActiveAudioFocus.value = true
+        }
+    }
+
+    fun canAbandonExclusiveAudioFocus(
+        reason: String = "explicit_stop",
+        forceStopOrCall: Boolean = false,
+        nowElapsedMs: Long = elapsedRealtimeMsProvider()
+    ): Boolean {
+        synchronized(focusMutexLock) {
+            if (forceStopOrCall ||
+                reason.contains("phone_call", ignoreCase = true) ||
+                reason.contains("audiofocus_loss", ignoreCase = true) ||
+                reason.contains("service_destroy", ignoreCase = true) ||
+                reason.contains("stop_voice_service", ignoreCase = true)
+            ) {
+                return true
+            }
+            val acquiredAt = exclusiveAudioFocusAcquiredElapsedMs
+            if (acquiredAt >= 0L) {
+                val heldMs = (nowElapsedMs - acquiredAt).coerceAtLeast(0L)
+                if (heldMs < MIN_AUDIO_FOCUS_HOLD_BEFORE_ABANDON_MS) {
+                    audioFocusAbandonRejectedRapidCycleCount++
+                    return false
+                }
+            }
+            if (_voiceSessionState.value != VoiceSessionState.IDLE) {
+                return false
+            }
+            return true
+        }
+    }
+
+    fun recordExclusiveAudioFocusAbandoned() {
+        synchronized(focusMutexLock) {
+            exclusiveAudioFocusAcquiredElapsedMs = -1L
+            _hasPassiveOrActiveAudioFocus.value = false
+        }
     }
 
     @Volatile
@@ -378,14 +547,46 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
     private var isHandsFreeActiveProvider: () -> Boolean = { false }
 
     @Volatile
+    private var isHandsFreeLoopArmed: Boolean = false
+
+    @Volatile
     private var pauseHandsFreeForPlaybackHook: ((String) -> Unit)? = null
 
     @Volatile
     private var resumeHandsFreeAfterPlaybackHook: ((String) -> Unit)? = null
 
+    private fun isHandsFreeChimeSuppressionActive(): Boolean =
+        isHandsFreeLoopArmed || isHandsFreeActiveProvider()
+
+    fun setHandsFreeAutoLoopArmed(armed: Boolean) {
+        val nowMs = clockMsProvider()
+        synchronized(settleLock) {
+            isHandsFreeLoopArmed = armed
+            val gateLocked = _disciplineState.value.isNonAuditoryNavigationGateActive
+            val suppressForHandsFree = armed || isHandsFreeActiveProvider()
+            _disciplineState.update { current ->
+                current.copy(
+                    isVisualHapticOnlyMode = current.voiceActivityState.isAudioGated || gateLocked || suppressForHandsFree,
+                    updatedAtMs = nowMs
+                )
+            }
+            if (suppressForHandsFree || _voiceActivityState.value != VoiceActivityState.IDLE || gateLocked) {
+                idleSettleFlushJob?.cancel()
+                idleSettleFlushJob = null
+            } else if (deferredQueue.size() > 0) {
+                scheduleIdleSettleFlushLocked()
+            }
+        }
+    }
+
+    fun notifyHandsFreeStoppedForDeferredChimeCheck() {
+        setHandsFreeAutoLoopArmed(false)
+    }
+
     fun configureForTest(
         dispatcher: CoroutineDispatcher = Dispatchers.Default,
         clockMs: () -> Long = { System.currentTimeMillis() },
+        elapsedRealtimeMs: () -> Long = { clockMs() },
         onConsolidatedChime: ((List<DeferredAudibleAlert>) -> Unit)? = null
     ) {
         synchronized(settleLock) {
@@ -394,6 +595,7 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
             settleDispatcher = dispatcher
             settleScope = CoroutineScope(SupervisorJob() + dispatcher)
             clockMsProvider = clockMs
+            elapsedRealtimeMsProvider = elapsedRealtimeMs
             consolidatedChimeOverride = onConsolidatedChime
         }
     }
@@ -410,25 +612,372 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
         }
     }
 
+    /**
+     * Updates the `+3 dB TTS Volume Boost` state in [AudioStateMediator], recalculating
+     * [effectiveTtsOutputVolume] (`base * 1.4125f`) and [ttsOutputGainMillibels] (`300 mB`).
+     */
+    fun setTtsVolumeBoostEnabled(enabled: Boolean, source: String = "settings") {
+        val nowMs = clockMsProvider()
+        synchronized(settleLock) {
+            _ttsVolumeBoostEnabled.value = enabled
+            recomputeEffectiveTtsOutputLocked(nowMs)
+        }
+        lastVoiceStateTransitionSource = "tts_boost_${enabled}:$source"
+    }
+
+    /**
+     * Updates the base TTS output volume (`0.0f..1.0f`) in [AudioStateMediator] and applies
+     * the active `+3 dB` multiplier if enabled.
+     */
+    fun setBaseTtsOutputVolume(volume: Float, source: String = "settings") {
+        val clamped = if (volume.isNaN()) 1.0f else volume.coerceIn(0f, 1f)
+        val nowMs = clockMsProvider()
+        synchronized(settleLock) {
+            _baseTtsOutputVolume.value = clamped
+            recomputeEffectiveTtsOutputLocked(nowMs)
+        }
+        lastVoiceStateTransitionSource = "tts_base_volume_${clamped}:$source"
+    }
+
+    /**
+     * Returns the linear track volume (`0.0f..1.0f`) adjusted by the `+3 dB` boost multiplier
+     * (paired with [ttsOutputGainMillibels] `LoudnessEnhancer` for hardware headroom above `1.0f`).
+     */
+    fun resolveTrackOutputVolume(): Float = _effectiveTtsOutputVolume.value.coerceIn(0f, 1f)
+
+    private fun recomputeEffectiveTtsOutputLocked(nowMs: Long) {
+        val base = _baseTtsOutputVolume.value.coerceIn(0f, 1f)
+        val boosted = _ttsVolumeBoostEnabled.value
+        val multiplier = if (boosted) TTS_BOOST_3DB_MULTIPLIER else TTS_NORMAL_VOLUME_MULTIPLIER
+        val effective = (base * multiplier).coerceIn(0f, TTS_BOOST_3DB_MULTIPLIER)
+        val gainMb = if (boosted) TTS_BOOST_3DB_MILLIBELS else 0
+        _effectiveTtsOutputVolume.value = effective
+        _ttsOutputGainMillibels.value = gainMb
+        _disciplineState.update { current ->
+            current.copy(
+                baseTtsVolume = base,
+                isTtsVolumeBoost3DbEnabled = boosted,
+                effectiveTtsOutputVolume = effective,
+                ttsOutputGainMillibels = gainMb,
+                updatedAtMs = nowMs
+            )
+        }
+    }
+
+    fun registerVoiceSessionSyncHook(
+        onResync: (forceLowPowerOverride: Boolean, reason: String) -> VoiceSessionState?
+    ) {
+        synchronized(settleLock) {
+            voiceSessionSyncHook = onResync
+        }
+    }
+
+    fun registerVoiceSessionAutoResetHooks(
+        onAttemptRecovery: (attempt: Int, errorLabel: String) -> Boolean,
+        onSettleToIdle: (reason: String) -> Unit
+    ) {
+        synchronized(settleLock) {
+            voiceRecoveryAttemptHook = onAttemptRecovery
+            voiceSettleToIdleHook = onSettleToIdle
+        }
+    }
+
+    fun setAutoResetBackoffBaseMsForTest(baseMs: Long) {
+        synchronized(settleLock) {
+            autoResetBackoffBaseMs = baseMs.coerceAtLeast(1L)
+        }
+    }
+
+    fun computeExponentialBackoffMs(attempt: Int): Long {
+        val safeAttempt = attempt.coerceIn(1, 10)
+        val base = autoResetBackoffBaseMs.coerceAtLeast(1L)
+        val multiplier = 1L shl (safeAttempt - 1)
+        return (base * multiplier).coerceAtMost(MAX_RECOVERY_BACKOFF_MS)
+    }
+
+    /**
+     * Forces a manual synchronization of [voiceSessionState] and [voiceActivityState] with the
+     * active voice runtime (especially useful during Low Power `<15%` mode override), clearing
+     * stale transient error recovery states.
+     */
+    fun resyncVoiceSessionState(
+        forceLowPowerOverride: Boolean = false,
+        reason: String = "manual_flush_sync"
+    ): VoiceSessionSyncResult {
+        val previous = _voiceSessionState.value
+        val nowMs = clockMsProvider()
+        val hadRecoveryState: Boolean
+        val syncHook: ((Boolean, String) -> VoiceSessionState?)?
+        synchronized(settleLock) {
+            voiceRecoveryJob?.cancel()
+            voiceRecoveryJob = null
+            val prevRecovery = _voiceSessionRecoveryState.value
+            hadRecoveryState = prevRecovery.phase != VoiceSessionRecoveryPhase.HEALTHY || prevRecovery.attempt > 0
+            _voiceSessionRecoveryState.value = prevRecovery.copy(
+                phase = VoiceSessionRecoveryPhase.HEALTHY,
+                attempt = 0,
+                nextBackoffMs = 0L,
+                lastErrorLabel = null,
+                lastSettledReason = "manual_sync:$reason",
+                updatedAtMs = nowMs
+            )
+            _disciplineState.update { current ->
+                current.copy(
+                    voiceSessionRecoveryPhase = VoiceSessionRecoveryPhase.HEALTHY,
+                    updatedAtMs = nowMs
+                )
+            }
+            syncHook = voiceSessionSyncHook
+        }
+
+        val resolvedState = runCatching {
+            syncHook?.invoke(forceLowPowerOverride, reason)
+        }.getOrNull() ?: _voiceActivityState.value.toVoiceSessionState()
+
+        updateVoiceSessionState(
+            newState = resolvedState,
+            source = "manual_resync:$reason",
+            isDictating = _voiceActivityState.value == VoiceActivityState.DICTATING
+        )
+        val summary = buildString {
+            append("Voice Session synchronized (${previous.displayLabel} -> ${resolvedState.displayLabel})")
+            if (forceLowPowerOverride) {
+                append(" with Low Power override")
+            }
+            if (hadRecoveryState) {
+                append("; transient errors cleared")
+            }
+        }
+        return VoiceSessionSyncResult(
+            synchronizedState = resolvedState,
+            previousState = previous,
+            clearedTransientErrors = hadRecoveryState,
+            lowPowerOverrideActive = forceLowPowerOverride,
+            summary = summary
+        )
+    }
+
+    /**
+     * Auto-reset state machine entry point for transient voice session errors.
+     * Attempts exponential-backoff recovery up to [MAX_TRANSIENT_RECOVERY_ATTEMPTS] times,
+     * and settles safely to [VoiceSessionState.IDLE] if unrecoverable or retries exhaust.
+     */
+    fun reportTransientVoiceError(
+        errorLabel: String,
+        isRecoverable: Boolean = true,
+        source: String = "voice_pipeline"
+    ): VoiceSessionRecoveryState {
+        val nowMs = clockMsProvider()
+        val cleanError = errorLabel.ifBlank { "TRANSIENT_VOICE_ERROR" }
+        var shouldSettleImmediately = false
+        var attemptHookToRun: ((Int, String) -> Boolean)? = null
+        var scheduledAttempt = 0
+        var scheduledBackoff = 0L
+        val snapshot: VoiceSessionRecoveryState
+
+        synchronized(settleLock) {
+            voiceRecoveryJob?.cancel()
+            voiceRecoveryJob = null
+            val current = _voiceSessionRecoveryState.value
+            if (!isRecoverable || current.attempt >= current.maxAttempts) {
+                shouldSettleImmediately = true
+                snapshot = current.copy(
+                    phase = VoiceSessionRecoveryPhase.SETTLED_IDLE,
+                    attempt = 0,
+                    lastErrorLabel = cleanError,
+                    nextBackoffMs = 0L,
+                    totalAutoResets = current.totalAutoResets + 1,
+                    lastSettledReason = if (!isRecoverable) {
+                        "unrecoverable:$cleanError"
+                    } else {
+                        "max_retries_exhausted:$cleanError"
+                    },
+                    updatedAtMs = nowMs
+                )
+                _voiceSessionRecoveryState.value = snapshot
+                _disciplineState.update {
+                    it.copy(
+                        voiceSessionRecoveryPhase = VoiceSessionRecoveryPhase.SETTLED_IDLE,
+                        updatedAtMs = nowMs
+                    )
+                }
+            } else {
+                scheduledAttempt = current.attempt + 1
+                scheduledBackoff = computeExponentialBackoffMs(scheduledAttempt)
+                attemptHookToRun = voiceRecoveryAttemptHook
+                snapshot = current.copy(
+                    phase = VoiceSessionRecoveryPhase.RECOVERING,
+                    attempt = scheduledAttempt,
+                    lastErrorLabel = cleanError,
+                    nextBackoffMs = scheduledBackoff,
+                    updatedAtMs = nowMs
+                )
+                _voiceSessionRecoveryState.value = snapshot
+                _disciplineState.update {
+                    it.copy(
+                        voiceSessionRecoveryPhase = VoiceSessionRecoveryPhase.RECOVERING,
+                        updatedAtMs = nowMs
+                    )
+                }
+            }
+        }
+
+        if (shouldSettleImmediately) {
+            settleVoiceSessionToIdleSafely(
+                reason = snapshot.lastSettledReason ?: "auto_reset_settled_idle",
+                errorLabel = cleanError
+            )
+            return _voiceSessionRecoveryState.value
+        }
+
+        updateVoiceActivityState(
+            newState = VoiceActivityState.RECONNECTING,
+            source = "auto_reset_attempt_${scheduledAttempt}:$cleanError:$source"
+        )
+
+        synchronized(settleLock) {
+            lateinit var launchedRecoveryJob: Job
+            launchedRecoveryJob = settleScope.launch {
+                delay(scheduledBackoff)
+                val stillActive = synchronized(settleLock) {
+                    voiceRecoveryJob === launchedRecoveryJob &&
+                        _voiceSessionRecoveryState.value.phase == VoiceSessionRecoveryPhase.RECOVERING
+                }
+                if (!stillActive) return@launch
+                val recoveredOrArmed = runCatching {
+                    attemptHookToRun?.invoke(scheduledAttempt, cleanError) ?: false
+                }.getOrDefault(false)
+                if (!recoveredOrArmed) {
+                    settleVoiceSessionToIdleSafely(
+                        reason = "auto_reset_hook_unavailable_or_blocked:$cleanError",
+                        errorLabel = cleanError
+                    )
+                }
+            }
+            voiceRecoveryJob = launchedRecoveryJob
+        }
+        return snapshot
+    }
+
+    /**
+     * Marks the voice session state machine healthy again after a recovery retry succeeds.
+     */
+    fun notifyVoiceSessionRecovered(source: String = "ready") {
+        val nowMs = clockMsProvider()
+        synchronized(settleLock) {
+            voiceRecoveryJob?.cancel()
+            voiceRecoveryJob = null
+            val current = _voiceSessionRecoveryState.value
+            val wasRecoveringOrSettled = current.phase != VoiceSessionRecoveryPhase.HEALTHY || current.attempt > 0
+            if (wasRecoveringOrSettled) {
+                _voiceSessionRecoveryState.value = current.copy(
+                    phase = VoiceSessionRecoveryPhase.HEALTHY,
+                    attempt = 0,
+                    nextBackoffMs = 0L,
+                    lastErrorLabel = null,
+                    totalAutoResets = if (current.phase == VoiceSessionRecoveryPhase.RECOVERING) {
+                        current.totalAutoResets + 1
+                    } else {
+                        current.totalAutoResets
+                    },
+                    lastSettledReason = "recovered:$source",
+                    updatedAtMs = nowMs
+                )
+            }
+            _disciplineState.update {
+                it.copy(
+                    voiceSessionRecoveryPhase = VoiceSessionRecoveryPhase.HEALTHY,
+                    updatedAtMs = nowMs
+                )
+            }
+        }
+    }
+
+    /**
+     * Safely settles the voice session state machine back to [VoiceSessionState.IDLE],
+     * releasing mic ownership and resetting transient recovery counters.
+     */
+    fun settleVoiceSessionToIdleSafely(
+        reason: String = "auto_reset_idle",
+        errorLabel: String? = null
+    ) {
+        val nowMs = clockMsProvider()
+        val settleHook: ((String) -> Unit)?
+        synchronized(settleLock) {
+            voiceRecoveryJob?.cancel()
+            voiceRecoveryJob = null
+            settleHook = voiceSettleToIdleHook
+            val current = _voiceSessionRecoveryState.value
+            val nextTotal = if (current.phase == VoiceSessionRecoveryPhase.RECOVERING) {
+                current.totalAutoResets + 1
+            } else {
+                current.totalAutoResets
+            }
+            _voiceSessionRecoveryState.value = current.copy(
+                phase = VoiceSessionRecoveryPhase.SETTLED_IDLE,
+                attempt = 0,
+                nextBackoffMs = 0L,
+                lastErrorLabel = errorLabel ?: current.lastErrorLabel,
+                totalAutoResets = nextTotal,
+                lastSettledReason = reason,
+                updatedAtMs = nowMs
+            )
+            _disciplineState.update {
+                it.copy(
+                    voiceSessionRecoveryPhase = VoiceSessionRecoveryPhase.SETTLED_IDLE,
+                    updatedAtMs = nowMs
+                )
+            }
+        }
+        updateMicOwner(VoiceMicOwner.NONE)
+        updateVoiceSessionState(VoiceSessionState.IDLE, source = "auto_reset_settle:$reason")
+        runCatching { settleHook?.invoke(reason) }
+        emitVisualAlert(
+            title = "Voice Session Auto-Reset",
+            message = if (!errorLabel.isNullOrBlank()) {
+                "Recovered safely to Idle after $errorLabel"
+            } else {
+                "Voice session reset safely to Idle"
+            },
+            category = "VOICE_AUTO_RESET",
+            visualHapticOnly = true
+        )
+    }
+
+    fun updateVoiceSessionState(
+        newState: VoiceSessionState,
+        source: String = "",
+        isDictating: Boolean = false
+    ) {
+        synchronized(settleLock) {
+            _voiceSessionState.value = newState
+        }
+        val mappedActivity = VoiceActivityState.fromVoiceSessionState(newState, isDictating = isDictating)
+        updateVoiceActivityState(mappedActivity, source)
+    }
+
     fun updateVoiceActivityState(
         newState: VoiceActivityState,
-        @Suppress("UNUSED_PARAMETER") source: String = ""
+        source: String = ""
     ) {
         val nowMs = clockMsProvider()
         val previousState: VoiceActivityState
         synchronized(settleLock) {
             previousState = _voiceActivityState.value
+            lastVoiceStateTransitionSource = source
             _voiceActivityState.value = newState
+            _voiceSessionState.value = newState.toVoiceSessionState()
             val gateLocked = _disciplineState.value.isNonAuditoryNavigationGateActive
+            val suppressForHandsFree = isHandsFreeChimeSuppressionActive()
             _disciplineState.update { current ->
                 current.copy(
                     voiceActivityState = newState,
-                    isVisualHapticOnlyMode = newState.isAudioGated || gateLocked,
+                    isVisualHapticOnlyMode = newState.isAudioGated || gateLocked || suppressForHandsFree,
                     deferredAudibleCount = deferredQueue.size(),
                     updatedAtMs = nowMs
                 )
             }
-            if (newState != VoiceActivityState.IDLE || gateLocked) {
+            if (newState != VoiceActivityState.IDLE || gateLocked || suppressForHandsFree) {
                 idleSettleFlushJob?.cancel()
                 idleSettleFlushJob = null
             } else {
@@ -459,16 +1008,17 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
         val nowMs = clockMsProvider()
         synchronized(settleLock) {
             val current = _disciplineState.value
+            val suppressForHandsFree = isHandsFreeChimeSuppressionActive()
             if (current.isNonAuditoryNavigationGateActive != active) {
                 _disciplineState.update { state ->
                     state.copy(
                         isNonAuditoryNavigationGateActive = active,
-                        isVisualHapticOnlyMode = state.voiceActivityState.isAudioGated || active,
+                        isVisualHapticOnlyMode = state.voiceActivityState.isAudioGated || active || suppressForHandsFree,
                         updatedAtMs = nowMs
                     )
                 }
             }
-            if (active || _voiceActivityState.value != VoiceActivityState.IDLE) {
+            if (active || _voiceActivityState.value != VoiceActivityState.IDLE || suppressForHandsFree) {
                 idleSettleFlushJob?.cancel()
                 idleSettleFlushJob = null
             } else if (deferredQueue.size() > 0) {
@@ -482,7 +1032,9 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
 
     fun shouldSuppressAudibleFeedback(overrideState: VoiceActivityState? = null): Boolean {
         val state = overrideState ?: _voiceActivityState.value
-        return state.isAudioGated || _disciplineState.value.isNonAuditoryNavigationGateActive
+        return state.isAudioGated ||
+            _disciplineState.value.isNonAuditoryNavigationGateActive ||
+            isHandsFreeChimeSuppressionActive()
     }
 
     fun getDeferredQueueSnapshot(): List<DeferredAudibleAlert> = deferredQueue.snapshot()
@@ -657,7 +1209,7 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
 
     private fun scheduleIdleSettleFlushLocked() {
         idleSettleFlushJob?.cancel()
-        if (deferredQueue.size() <= 0) {
+        if (deferredQueue.size() <= 0 || isHandsFreeChimeSuppressionActive()) {
             idleSettleFlushJob = null
             return
         }
@@ -672,7 +1224,8 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
                     return@launch
                 }
                 if (_voiceActivityState.value != VoiceActivityState.IDLE ||
-                    _disciplineState.value.isNonAuditoryNavigationGateActive
+                    _disciplineState.value.isNonAuditoryNavigationGateActive ||
+                    isHandsFreeChimeSuppressionActive()
                 ) {
                     return@launch
                 }
@@ -857,24 +1410,44 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
         synchronized(settleLock) {
             idleSettleFlushJob?.cancel()
             idleSettleFlushJob = null
+            voiceRecoveryJob?.cancel()
+            voiceRecoveryJob = null
             syncedHapticPulseJob?.cancel()
             syncedHapticPulseJob = null
             lastScheduledHapticSyncOffsetMs = 0
             syncedHapticSeq.set(0L)
             deferredQueue.clear()
             clockMsProvider = { System.currentTimeMillis() }
+            elapsedRealtimeMsProvider = { android.os.SystemClock.elapsedRealtime() }
             settleDispatcher = Dispatchers.Default
             settleScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             consolidatedChimeOverride = null
+            autoResetBackoffBaseMs = INITIAL_RECOVERY_BACKOFF_MS
+            voiceSessionSyncHook = null
+            voiceRecoveryAttemptHook = null
+            voiceSettleToIdleHook = null
+        }
+        synchronized(focusMutexLock) {
+            exclusiveAudioFocusAcquiredElapsedMs = -1L
+            audioFocusAbandonRejectedRapidCycleCount = 0
         }
         synchronized(playbackLock) {
             activeLeaseToken = null
             handsFreePausedByLease = false
             isHandsFreeActiveProvider = { false }
+            isHandsFreeLoopArmed = false
             pauseHandsFreeForPlaybackHook = null
             resumeHandsFreeAfterPlaybackHook = null
         }
+        lastVoiceStateTransitionSource = ""
+        _voiceSessionState.value = VoiceSessionState.IDLE
         _voiceActivityState.value = VoiceActivityState.IDLE
+        _voiceSessionRecoveryState.value = VoiceSessionRecoveryState()
+        _ttsVolumeBoostEnabled.value = false
+        _baseTtsOutputVolume.value = 1.0f
+        _effectiveTtsOutputVolume.value = 1.0f
+        _ttsOutputGainMillibels.value = 0
+        _hardwareEffectsStatus.value = HardwareAudioEffectsStatus()
         _micOwner.value = VoiceMicOwner.NONE
         _hasPassiveOrActiveAudioFocus.value = false
         _disciplineState.value = AudioDisciplineState()

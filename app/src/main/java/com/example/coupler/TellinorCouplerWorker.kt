@@ -11,6 +11,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.example.data.db.AppDatabase
 import com.example.nexus.data.ChatThreadMessageEntity
+import com.example.util.rethrowIfCancellation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -92,6 +93,7 @@ class TellinorCouplerWorker(
                 delay(1000L)
             }
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             Log.e(TAG, "Error in WebSocket session loop: ${e.message}", e)
         } finally {
             ws.close(1000, "Worker stopping")

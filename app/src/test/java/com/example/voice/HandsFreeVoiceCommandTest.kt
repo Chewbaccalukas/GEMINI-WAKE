@@ -25,7 +25,6 @@ class HandsFreeVoiceCommandTest {
         org.robolectric.Shadows.shadowOf(context as android.app.Application)
             .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
         WakeWordVoiceService.isMainActivityInForeground = true
-        WakeWordVoiceService.isWindowFocusedGlobal = true
         WakeWordVoiceService.hasActiveOverlayOrShade = false
         WakeWordVoiceService.isForegroundHandsFreeClientActive = false
         WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
@@ -237,13 +236,13 @@ class HandsFreeVoiceCommandTest {
         val viewModel = com.example.ui.MainViewModel(app)
         val manager = viewModel.wakeWordManager
 
-        // Verify passive standby uses AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        // Verify Phase A conversational mutex uses AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
         assertEquals(
-            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE,
             manager.audioFocusGainMode
         )
         assertEquals(
-            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE,
             WakeWordVoiceService.AUDIO_FOCUS_GAIN_MODE
         )
 
@@ -1129,21 +1128,10 @@ class HandsFreeVoiceCommandTest {
             viewModel.toggleHandsFreeVoice(false)
         }
 
-        // 1. Verify Window Focus Guard blocks coordinator startListening() and AudioRecord.startRecording() when unfocused and hands-free is OFF
+        // 1. Phase A: UI/Window focus changes never tear down or block mic start/stop lifecycle
         viewModel.onWindowFocusChanged(false)
-        assertFalse(viewModel.hasWindowFocus.value)
-        assertFalse(viewModel.speechRecognitionCoordinator.isWindowFocused)
-        assertFalse(viewModel.wakeWordManager.hasActiveWindowFocus)
-        assertTrue(viewModel.speechRecognitionCoordinator.shouldAbortListening())
-        assertFalse(viewModel.speechRecognitionCoordinator.startListening(userInitiated = true))
-        viewModel.wakeWordManager.startContinuousListening(forceActiveTurn = true)
-        assertFalse(viewModel.wakeWordManager.isListening.value)
-
-        // Restore window focus and verify ChatScreen mic button stops background service listener before starting interactive dictation
+        assertFalse(viewModel.speechRecognitionCoordinator.shouldAbortListening())
         viewModel.onWindowFocusChanged(true)
-        assertTrue(viewModel.hasWindowFocus.value)
-        assertTrue(viewModel.speechRecognitionCoordinator.isWindowFocused)
-        assertTrue(viewModel.wakeWordManager.hasActiveWindowFocus)
         assertTrue(viewModel.toggleInChatDictation())
         assertTrue(viewModel.isInChatDictationActive.value)
         assertTrue(WakeWordVoiceService.isExternalSpeechRecognizerActive.value)
@@ -1314,15 +1302,17 @@ class HandsFreeVoiceCommandTest {
             viewModel.isHandsFreeActive.value
         )
 
-        // 4. Stale pause recovery on window focus: if a background glitch set isIntentionallyPaused = true,
-        //    onWindowFocusChanged(true) forces isIntentionallyPaused = false when hands-free is ON
+        // 4. Phase A decouples UI/window focus from audio lifecycle: onWindowFocusChanged(true) leaves pause state untouched,
+        //    while explicit resetDiagnosticAudioMutexLocks() clears stale pause flags.
         viewModel.speechRecognitionCoordinator.setIntentionallyPaused(true)
         assertTrue(viewModel.speechRecognitionCoordinator.isIntentionallyPaused)
         viewModel.onWindowFocusChanged(true)
-        assertFalse(
-            "onWindowFocusChanged(true) must clear isIntentionallyPaused when hands-free is ON and not processing",
+        assertTrue(
+            "Phase A decouples onWindowFocusChanged(true) from coordinator pause state",
             viewModel.speechRecognitionCoordinator.isIntentionallyPaused
         )
+        viewModel.resetDiagnosticAudioMutexLocks()
+        assertFalse(viewModel.speechRecognitionCoordinator.isIntentionallyPaused)
 
         // 5. Explicit user toggle OFF after > 400ms -> sets isHandsFreeActive = false and isIntentionallyPaused = true
         simulatedClockMs += 500L
@@ -1696,18 +1686,14 @@ class HandsFreeVoiceCommandTest {
         viewModel.setPermissionGrantedOverrideForTest(true)
         viewModel.onWindowFocusChanged(true)
 
-        // 1. Verify 150ms windowFocus settle constant and transient focus loss behavior
-        assertEquals(150L, SpeechRecognitionCoordinator.WINDOW_FOCUS_DEBOUNCE_MS)
-        assertEquals(150L, WakeWordManager.WINDOW_FOCUS_DEBOUNCE_MS)
-
+        // 1. Verify UI/window focus changes never recreate SpeechRecognizer in Phase A single-engine pipeline
         val initialRecreations = viewModel.speechRecognitionCoordinator.recognizerRecreationCount
         viewModel.onWindowFocusChanged(false)
-        // Simulate transient notification shade pull-down (< 150ms) followed by focus restoration
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
             .idleFor(java.time.Duration.ofMillis(80))
         viewModel.onWindowFocusChanged(true)
         assertEquals(
-            "Transient windowFocus loss (< 150ms) must NEVER recreate SpeechRecognizer",
+            "UI/window focus changes must NEVER recreate SpeechRecognizer",
             initialRecreations,
             viewModel.speechRecognitionCoordinator.recognizerRecreationCount
         )
@@ -1789,6 +1775,10 @@ class HandsFreeVoiceCommandTest {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val viewModel = com.example.ui.MainViewModel(app)
         viewModel.setPermissionGrantedOverrideForTest(true)
+        if (viewModel.isHandsFreeActive.value) {
+            viewModel.resetHandsFreeToggleDebounceForTest()
+            viewModel.toggleHandsFreeVoice(enabled = false)
+        }
 
         // Simulate service previously paused in memory (e.g. via internal dictation or manual pause)
         WakeWordVoiceService.pauseForInternalDictationInMemory()
@@ -1816,13 +1806,13 @@ class HandsFreeVoiceCommandTest {
             WakeWordVoiceService.isIntentionallyPaused
         )
 
-        // Re-enable Hands-Free, then test window focus regain & diagnostic mutex reset unpausing
+        // Re-enable Hands-Free, then verify Phase A UI window-focus decoupling & diagnostic mutex reset unpausing
         viewModel.resetHandsFreeToggleDebounceForTest()
         viewModel.toggleHandsFreeVoice(enabled = true)
         WakeWordVoiceService.setIntentionallyPaused(true)
         viewModel.onWindowFocusChanged(true)
-        assertFalse(
-            "onWindowFocusChanged(true) while Hands-Free is active and not processing must unpause WakeWordVoiceService",
+        assertTrue(
+            "Phase A decouples onWindowFocusChanged from audio/service pause state",
             WakeWordVoiceService.isIntentionallyPaused
         )
 
@@ -1917,15 +1907,16 @@ class HandsFreeVoiceCommandTest {
                 "Chat must remain in foreground across onWindowFocusChanged(true)",
                 viewModel.currentScreen.value is com.example.Screen.Chat
             )
+            // Verify single-engine SpeechRecognitionCoordinator never spawns a legacy PCM AudioRecord spotter
             var pcmSpotterInvoked = false
             val coordinator = SpeechRecognitionCoordinator(
                 context = app,
                 scope = this,
-                autoStartOnWindowFocus = false,
+                isContinuousModeEnabled = { true },
                 onFallbackToPcmRequested = { pcmSpotterInvoked = true }
             )
-            assertTrue(coordinator.startPassivePcmSpotterMonitoring("unit_test"))
-            assertTrue("Passive monitoring must delegate to lightweight PCM spotter", pcmSpotterInvoked)
+            assertFalse(pcmSpotterInvoked)
+            coordinator.destroy()
             viewModel.cleanShutdown(null)
         } finally {
             db.close()

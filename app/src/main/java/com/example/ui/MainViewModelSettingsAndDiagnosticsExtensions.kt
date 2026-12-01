@@ -37,7 +37,9 @@ fun MainViewModel.getAvailableActiveChatsSync(): List<ChatSession> {
     if (managerChats.isNotEmpty()) return managerChats
     return runCatching {
         kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-            repository.getAllChatsSync().filter { !it.isDeleted && it.id > 0L }
+            kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                repository.getAllChatsSync().filter { !it.isDeleted && it.id > 0L }
+            }.orEmpty()
         }
     }.getOrDefault(emptyList())
 }
@@ -458,10 +460,7 @@ fun MainViewModel.onAudioPermissionResult(granted: Boolean) {
     _hasRecordAudioPermission.value = granted
     _requiresAudioPermission.value = false
     if (granted) {
-        // Returning from the system permission dialog restores foreground window focus
         _hasWindowFocus.value = true
-        speechRecognitionCoordinator.setWindowFocused(true)
-        wakeWordManager.setWindowFocused(true)
 
         val shouldStartInChat = pendingInChatDictationAfterPermission
         pendingInChatDictationAfterPermission = false
@@ -1268,7 +1267,7 @@ fun MainViewModel.buildDiagnosticReportString(
         appendLine("=== GEMINI WAKE SPEECHRECOGNIZER & MUTEX DIAGNOSTIC REPORT ===")
         appendLine("Generated: ${sdf.format(java.util.Date(System.currentTimeMillis()))}")
         appendLine("Recognizer Listening: ${snap.isListening} | WakeManager Listening: $unifiedWakeListening | Mic Owner: $micOwnerLabel")
-        appendLine("Window Focus: ${snap.isWindowFocused} | Intentionally Paused: ${snap.isIntentionallyPaused}")
+        appendLine("Session State: ${snap.voiceSessionState.name} | Intentionally Paused: ${snap.isIntentionallyPaused}")
         appendLine("Processing Mutex: ${snap.isProcessing} | Sleep Mode: ${snap.isAsleep || _isSleepMode.value}")
         appendLine("In-Chat Dictation: ${snap.isInChatDictationMode} | Voice Nav Mutex Locked: ${_isNavigatingViaVoiceCommand.value}")
         appendLine("Exclusive Audio Focus: $unifiedFocusHeld | Hands-Free Mode: ${_isHandsFreeActive.value}")
@@ -1814,8 +1813,11 @@ fun MainViewModel.setAssistantVoiceVolume(volume: Float) {
     val clamped = volume.coerceIn(0f, 1f)
     _assistantVoiceVolume.value = clamped
     appPrefs.edit().putFloat("assistant_voice_volume", clamped).apply()
-    streamingVoicePlayer.setVolume(clamped)
     AppSettingsManager.setAssistantVoiceVolume(getApplication(), clamped)
+    streamingVoicePlayer.setVolume(clamped)
+    if (isTextToSpeechManagerInitialized) {
+        textToSpeechManager.setVolume(clamped)
+    }
 }
 
 fun MainViewModel.refreshNetworkStatus() {
@@ -2077,96 +2079,30 @@ fun MainViewModel.setHeartbeatPingOnlyMode(enabled: Boolean) {
 }
 
 fun MainViewModel.onWindowFocusChanged(hasFocus: Boolean) {
-    if (!hasFocus && isActivityResumed) {
-        com.example.voice.WakeWordVoiceService.dispatchDiagnosticTrace(
-            "WINDOW_FOCUS_LOSS_IGNORED_ACTIVITY_RESUMED",
-            "source=MainViewModel isActivityResumed=true dictating=${_isInChatDictationActive.value} handsFree=${_isHandsFreeActive.value}"
-        )
-        speechRecognitionCoordinator.recordTrace(
-            "WINDOW_FOCUS_LOSS_IGNORED_ACTIVITY_RESUMED",
-            "isActivityResumed=true dictating=${_isInChatDictationActive.value} coordinatorDictating=${speechRecognitionCoordinator.isInChatDictationMode}"
-        )
-        return
-    }
     _hasWindowFocus.value = hasFocus
-    com.example.voice.WakeWordVoiceService.isWindowFocusedGlobal = hasFocus
-    windowFocusDebounceJob?.cancel()
-    windowFocusDebounceJob = null
-
     if (!hasFocus) {
-        if (!shouldMaintainContinuousChatDictation()) {
-            _isInChatDictationActive.value = false
-        }
-        speechRecognitionCoordinator.setWindowFocused(false)
-        wakeWordManager.setWindowFocused(false)
         return
     }
-
     // Preserve ChatDetail navigation state across window re-focus via in-memory SavedStateHandle["activeChatId"] only
     val persistedChatId = savedStateHandle.get<Long>(MainViewModel.SAVED_STATE_KEY_ACTIVE_CHAT_ID)?.takeIf { it > 0L }
         ?: _currentChatId.value?.takeIf { it > 0L }
     if (persistedChatId != null && _currentScreen.value is com.example.Screen.Home) {
         openChat(persistedChatId)
     }
-
     com.example.voice.WakeWordVoiceService.cancelWakeWordReadyCueNotification(getApplication())
-    speechRecognitionCoordinator.setWindowFocused(true)
-    wakeWordManager.setWindowFocused(true)
     syncClipboardNow("window_focus_gained")
-
-    val deferredWakePhrase = pendingBackgroundWakeDictationPhrase
-    if (deferredWakePhrase != null) {
-        pendingBackgroundWakeDictationPhrase = null
-        if (!_isSleepMode.value && _currentScreen.value is com.example.Screen.Chat) {
-            startHandsFreeInChatDictationAfterWake(deferredWakePhrase)
-            return
-        }
-    }
-
-    val isHandsFreeModeEnabled = _isHandsFreeActive.value && !_isSleepMode.value
-    val isProcessingCommand = speechRecognitionCoordinator.isProcessing ||
-        _isGenerating.value ||
-        isOrionVoicePlaying.value ||
-        textToSpeechManager.isSpeaking.value ||
-        textToSpeechManager.hasPendingSettlingDelay ||
-        _isNavigatingViaVoiceCommand.value ||
-        _isWakeHandoffInProgress.value
-
-    if (isHandsFreeModeEnabled && !isProcessingCommand) {
-        audioRecorder.setIntentionallyPaused(false)
-        speechRecognitionCoordinator.setIntentionallyPaused(false)
-        speechRecognitionCoordinator.setInputFocusPaused(false)
-        com.example.voice.WakeWordVoiceService.resumeAfterInternalDictationInMemory()
-        com.example.voice.WakeWordVoiceService.setIntentionallyPaused(false)
-        if (shouldMaintainContinuousChatDictation()) {
-            _isInternalDictationActive.value = true
-        }
-        if (!_isInChatDictationActive.value &&
-            !speechRecognitionCoordinator.isInChatDictationMode &&
-            !speechRecognitionCoordinator.hasPendingWakeHandoffSettle &&
-            (!android.speech.SpeechRecognizer.isRecognitionAvailable(getApplication()) ||
-                !speechRecognitionCoordinator.hasPendingWindowFocusDebounce)
-        ) {
-            startContinuousWakeWordListening(userInitiated = false)
-        }
-    }
 }
 
 /**
- * Invoked from `MainActivity.onPause()`. Preserves `_isHandsFreeActive` (`TRUE`), never emits
- * `RADAR_TOGGLE_OFF`, and never invokes `stopListening(markIntentionallyPaused = true)`.
- * Avoids starting/promoting [WakeWordVoiceService] during transient window/IME focus pauses inside a chat
- * so Samsung One UI never pushes the foreground Activity to Recents.
+ * Invoked from `MainActivity.onPause()`. Preserves `_isHandsFreeActive` (`TRUE`) and active mic
+ * session so UI navigation, drawers, or focus shifts never cancel or tear down audio capture.
  */
 fun MainViewModel.onAppPaused() {
     isActivityResumed = false
     if (isProximityGestureControllerInitialized) {
         proximityGestureController.stopMonitoring()
     }
-    _isInChatDictationActive.value = false
-    speechRecognitionCoordinator.setInChatDictationMode(false)
     if (_isHandsFreeActive.value &&
-        _currentScreen.value !is com.example.Screen.Chat &&
         !lowPowerModeEnabled.value &&
         !_isSleepMode.value &&
         !speechRecognitionCoordinator.isProcessing &&
@@ -2188,14 +2124,8 @@ fun MainViewModel.onAppBackgrounded() {
         proximityGestureController.stopMonitoring()
     }
     com.example.voice.WakeWordVoiceService.isMainActivityInForeground = false
-    com.example.voice.WakeWordVoiceService.isWindowFocusedGlobal = false
     com.example.voice.WakeWordVoiceService.isForegroundHandsFreeClientActive = false
     com.example.voice.WakeWordVoiceService.setAppInBackground(true)
-    _hasWindowFocus.value = false
-    _isInChatDictationActive.value = false
-    speechRecognitionCoordinator.setWindowFocused(false)
-    wakeWordManager.setWindowFocused(false)
-    destroySpeechRecognizerInternal(markIntentionallyPaused = false)
     if (_isHandsFreeActive.value &&
         !lowPowerModeEnabled.value &&
         !_isSleepMode.value &&
@@ -2214,7 +2144,6 @@ fun MainViewModel.onAppBackgrounded() {
 fun MainViewModel.onAppForegrounded() {
     isAppInForeground = true
     com.example.voice.WakeWordVoiceService.isMainActivityInForeground = true
-    com.example.voice.WakeWordVoiceService.isWindowFocusedGlobal = true
     com.example.voice.WakeWordVoiceService.setAppInBackground(false)
     _hasWindowFocus.value = true
     val persistedChatId = savedStateHandle.get<Long>(MainViewModel.SAVED_STATE_KEY_ACTIVE_CHAT_ID)?.takeIf { it > 0L }
@@ -2222,8 +2151,6 @@ fun MainViewModel.onAppForegrounded() {
     if (persistedChatId != null && _currentScreen.value is com.example.Screen.Home) {
         openChat(persistedChatId)
     }
-    speechRecognitionCoordinator.setWindowFocused(true)
-    wakeWordManager.setWindowFocused(true)
     syncClipboardNow("app_foregrounded")
     val isHandoffOrTtsBusy = _isWakeHandoffInProgress.value ||
         _isInChatDictationActive.value ||

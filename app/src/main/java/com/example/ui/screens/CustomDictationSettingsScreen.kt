@@ -35,7 +35,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
@@ -48,7 +47,6 @@ import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -371,6 +369,7 @@ fun CustomDictationSettingsScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                expandedHeight = com.example.ui.components.rememberAdaptiveTopBarExpandedHeight(),
                 title = {
                     Column {
                         Text(
@@ -389,18 +388,12 @@ fun CustomDictationSettingsScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .minimumInteractiveComponentSize()
-                            .testTag("custom_dictation_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.custom_dictation_back_desc)
-                        )
-                    }
+                    com.example.ui.components.GemiSecondaryBackButton(
+                        onBack = onBack,
+                        testTag = "custom_dictation_back_button",
+                        contentDescription = stringResource(R.string.custom_dictation_back_desc),
+                        hapticLabel = "Custom Dictation Back"
+                    )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface
@@ -414,7 +407,7 @@ fun CustomDictationSettingsScreen(
                 .padding(innerPadding)
                 .navigationBarsPadding()
         ) {
-            val isWideTablet = maxWidth >= 840.dp
+            val isWideTablet = maxWidth >= 840.dp && maxHeight >= 500.dp
 
             if (isWideTablet) {
                 Row(

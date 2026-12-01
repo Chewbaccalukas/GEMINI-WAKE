@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -87,6 +85,8 @@ import com.example.haptics.HapticManager
 import com.example.haptics.SmartAiCalibrationUiState
 import com.example.haptics.SmartHapticAiCalibrator
 import com.example.profile.HardwareTargetKey
+import com.example.ui.components.GemiSecondaryBackButton
+import com.example.ui.components.rememberAdaptiveTopBarExpandedHeight
 import com.example.voice.AudioStateMediator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -159,6 +159,7 @@ fun AdaptiveHapticCalibrationScreen(
         modifier = Modifier.testTag("adaptive_haptic_calibration_screen"),
         topBar = {
             TopAppBar(
+                expandedHeight = rememberAdaptiveTopBarExpandedHeight(),
                 title = {
                     Column {
                         Text(
@@ -177,18 +178,12 @@ fun AdaptiveHapticCalibrationScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .minimumInteractiveComponentSize()
-                            .testTag("adaptive_cal_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.adaptive_haptic_cal_back_cd)
-                        )
-                    }
+                    GemiSecondaryBackButton(
+                        onBack = onBack,
+                        testTag = "adaptive_cal_back_button",
+                        contentDescription = stringResource(R.string.adaptive_haptic_cal_back_cd),
+                        hapticLabel = "Adaptive Calibration Back"
+                    )
                 },
                 actions = {
                     Row(

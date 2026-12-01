@@ -354,10 +354,19 @@ fun AnalyticsDashboardScreen(
                     }
                 },
                 navigationIcon = {
+                    val view = androidx.compose.ui.platform.LocalView.current
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TopBarLeftNavDrawerButton()
                         IconButton(
-                            onClick = onBack,
+                            onClick = {
+                                com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                                    context = context,
+                                    constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                                    triggerLabel = "Analytics Back Navigation",
+                                    view = view
+                                )
+                                onBack()
+                            },
                             modifier = Modifier
                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .minimumInteractiveComponentSize()
@@ -405,20 +414,24 @@ fun AnalyticsDashboardScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            val isTabletExpanded = maxWidth >= 600.dp
+            val isCompactLandscape = com.example.ui.components.isCompactPhoneLandscape(maxWidth, maxHeight)
+            val isTabletExpanded = com.example.ui.components.isTrueTabletViewport(maxWidth, maxHeight) ||
+                (isCompactLandscape && maxWidth >= 700.dp)
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // #1 Persistent Live Wake Battery Mini-Widget pinned across scroll
-                PersistentWakeBatteryMiniWidget(
-                    livePower = batteryDashboardState.livePower,
-                    onOpenOverlay = { showBatteryOptimizationOverlay = true },
-                    onDownloadPdfReport = {
-                        quickDownloadPdfLauncher.launch(
-                            MultiFormatReportExporter.buildSuggestedFileName("gemi_wake_battery_report", GemiReportFormat.PDF)
-                        )
-                    },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
+                if (!isCompactLandscape) {
+                    // #1 Persistent Live Wake Battery Mini-Widget pinned across scroll on spacious viewports
+                    PersistentWakeBatteryMiniWidget(
+                        livePower = batteryDashboardState.livePower,
+                        onOpenOverlay = { showBatteryOptimizationOverlay = true },
+                        onDownloadPdfReport = {
+                            quickDownloadPdfLauncher.launch(
+                                MultiFormatReportExporter.buildSuggestedFileName("gemi_wake_battery_report", GemiReportFormat.PDF)
+                            )
+                        },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
 
                 LazyColumn(
                     modifier = Modifier
@@ -429,6 +442,19 @@ fun AnalyticsDashboardScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                if (isCompactLandscape) {
+                    item(key = "analytics_landscape_battery_widget") {
+                        PersistentWakeBatteryMiniWidget(
+                            livePower = batteryDashboardState.livePower,
+                            onOpenOverlay = { showBatteryOptimizationOverlay = true },
+                            onDownloadPdfReport = {
+                                quickDownloadPdfLauncher.launch(
+                                    MultiFormatReportExporter.buildSuggestedFileName("gemi_wake_battery_report", GemiReportFormat.PDF)
+                                )
+                            }
+                        )
+                    }
+                }
                 // Filter Bar
                 item(key = "analytics_filters") {
                     Card(

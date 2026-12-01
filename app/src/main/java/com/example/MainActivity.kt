@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -19,6 +20,11 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.fragment.app.FragmentActivity
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
@@ -47,6 +53,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -100,6 +109,7 @@ sealed class Screen {
     object CustomDictationSettings : Screen()
     object WakeWordStudio : Screen()
     object DiagnosticLog : Screen()
+    object HiddenSyncDiagnostics : Screen()
     object CloudBackupVault : Screen()
     object TasksWindow : Screen()
     object RedditPostStudio : Screen()
@@ -138,6 +148,7 @@ object AppRoutes {
     const val HISTORY = "history"
     const val VOICE_INTERACTION_HISTORY = "voice_interaction_history"
     const val DIAGNOSTICS = "diagnostics"
+    const val HIDDEN_SYNC_DIAGNOSTICS = "diagnostics/sync_log"
     const val CLOUD_VAULT = "cloud_vault"
     const val TASKS = "tasks"
     const val REDDIT_STUDIO = "reddit_studio"
@@ -176,6 +187,7 @@ object AppRoutes {
                 clean == SETTINGS_KEYWORD_DICTIONARY_ALT ||
                 clean == STUDIO ||
                 clean == DIAGNOSTICS ||
+                clean == HIDDEN_SYNC_DIAGNOSTICS ||
                 clean == CLOUD_VAULT ||
                 clean == TASKS ||
                 clean == REDDIT_STUDIO ||
@@ -208,6 +220,7 @@ object AppRoutes {
         is Screen.CustomDictationSettings -> CUSTOM_DICTATION_SETTINGS
         is Screen.WakeWordStudio -> STUDIO
         is Screen.DiagnosticLog -> DIAGNOSTICS
+        is Screen.HiddenSyncDiagnostics -> HIDDEN_SYNC_DIAGNOSTICS
         is Screen.CloudBackupVault -> CLOUD_VAULT
         is Screen.TasksWindow -> TASKS
         is Screen.RedditPostStudio -> REDDIT_STUDIO
@@ -223,6 +236,7 @@ object AppRoutes {
 sealed interface PendingAudioAction {
     object ToggleListening : PendingAudioAction
     object StartVoiceRecording : PendingAudioAction
+    object ToggleNeuralVoiceDictationMode : PendingAudioAction
     data class RecordWakeSnippet(val chatId: Long, val slotIndex: Int) : PendingAudioAction
     data class VoiceToText(val onResult: (String) -> Unit) : PendingAudioAction
 }
@@ -240,6 +254,7 @@ class MainActivity : FragmentActivity() {
     private val incomingExternalWebUrl = mutableStateOf<String?>(null)
     private val incomingOpenBackupExport = mutableStateOf(false)
     private var isActivityResumed: Boolean = false
+    private var lastStylusFsmGestureAtMs: Long = 0L
     private var boundWakeWordService: WakeWordVoiceService? = null
     private var isVoiceServiceBound: Boolean = false
     private val wakeWordServiceConnection = object : android.content.ServiceConnection {
@@ -267,6 +282,7 @@ class MainActivity : FragmentActivity() {
             viewModel.navigateToScreen(value)
         }
 
+    @OptIn(ExperimentalFoundationApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         // Mandatory App Check configuration with launch intent before super.onCreate or any lazy ViewModel/Firebase access
         configureAppCheck(this, intent)
@@ -393,6 +409,11 @@ class MainActivity : FragmentActivity() {
                                 this@MainActivity.applicationContext
                             )
                         }
+                        runCatching {
+                            com.example.util.RoomFirestoreSyncHistoryManager.initialize(
+                                this@MainActivity.applicationContext
+                            )
+                        }
                     }
                     if (currentUser == null) {
                         runCatching { GoogleAuthManager.attemptAutoSignIn(this@MainActivity) }
@@ -458,9 +479,28 @@ class MainActivity : FragmentActivity() {
                             )
                         } else {
                             androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                val useTabletNavigationRail = maxWidth >= 600.dp
+                                val useTabletNavigationRail = com.example.ui.components.isTrueTabletViewport(maxWidth, maxHeight)
                                 val activeRailChatId by viewModel.currentChatId.collectAsStateWithLifecycle()
-                                androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
+                                androidx.compose.foundation.layout.Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(Unit) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(
+                                                    requireUnconsumed = false,
+                                                    pass = PointerEventPass.Final
+                                                )
+                                                if (down.type != PointerType.Stylus) return@awaitEachGesture
+                                                val up = waitForUpOrCancellation(pass = PointerEventPass.Final)
+                                                if (up != null &&
+                                                    !up.isConsumed &&
+                                                    (up.position - down.position).getDistance() <= viewConfiguration.touchSlop
+                                                ) {
+                                                    triggerStylusVoiceFsmGesture()
+                                                }
+                                            }
+                                        }
+                                ) {
                                     androidx.compose.foundation.layout.Row(modifier = Modifier.fillMaxSize()) {
                                         if (useTabletNavigationRail) {
                                             androidx.compose.material3.NavigationRail(
@@ -492,10 +532,11 @@ class MainActivity : FragmentActivity() {
                                                     label = { Text("Home") },
                                                     modifier = Modifier.testTag("rail_nav_home")
                                                 )
-                                                if (activeRailChatId != null && activeRailChatId!! > 0L) {
+                                                val railChatId = activeRailChatId
+                                                if (railChatId != null && railChatId > 0L) {
                                                     androidx.compose.material3.NavigationRailItem(
                                                         selected = currentScreen is Screen.Chat,
-                                                        onClick = { viewModel.navigateToScreen(Screen.Chat(activeRailChatId!!)) },
+                                                        onClick = { viewModel.navigateToScreen(Screen.Chat(railChatId)) },
                                                         icon = {
                                                             androidx.compose.material3.Icon(
                                                                 imageVector = Icons.AutoMirrored.Filled.Chat,
@@ -542,14 +583,27 @@ class MainActivity : FragmentActivity() {
                                                     label = { Text("History") },
                                                     modifier = Modifier.testTag("rail_nav_history")
                                                 )
+                                                val railSettingsHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                                                 androidx.compose.material3.NavigationRailItem(
                                                     selected = currentScreen is Screen.Settings,
                                                     onClick = { viewModel.navigateToScreen(Screen.Settings) },
                                                     icon = {
-                                                        androidx.compose.material3.Icon(
-                                                            imageVector = Icons.Default.Settings,
-                                                            contentDescription = "Settings"
-                                                        )
+                                                        androidx.compose.foundation.layout.Box(
+                                                            modifier = Modifier.combinedClickable(
+                                                                onClick = { viewModel.navigateToScreen(Screen.Settings) },
+                                                                onLongClick = {
+                                                                    railSettingsHaptic.performHapticFeedback(
+                                                                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
+                                                                    )
+                                                                    viewModel.navigateToScreen(Screen.HiddenSyncDiagnostics)
+                                                                }
+                                                            )
+                                                        ) {
+                                                            androidx.compose.material3.Icon(
+                                                                imageVector = Icons.Default.Settings,
+                                                                contentDescription = "Settings"
+                                                            )
+                                                        }
                                                     },
                                                     label = { Text("Settings") },
                                                     modifier = Modifier.testTag("rail_nav_settings")
@@ -561,7 +615,7 @@ class MainActivity : FragmentActivity() {
                                                 .weight(1f)
                                                 .fillMaxSize()
                                         ) {
-                                            if (isFirstFrameRendered) {
+                                            if (isFirstFrameRendered && currentScreen !is Screen.Settings) {
                                                 com.example.ui.components.HardwareProfileProbationAndSyncBanner(
                                                     envelope = activeDeviceEnvelope,
                                                     syncStatus = deviceSyncStatus,
@@ -597,7 +651,8 @@ class MainActivity : FragmentActivity() {
                                                         )
                                                     }
                                                 )
-                                                if (currentScreen is Screen.Home || currentScreen is Screen.Settings) {
+                                                com.example.ui.components.GlobalAdaptiveSyncLowPowerBanner()
+                                                if (currentScreen is Screen.Home) {
                                                     val authUiAtRoot by GoogleAuthManager.authUiState.collectAsStateWithLifecycle()
                                                     val isPermGateOpenAtRoot by viewModel.isPermissionGateDialogVisible.collectAsStateWithLifecycle()
                                                     val reqAudioAtRoot by viewModel.requiresAudioPermission.collectAsStateWithLifecycle()
@@ -607,17 +662,13 @@ class MainActivity : FragmentActivity() {
                                                         this@MainActivity,
                                                         Manifest.permission.RECORD_AUDIO
                                                     ) == PackageManager.PERMISSION_GRANTED
-                                                    val startupSetupReady = if (currentScreen is Screen.Settings) {
-                                                        true
-                                                    } else {
-                                                        hasMicPermGranted &&
-                                                            !isPermGateOpenAtRoot &&
-                                                            !reqAudioAtRoot &&
-                                                            !reqNotifAtRoot &&
-                                                            !authUiAtRoot.isLoading &&
-                                                            currentUser != null &&
-                                                            tutorialDoneAtRoot
-                                                    }
+                                                    val startupSetupReady = hasMicPermGranted &&
+                                                        !isPermGateOpenAtRoot &&
+                                                        !reqAudioAtRoot &&
+                                                        !reqNotifAtRoot &&
+                                                        !authUiAtRoot.isLoading &&
+                                                        currentUser != null &&
+                                                        tutorialDoneAtRoot
                                                     com.example.ui.components.V581AutonomousTuningOptInCard(
                                                         envelope = activeDeviceEnvelope,
                                                         isStartupSetupComplete = startupSetupReady,
@@ -705,9 +756,77 @@ class MainActivity : FragmentActivity() {
                                             onQuitExit = { requestPowerExitFromSidePanel = true }
                                         )
                                     }
+
+                                    var hasEvaluatedSensitivityWizardAutoLaunch by androidx.compose.runtime.saveable.rememberSaveable {
+                                        mutableStateOf(false)
+                                    }
+                                    val sensitivityWizardState by com.example.voice.SensitivityCalibrationWizardEngine
+                                        .wizardState
+                                        .collectAsStateWithLifecycle()
+                                    val persistedSensitivityWizardFlow = remember(this@MainActivity.applicationContext) {
+                                        com.example.util.WakeWordDataStoreManager.observeSensitivityWizardState(
+                                            this@MainActivity.applicationContext
+                                        )
+                                    }
+                                    val persistedSensitivityWizard by persistedSensitivityWizardFlow.collectAsStateWithLifecycle(
+                                        initialValue = com.example.util.WakeWordDataStoreManager
+                                            .refreshSensitivityWizardPersistedStateSync(
+                                                this@MainActivity.applicationContext
+                                            )
+                                    )
+                                    LaunchedEffect(Unit) {
+                                        com.example.util.RoomFirestoreSyncStatusMonitor.ensureStarted(
+                                            this@MainActivity.applicationContext
+                                        )
+                                    }
+                                    LaunchedEffect(
+                                        isFirstFrameRendered,
+                                        persistedSensitivityWizard.shouldAutoLaunchAtInstall,
+                                        requireStartupLock,
+                                        isStartupUnlocked
+                                    ) {
+                                        if (!isFirstFrameRendered) return@LaunchedEffect
+                                        if (requireStartupLock && !isStartupUnlocked) return@LaunchedEffect
+                                        if (!hasEvaluatedSensitivityWizardAutoLaunch) {
+                                            hasEvaluatedSensitivityWizardAutoLaunch = true
+                                            if (persistedSensitivityWizard.shouldAutoLaunchAtInstall &&
+                                                !sensitivityWizardState.isDialogOpen
+                                            ) {
+                                                com.example.voice.SensitivityCalibrationWizardEngine.openWizard(
+                                                    context = this@MainActivity.applicationContext,
+                                                    startImmediately = false
+                                                )
+                                            }
+                                        }
+                                    }
                                     if (isFirstFrameRendered) {
-                                        com.example.ui.components.InAppHapticAudioDiagnosticHud(
-                                            modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter)
+                                        com.example.ui.components.SensitivityCalibrationWizardDialog(
+                                            state = sensitivityWizardState,
+                                            onBeginFromIntro = {
+                                                com.example.voice.SensitivityCalibrationWizardEngine.advanceFromIntro(
+                                                    context = this@MainActivity.applicationContext,
+                                                    autoStartQuietTest = true
+                                                )
+                                            },
+                                            onStartStepCountdown = {
+                                                com.example.voice.SensitivityCalibrationWizardEngine.startCurrentStepCountdown(
+                                                    context = this@MainActivity.applicationContext
+                                                )
+                                            },
+                                            onSkipStep = {
+                                                com.example.voice.SensitivityCalibrationWizardEngine.skipCurrentStep(
+                                                    context = this@MainActivity.applicationContext
+                                                )
+                                            },
+                                            onRerunWizard = {
+                                                com.example.voice.SensitivityCalibrationWizardEngine.openWizard(
+                                                    context = this@MainActivity.applicationContext,
+                                                    startImmediately = true
+                                                )
+                                            },
+                                            onDismissClose = {
+                                                com.example.voice.SensitivityCalibrationWizardEngine.cancelAndClose()
+                                            }
                                         )
                                     }
                                 }
@@ -867,14 +986,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus && isActivityResumed) {
-            WakeWordVoiceService.dispatchDiagnosticTrace(
-                "WINDOW_FOCUS_LOSS_IGNORED_ACTIVITY_RESUMED",
-                "source=MainActivity isActivityResumed=true"
-            )
-            return
-        }
-        viewModel.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             // Strict Foreground Preservation Guard:
             // Only restore persisted chat when currently on Screen.Home; never override Screen.Settings or other sub-screens.
@@ -1146,6 +1257,37 @@ class MainActivity : FragmentActivity() {
      * .md, .txt, .pdf, .doc, .html, and .json files.
      */
     fun createSupportedFilePickerIntent(): Intent = Companion.createSupportedFilePickerIntent()
+
+    internal fun triggerStylusVoiceFsmGesture(): com.example.voice.VoiceFsmActionResult {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastStylusFsmGestureAtMs > 0L && (now - lastStylusFsmGestureAtMs) < 250L) {
+            return com.example.voice.VoiceFsmActionResult.NoOp
+        }
+        lastStylusFsmGestureAtMs = now
+        return viewModel.handleVoiceHudGesture(
+            gesture = com.example.voice.VoiceFsmGesture.SPEN_BUTTON_OR_STYLUS_HUD,
+            onOpenDiagnostics = {
+                viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
+                viewModel.navigateToScreen(Screen.Settings)
+            }
+        )
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent?): Boolean {
+        if (com.example.voice.VoiceGestureManager.isStylusPrimaryButtonEvent(ev)) {
+            triggerStylusVoiceFsmGesture()
+            return true
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (com.example.voice.VoiceGestureManager.isStylusPrimaryButtonEvent(ev)) {
+            triggerStylusVoiceFsmGesture()
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
+    }
 
     /**
      * File picker intent result handler that validates the selected URI against
@@ -1483,22 +1625,23 @@ fun MainApp(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
+            val resolvedTargetChatId = if (currentScreen is Screen.Chat) currentChatId else null
             val activity = context as? MainActivity
             val started = activity?.handlePickedFileUri(
                 uri = uri,
-                targetChatId = currentChatId,
+                targetChatId = resolvedTargetChatId,
                 action = FileProcessingService.ACTION_PROCESS_FILE_IMPORT
             ) ?: run {
                 FileProcessingService.startServiceForUri(
                     context = context,
                     uri = uri,
-                    targetChatId = currentChatId,
+                    targetChatId = resolvedTargetChatId,
                     action = FileProcessingService.ACTION_PROCESS_FILE_IMPORT
                 )
                 true
             }
             if (started) {
-                Toast.makeText(context, "Processing file in background service...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Importing chat archive...", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1586,6 +1729,9 @@ fun MainApp(
             is PendingAudioAction.StartVoiceRecording -> {
                 viewModel.onUserTappedInChatMicButton()
             }
+            is PendingAudioAction.ToggleNeuralVoiceDictationMode -> {
+                viewModel.toggleStandardChatVsNeuralVoiceDictationMode()
+            }
             is PendingAudioAction.RecordWakeSnippet -> {
                 viewModel.startRecordingWakeSnippet(action.chatId, action.slotIndex)
                 Toast.makeText(context, "Recording snippet #${action.slotIndex + 1}...", Toast.LENGTH_SHORT).show()
@@ -1604,8 +1750,6 @@ fun MainApp(
         pendingAudioAction = null
 
         if (granted) {
-            // Restore foreground window focus immediately after the system permission dialog closes
-            viewModel.onWindowFocusChanged(true)
             viewModel.onAudioPermissionResult(true)
             when (action) {
                 is PendingAudioAction.ToggleListening -> {
@@ -1619,6 +1763,9 @@ fun MainApp(
                     if (!viewModel.isInChatDictationActive.value) {
                         viewModel.onUserTappedInChatMicButton()
                     }
+                }
+                is PendingAudioAction.ToggleNeuralVoiceDictationMode -> {
+                    viewModel.toggleStandardChatVsNeuralVoiceDictationMode()
                 }
                 is PendingAudioAction.RecordWakeSnippet -> {
                     executePendingAction(action)
@@ -1885,8 +2032,7 @@ fun MainApp(
         isTtsSpeaking,
         currentScreen
     ) {
-        if (hasWindowFocus &&
-            hasAudioPermission &&
+        if (hasAudioPermission &&
             isHandsFreeActive &&
             !lowPowerModeEnabled &&
             !isSleepMode &&
@@ -1896,7 +2042,6 @@ fun MainApp(
             !viewModel.speechRecognitionCoordinator.isInChatDictationMode &&
             !viewModel.isUiMicDebouncePending &&
             !viewModel.speechRecognitionCoordinator.hasPendingRestart &&
-            !viewModel.speechRecognitionCoordinator.hasPendingWindowFocusDebounce &&
             !viewModel.speechRecognitionCoordinator.isProcessing &&
             !isUserVoiceTurn &&
             !isNavigatingViaVoiceCommand &&
@@ -2023,6 +2168,9 @@ fun MainApp(
                 onToggleHandsFree = { handleToggleListening() },
                 onRequestVoiceRecording = {
                     requestAudioPermissionAndExecute(PendingAudioAction.StartVoiceRecording)
+                },
+                onToggleNeuralVoiceDictationMode = {
+                    requestAudioPermissionAndExecute(PendingAudioAction.ToggleNeuralVoiceDictationMode)
                 },
                 onEditChat = {
                     chatToEdit = screenChatForRender
@@ -2153,6 +2301,11 @@ fun MainApp(
             statusMessage = statusMessage,
             lastHeardText = lastHeardText,
             onNavigate = navigateInApp
+        )
+    } else if (screen is Screen.HiddenSyncDiagnostics) {
+        com.example.ui.screens.HiddenSyncDiagnosticsScreen(
+            onBack = { navigateInApp(viewModel.popBackStack(Screen.Home)) },
+            onTriggerSyncNow = { viewModel.triggerManualCloudSync() }
         )
     } else if (screen is Screen.WakeWordSettings) {
         MainWakeWordSettingsSection(
@@ -2433,7 +2586,11 @@ fun MainApp(
         )
     }
 
-    com.example.ui.components.InAppWebViewModalSheet()
+    com.example.ui.components.InAppWebViewModalSheet(
+        onAskGemiAboutPage = { url, title ->
+            viewModel.openChatWithBrowserPageContext(url, title)
+        }
+    )
 
     MainSystemGateDialogsSection(
         viewModel = viewModel,
@@ -3001,6 +3158,12 @@ private fun MainGlobalDrawersAndAlertsLayer(
     val inAppVisualAlert by com.example.voice.AudioStateMediator.inAppVisualAlert.collectAsStateWithLifecycle()
     val audioDiscipline by com.example.voice.AudioStateMediator.disciplineState.collectAsStateWithLifecycle()
 
+    LaunchedEffect(adventureStateForOverlay.pendingOfflineSyncCount) {
+        com.example.util.RoomFirestoreSyncStatusMonitor.updateAdventurePendingCount(
+            adventureStateForOverlay.pendingOfflineSyncCount
+        )
+    }
+
     LaunchedEffect(inAppVisualAlert?.id) {
         val alert = inAppVisualAlert ?: return@LaunchedEffect
         kotlinx.coroutines.delay(3500L)
@@ -3020,6 +3183,12 @@ private fun MainGlobalDrawersAndAlertsLayer(
             onOpenVoiceDiagnostics = {
                 viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
                 onNavigate(Screen.Settings)
+            },
+            onBargeInAndResumeListening = {
+                viewModel.bargeInTtsAndRearmListening("activity_pill_barge_in")
+            },
+            onExplicitStopHandsFree = {
+                viewModel.explicitStopHandsFreeVoice("activity_pill_swipe_dismiss")
             }
         )
 
@@ -3199,6 +3368,7 @@ private fun MainChatDetailSection(
     onNavigate: (Screen) -> Unit,
     onToggleHandsFree: () -> Unit,
     onRequestVoiceRecording: () -> Unit,
+    onToggleNeuralVoiceDictationMode: () -> Unit = {},
     onEditChat: () -> Unit,
     onOpenBufferBridgeDialog: () -> Unit,
     onOpenCouplerDialog: () -> Unit,
@@ -3214,6 +3384,7 @@ private fun MainChatDetailSection(
     val hotMessages by viewModel.hotMessages.collectAsStateWithLifecycle()
     val streamingText by viewModel.streamingText.collectAsStateWithLifecycle()
     val isGenerating by viewModel.isGenerating.collectAsStateWithLifecycle()
+    val isTurnWatchdogPromptVisible by viewModel.isTurnWatchdogPromptVisible.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val triggerBanner by viewModel.triggerBanner.collectAsStateWithLifecycle()
     val isAutoSpeakEnabled by viewModel.isAutoSpeakEnabled.collectAsStateWithLifecycle()
@@ -3280,6 +3451,8 @@ private fun MainChatDetailSection(
         messages = hotMessages,
         streamingText = streamingText,
         isGenerating = isGenerating,
+        isTurnWatchdogPromptVisible = isTurnWatchdogPromptVisible,
+        onCancelActiveTurn = { viewModel.cancelActiveGenerationTurn() },
         smartReplyState = smartReplyState,
         onRetrySmartChips = { viewModel.retrySmartRepliesForActiveChat(activeChatForScreen.id, hotMessages) },
         onDismissSmartChips = { viewModel.dismissSmartReplies() },
@@ -3361,6 +3534,8 @@ private fun MainChatDetailSection(
         viewModel = viewModel,
         onStartVoiceRecording = onRequestVoiceRecording,
         onToggleInChatDictation = onRequestVoiceRecording,
+        activeVoiceEngineMode = viewModel.voiceEngineMode.collectAsStateWithLifecycle().value,
+        onToggleNeuralVoiceDictationMode = onToggleNeuralVoiceDictationMode,
         onSendVoiceRecording = { promptText -> viewModel.finishVoiceRecordingAndSend(promptText) },
         onCancelVoiceRecording = { viewModel.cancelVoiceRecording() },
         networkState = networkState,
@@ -3701,6 +3876,30 @@ private fun MainHomeSection(
         }
     }
 
+    val homeArchiveImportPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val activity = context as? MainActivity
+            val started = activity?.handlePickedFileUri(
+                uri = uri,
+                targetChatId = null,
+                action = FileProcessingService.ACTION_PROCESS_FILE_IMPORT
+            ) ?: run {
+                FileProcessingService.startServiceForUri(
+                    context = context,
+                    uri = uri,
+                    targetChatId = null,
+                    action = FileProcessingService.ACTION_PROCESS_FILE_IMPORT
+                )
+                true
+            }
+            if (started) {
+                Toast.makeText(context, "Importing chat archive...", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     HomeScreen(
         chats = chats,
         isListening = isListening,
@@ -3746,6 +3945,7 @@ private fun MainHomeSection(
         onOpenNeuralVoicesSettings = { onNavigate(Screen.NeuralVoicesSettings) },
         onOpenCustomDictationSettings = { onNavigate(Screen.CustomDictationSettings) },
         onNavigateToSettings = { onNavigate(Screen.Settings) },
+        onOpenHiddenSyncDiagnostics = { onNavigate(Screen.HiddenSyncDiagnostics) },
         onNavigateToWakeWordStudio = { onNavigate(Screen.WakeWordStudio) },
         onNavigateToDiagnostics = { onNavigate(Screen.DiagnosticLog) },
         isSleepMode = isSleepMode,
@@ -3970,11 +4170,31 @@ private fun MainHomeSection(
         onOpenVoiceDiagnostics = {
             viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
             onNavigate(Screen.Settings)
+        },
+        onLaunchArchiveImportPicker = {
+            homeArchiveImportPickerLauncher.launch(
+                arrayOf(
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "application/json",
+                    "text/plain",
+                    "*/*"
+                )
+            )
+        },
+        onOpenAnalyticsDashboard = {
+            onNavigate(Screen.AnalyticsDashboard)
+        },
+        onBargeInVoice = {
+            viewModel.bargeInTtsAndRearmListening("home_bottom_dock_barge_in")
+        },
+        onExplicitStopVoice = {
+            viewModel.explicitStopHandsFreeVoice("home_bottom_dock_explicit_stop")
         }
     )
 
-    if (chatPendingDelete != null) {
-        val chatToDelete = chatPendingDelete!!
+    val chatToDelete = chatPendingDelete
+    if (chatToDelete != null) {
         AlertDialog(
             onDismissRequest = { chatPendingDelete = null },
             modifier = Modifier.testTag("confirm_delete_chat_dialog"),
@@ -4728,12 +4948,15 @@ private fun MainSettingsSection(
                 if (res != null && !res.accessToken.isNullOrBlank() && !res.hasResolution()) {
                     Toast.makeText(context, "Google Drive & Docs connected for Gemini Tools!", Toast.LENGTH_SHORT).show()
                 } else if (res?.hasResolution() == true && res.pendingIntent != null) {
-                    runCatching {
-                        settingsConsentSenderLauncher.launch(
-                            androidx.activity.result.IntentSenderRequest.Builder(res.pendingIntent!!.intentSender).build()
-                        )
-                    }.onFailure {
-                        Toast.makeText(context, "Google Workspace OAuth authorization requested.", Toast.LENGTH_SHORT).show()
+                    val resolutionPendingIntent = res.pendingIntent
+                    if (resolutionPendingIntent != null) {
+                        runCatching {
+                            settingsConsentSenderLauncher.launch(
+                                androidx.activity.result.IntentSenderRequest.Builder(resolutionPendingIntent.intentSender).build()
+                            )
+                        }.onFailure {
+                            Toast.makeText(context, "Google Workspace OAuth authorization requested.", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 } else {
                     runCatching {
@@ -4801,11 +5024,16 @@ private fun MainSettingsSection(
         onRetriggerWakeEvent = { entry ->
             viewModel.retriggerWakeEventFromLog(entry)
         },
-        onReplayVoiceGestureTutorial = onReplayVoiceGestureTutorial
+        onReplayVoiceGestureTutorial = onReplayVoiceGestureTutorial,
+        wakeSensitivityConfig = viewModel.wakeSensitivityConfig.collectAsStateWithLifecycle().value,
+        onToggleAiAutoSensitivity = { enabled -> viewModel.setAiAutoSensitivityEnabled(enabled) },
+        onSensitivitySliderChanged = { value -> viewModel.onSensitivitySliderChanged(value) },
+        onResetAiSensitivityBias = { viewModel.resetAiSensitivityBias() },
+        onRunAiSensitivityCalibrationNow = { viewModel.runAiSensitivityCalibrationNow() }
     )
 
-    if (cacheActionPendingClear != null) {
-        val actionType = cacheActionPendingClear!!
+    val actionType = cacheActionPendingClear
+    if (actionType != null) {
         val dialogTitle = when (actionType) {
             "ram_window" -> "Clear Active RAM Window?"
             "ephemeral_disk" -> "Purge Ephemeral Disk Cache?"
@@ -5067,7 +5295,12 @@ private fun MainWakeWordSettingsSection(
         onOpenVoiceBookmarks = { onNavigate(Screen.VoiceBookmarksSettings) },
         onSaveCustomWakeWordAssociation = { phrase, targetChatId ->
             viewModel.saveCustomWakeWordAssociation(phrase, targetChatId)
-        }
+        },
+        wakeSensitivityConfig = viewModel.wakeSensitivityConfig.collectAsStateWithLifecycle().value,
+        onToggleAiAutoSensitivity = { enabled -> viewModel.setAiAutoSensitivityEnabled(enabled) },
+        onSensitivitySliderChanged = { value -> viewModel.onSensitivitySliderChanged(value) },
+        onResetAiSensitivityBias = { viewModel.resetAiSensitivityBias() },
+        onRunAiSensitivityCalibrationNow = { viewModel.runAiSensitivityCalibrationNow() }
     )
 }
 
@@ -5190,14 +5423,9 @@ private fun MainAppWakeWordTopOverlay(
                     viewModel.dismissPendingWakeActivationOverlay()
                 }
             )
-            if (showFloatingOverlayForRoute && currentScreen !is Screen.Home) {
-                com.example.ui.components.ActiveWakeWordListeningOverlay(
-                    isActivelyListening = isOverlayWakeWordListening,
-                    activeWakePhrase = effectiveOverlayWakePhrase,
-                    audioRmsDb = audioRmsDb,
-                    lastHeardText = lastHeardText,
-                    onClick = { onNavigate(Screen.WakeWordSettings) }
-                )
+            // Subtle non-blocking wake-word screen pulse only; top app bars remain 100% unobstructed and
+            // live voice FSM controls live in CompactBottomStatusDock on Home & Chat.
+            if (showFloatingOverlayForRoute && currentScreen !is Screen.Home && currentScreen !is Screen.Settings) {
                 com.example.ui.components.WakeWordScreenPulseAnimation(
                     isActivelyListening = isOverlayWakeWordListening,
                     activeWakePhrase = effectiveOverlayWakePhrase,
@@ -5207,17 +5435,6 @@ private fun MainAppWakeWordTopOverlay(
                 )
             }
         }
-
-        com.example.ui.components.MovableHandsFreePillOverlay(
-            visible = showMovableHandsFreePill,
-            isActivelyListening = isOverlayWakeWordListening,
-            isHandsFreeEnabled = isHandsFreeModeEnabled,
-            activeWakePhrase = effectiveOverlayWakePhrase,
-            audioRmsDb = audioRmsDb,
-            lastHeardText = lastHeardText,
-            onToggleHandsFree = { enabled -> viewModel.setHandsFreeModeEnabled(enabled) },
-            onOpenWakeSettings = { onNavigate(Screen.WakeWordSettings) }
-        )
     }
 
     if (showWakeFavoritesPickerDialog) {

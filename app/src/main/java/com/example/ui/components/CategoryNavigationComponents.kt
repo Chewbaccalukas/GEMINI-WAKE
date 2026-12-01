@@ -20,6 +20,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,12 +29,15 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -72,6 +77,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,13 +88,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ChatSession
+import com.example.haptics.HapticFeedbackManager
 import com.example.util.AppSettingsManager
 import kotlin.math.sin
 
@@ -337,10 +351,16 @@ fun TopBarHandsFreeRadarPill(
     onToggle: () -> Unit,
     testTagPrefix: String = "home",
     modifier: Modifier = Modifier,
-    isToggleEnabled: Boolean = isActive
+    isToggleEnabled: Boolean = isActive,
+    onBargeIn: (() -> Unit)? = null,
+    onExplicitStop: (() -> Unit)? = null
 ) {
     val hapticFeedback = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val voiceSessionState by com.example.voice.AudioStateMediator.voiceSessionState.collectAsStateWithLifecycle()
+    val currentVoiceSessionState by androidx.compose.runtime.rememberUpdatedState(voiceSessionState)
     val currentOnToggle by androidx.compose.runtime.rememberUpdatedState(onToggle)
+    val currentOnBargeIn by androidx.compose.runtime.rememberUpdatedState(onBargeIn)
+    val currentOnExplicitStop by androidx.compose.runtime.rememberUpdatedState(onExplicitStop)
     var lastClickTimestampMs by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     val micPermController = rememberPrimaryMicPermissionController(
         onGrantedTap = { currentOnToggle() }
@@ -413,10 +433,16 @@ fun TopBarHandsFreeRadarPill(
                     runCatching {
                         hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                     }
-                    if (isActive || isToggleEnabled) {
-                        currentOnToggle()
-                    } else {
-                        micPermController.onMicTap()
+                    when {
+                        currentVoiceSessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS && currentOnBargeIn != null -> {
+                            currentOnBargeIn?.invoke()
+                        }
+                        (isActive || isToggleEnabled) -> {
+                            (currentOnExplicitStop ?: currentOnToggle).invoke()
+                        }
+                        else -> {
+                            micPermController.onMicTap()
+                        }
                     }
                 },
                 onLongClick = {
@@ -595,7 +621,9 @@ fun CollapsibleSideCategoryFilterBar(
     currentChatCategory: String? = null,
     onNavigateToChat: ((Long) -> Unit)? = null,
     onReassignCurrentChatCategory: ((String) -> Unit)? = null,
-    testTagPrefix: String = "home"
+    testTagPrefix: String = "home",
+    topSafeMargin: Dp = 64.dp,
+    bottomSafeMargin: Dp = 64.dp
 ) {
     val activeCategoryLabel = selectedCategory?.takeIf { it.isNotBlank() } ?: "All"
 
@@ -623,122 +651,287 @@ fun CollapsibleSideCategoryFilterBar(
         com.example.util.AppSettingsManager.sortChatsWithPinnedFirst(filtered)
     }
 
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.CenterEnd
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val persistedCatNormY by AppSettingsManager.categoriesEdgeTabNormY.collectAsState()
+    val persistedNexusNormY by AppSettingsManager.nexusEdgeTabNormY.collectAsState()
+    val isNexusTabVisible by AppSettingsManager.nexusTabVisible.collectAsState()
+
+    var liveCatNormY by remember(persistedCatNormY) { androidx.compose.runtime.mutableFloatStateOf(persistedCatNormY) }
+    var isDraggingCategoryTab by remember { mutableStateOf(false) }
+    var measuredTabHeightPx by remember { androidx.compose.runtime.mutableIntStateOf(with(density) { 50.dp.roundToPx() }) }
+
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
-        AnimatedContent(
-            targetState = isCollapsed,
-            transitionSpec = {
-                (slideInHorizontally { fullWidth -> fullWidth / 2 } + fadeIn())
-                    .togetherWith(slideOutHorizontally { fullWidth -> fullWidth / 2 } + fadeOut())
-            },
-            label = "SideCategoryFilterBarTransition"
-        ) { collapsed ->
-            if (collapsed) {
-                // Collapsed tappable pill docked at the right edge of the screen
-                val badgeColor = categoryAccentColor(
-                    if (activeCategoryLabel.equals("All", ignoreCase = true)) currentChatCategory else activeCategoryLabel
-                )
-                Surface(
-                    shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-                    tonalElevation = 6.dp,
-                    shadowElevation = 4.dp,
-                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp))
-                        .clickable { onToggleCollapsed() }
-                        .testTag("${testTagPrefix}_side_category_filter_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                            contentDescription = "Expand Category Filter Bar",
-                            tint = badgeColor,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Icon(
-                            imageVector = Icons.Default.Folder,
-                            contentDescription = null,
-                            tint = badgeColor,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (isInChatInterface && !currentChatCategory.isNullOrBlank() && selectedCategory == null) {
-                                currentChatCategory
-                            } else {
-                                activeCategoryLabel
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+        val containerMaxHeight = maxHeight
+        val containerHeightPx = with(density) { containerMaxHeight.roundToPx() }.coerceAtLeast(160)
+        val topSafePx = with(density) { topSafeMargin.roundToPx() }
+        val bottomSafePx = with(density) { bottomSafeMargin.roundToPx() }
+        val nexusHeightPx = with(density) { 50.dp.roundToPx() }
+        val minGapPx = with(density) { 12.dp.roundToPx() }
+
+        val resolvedLayout = RightEdgeDraggableTabsResolver.resolveVerticalOffsetsPx(
+            containerHeightPx = containerHeightPx,
+            nexusTabHeightPx = nexusHeightPx,
+            categoriesTabHeightPx = if (isCollapsed) measuredTabHeightPx else measuredTabHeightPx.coerceAtMost(containerHeightPx / 2),
+            nexusNormY = persistedNexusNormY,
+            categoriesNormY = if (isDraggingCategoryTab) liveCatNormY else persistedCatNormY,
+            topSafeMarginPx = topSafePx,
+            bottomSafeMarginPx = bottomSafePx,
+            minSeparationGapPx = minGapPx,
+            isNexusVisible = true,
+            isCategoriesVisible = true,
+            activeDraggedTab = if (isDraggingCategoryTab) RightEdgeTabId.CATEGORIES else null
+        )
+
+        val effectiveOffsetY = resolvedLayout.categoriesOffsetYPx
+
+        val handleDoubleTapReset = {
+            HapticFeedbackManager.triggerUiGestureTick(
+                context = context,
+                constantKind = com.example.haptics.HapticConstantKind.CONFIRM,
+                triggerLabel = "Reset Categories Edge Tab Y",
+                view = view
+            )
+            AppSettingsManager.resetCategoriesEdgeTabNormY(context)
+            liveCatNormY = AppSettingsManager.DEFAULT_CATEGORIES_EDGE_TAB_NORM_Y
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset { androidx.compose.ui.unit.IntOffset(0, effectiveOffsetY) }
+                .onSizeChanged { sz ->
+                    if (sz.height >= 48) {
+                        measuredTabHeightPx = sz.height
                     }
-                }
-            } else {
-                // Expanded small labeled filter chip bar on the right side
-                Surface(
-                    shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
-                    tonalElevation = 8.dp,
-                    shadowElevation = 6.dp,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                    ),
-                    modifier = Modifier
-                        .navigationBarsPadding()
-                        .widthIn(min = 112.dp, max = if (isInChatInterface) 216.dp else 148.dp)
-                        .testTag("${testTagPrefix}_side_category_filter_bar")
-                ) {
-                    Column(
+                },
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            AnimatedContent(
+                targetState = isCollapsed,
+                transitionSpec = {
+                    (slideInHorizontally { fullWidth -> fullWidth / 2 } + fadeIn())
+                        .togetherWith(slideOutHorizontally { fullWidth -> fullWidth / 2 } + fadeOut())
+                },
+                label = "SideCategoryFilterBarTransition"
+            ) { collapsed ->
+                if (collapsed) {
+                    // Collapsed tappable + vertically draggable pill docked at the right edge of the screen
+                    val badgeColor = categoryAccentColor(
+                        if (activeCategoryLabel.equals("All", ignoreCase = true)) currentChatCategory else activeCategoryLabel
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+                        color = androidx.compose.ui.graphics.Color(0xFF0A0D12).copy(alpha = 0.96f),
+                        tonalElevation = 6.dp,
+                        shadowElevation = 4.dp,
+                        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.65f)),
                         modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp))
+                            .semantics {
+                                contentDescription = "Categories Edge Tab ($activeCategoryLabel). Tap to expand, drag vertically to move, double-tap to reset"
+                                role = androidx.compose.ui.semantics.Role.Button
+                            }
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onTap = {
+                                        HapticFeedbackManager.triggerUiGestureTick(
+                                            context = context,
+                                            constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                                            triggerLabel = "Expand Categories Edge Tab",
+                                            view = view
+                                        )
+                                        onToggleCollapsed()
+                                    },
+                                    onDoubleTap = { handleDoubleTapReset() }
+                                )
+                            }
+                            .pointerInput(containerHeightPx, measuredTabHeightPx, isNexusTabVisible) {
+                                var dragPixelY = effectiveOffsetY.toFloat()
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        isDraggingCategoryTab = true
+                                        dragPixelY = effectiveOffsetY.toFloat()
+                                        HapticFeedbackManager.triggerUiGestureTick(
+                                            context = context,
+                                            constantKind = com.example.haptics.HapticConstantKind.GESTURE_START,
+                                            triggerLabel = "Drag Categories Edge Tab",
+                                            view = view
+                                        )
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        if (dragAmount.isFinite()) {
+                                            dragPixelY += dragAmount
+                                            val candidateNorm = RightEdgeDraggableTabsResolver.pixelYToNormalized(
+                                                pixelY = dragPixelY,
+                                                containerHeightPx = containerHeightPx,
+                                                tabHeightPx = measuredTabHeightPx,
+                                                topSafeMarginPx = topSafePx,
+                                                bottomSafeMarginPx = bottomSafePx
+                                            )
+                                            liveCatNormY = candidateNorm
+                                            val stepResolved = RightEdgeDraggableTabsResolver.resolveVerticalOffsetsPx(
+                                                containerHeightPx = containerHeightPx,
+                                                nexusTabHeightPx = nexusHeightPx,
+                                                categoriesTabHeightPx = measuredTabHeightPx,
+                                                nexusNormY = AppSettingsManager.nexusEdgeTabNormY.value,
+                                                categoriesNormY = candidateNorm,
+                                                topSafeMarginPx = topSafePx,
+                                                bottomSafeMarginPx = bottomSafePx,
+                                                minSeparationGapPx = minGapPx,
+                                                isNexusVisible = true,
+                                                isCategoriesVisible = true,
+                                                activeDraggedTab = RightEdgeTabId.CATEGORIES
+                                            )
+                                            AppSettingsManager.setCategoriesEdgeTabNormY(context, stepResolved.categoriesNormalizedY)
+                                            if (kotlin.math.abs(stepResolved.nexusNormalizedY - AppSettingsManager.nexusEdgeTabNormY.value) > 0.002f) {
+                                                AppSettingsManager.setNexusEdgeTabNormY(context, stepResolved.nexusNormalizedY)
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        isDraggingCategoryTab = false
+                                        AppSettingsManager.setCategoriesEdgeTabNormY(context, resolvedLayout.categoriesNormalizedY)
+                                    },
+                                    onDragCancel = {
+                                        isDraggingCategoryTab = false
+                                    }
+                                )
+                            }
+                            .testTag("${testTagPrefix}_side_category_filter_pill")
                     ) {
-                        // Header row with title + collapse button
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Folder,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "Categories",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            IconButton(
-                                onClick = onToggleCollapsed,
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("${testTagPrefix}_side_category_collapse_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = "Collapse Category Bar to Side Pill",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "Expand Category Filter Bar",
+                                tint = badgeColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Icon(
+                                imageVector = Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = badgeColor,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (isInChatInterface && !currentChatCategory.isNullOrBlank() && selectedCategory == null) {
+                                    currentChatCategory
+                                } else {
+                                    activeCategoryLabel
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = androidx.compose.ui.graphics.Color(0xFFE2E8F0)
+                            )
                         }
+                    }
+                } else {
+                    // Expanded small labeled filter chip bar on the right side
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp),
+                        color = androidx.compose.ui.graphics.Color(0xFF0A0D12).copy(alpha = 0.97f),
+                        tonalElevation = 8.dp,
+                        shadowElevation = 6.dp,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = androidx.compose.ui.graphics.Color(0xFF00E5FF).copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier
+                            .widthIn(min = 112.dp, max = if (isInChatInterface) 216.dp else 148.dp)
+                            .heightIn(max = (containerMaxHeight - 24.dp).coerceAtLeast(140.dp))
+                            .testTag("${testTagPrefix}_side_category_filter_bar")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            // Header row with draggable title handle + collapse button
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .pointerInput(containerHeightPx, measuredTabHeightPx) {
+                                        var dragPixelY = effectiveOffsetY.toFloat()
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                isDraggingCategoryTab = true
+                                                dragPixelY = effectiveOffsetY.toFloat()
+                                            },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                if (dragAmount.isFinite()) {
+                                                    dragPixelY += dragAmount
+                                                    val norm = RightEdgeDraggableTabsResolver.pixelYToNormalized(
+                                                        pixelY = dragPixelY,
+                                                        containerHeightPx = containerHeightPx,
+                                                        tabHeightPx = measuredTabHeightPx.coerceAtMost(containerHeightPx / 2),
+                                                        topSafeMarginPx = topSafePx,
+                                                        bottomSafeMarginPx = bottomSafePx
+                                                    )
+                                                    liveCatNormY = norm
+                                                    AppSettingsManager.setCategoriesEdgeTabNormY(context, norm)
+                                                }
+                                            },
+                                            onDragEnd = { isDraggingCategoryTab = false },
+                                            onDragCancel = { isDraggingCategoryTab = false }
+                                        )
+                                    },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Folder,
+                                        contentDescription = null,
+                                        tint = androidx.compose.ui.graphics.Color(0xFF00E5FF),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Categories",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = androidx.compose.ui.graphics.Color(0xFF00E5FF)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        HapticFeedbackManager.triggerUiGestureTick(
+                                            context = context,
+                                            constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                                            triggerLabel = "Collapse Categories Edge Tab",
+                                            view = view
+                                        )
+                                        onToggleCollapsed()
+                                    },
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("${testTagPrefix}_side_category_collapse_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = "Collapse Category Bar to Side Pill",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
 
                         // Labeled filter chips: 'All', 'Work', 'Personal', 'Projects'
                         SIDE_BAR_CATEGORIES.forEach { categoryLabel ->
@@ -959,6 +1152,7 @@ fun CollapsibleSideCategoryFilterBar(
                 }
             }
         }
+    }
     }
 }
 

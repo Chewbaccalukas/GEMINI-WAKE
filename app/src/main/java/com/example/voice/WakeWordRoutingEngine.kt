@@ -201,7 +201,7 @@ object WakeWordRoutingEngine {
      * without ever firing an OS `Intent` or `PendingIntent.send()`.
      */
     fun shouldSuppressWakeWordIntentInForeground(): Boolean {
-        return WakeWordVoiceService.isMainActivityInForeground || WakeWordVoiceService.isWindowFocusedGlobal
+        return WakeWordVoiceService.isMainActivityInForeground
     }
 
     /**
@@ -487,7 +487,7 @@ object WakeWordRoutingEngine {
         chatPriorityMap: Map<Long, com.example.util.ChatPriorityLevel> = emptyMap(),
         configuredWakeWords: List<WakeWord> = emptyList(),
         dispatchNavigation: Boolean = true,
-        isAppForegrounded: Boolean = WakeWordVoiceService.isMainActivityInForeground || WakeWordVoiceService.isWindowFocusedGlobal,
+        isAppForegrounded: Boolean = WakeWordVoiceService.isMainActivityInForeground,
         onForegroundNavigate: ((ChatSession, String?, Boolean) -> Unit)? = null
     ): ParsedVoiceChatIntent {
         val activeChats = chats.filter { !it.isDeleted }

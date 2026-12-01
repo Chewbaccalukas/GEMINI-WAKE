@@ -168,6 +168,20 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".widget.BatteryAndSyncWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_battery_sync_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.aistudio.geminiwake.vztrkq.ACTION_WIDGET_TOGGLE_MANUAL_SYNC" />
+                <action android:name="com.aistudio.geminiwake.vztrkq.ACTION_WIDGET_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/battery_sync_widget_info" />
+        </receiver>
+
         <service
             android:name=".voice.WakeWordVoiceService"
             android:exported="false"

@@ -13,8 +13,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -463,13 +465,40 @@ fun MainLeftNavigationSidePanel(
                             )
                         }
                         SidePanelNavButton(
+                            label = "Analytics Dashboard",
+                            icon = Icons.Default.Analytics,
+                            selected = currentScreen is Screen.AnalyticsDashboard,
+                            testTag = "side_nav_analytics",
+                            onClick = {
+                                com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                                    context = context,
+                                    constantKind = com.example.haptics.HapticConstantKind.CONFIRM,
+                                    triggerLabel = "Open Analytics Dashboard"
+                                )
+                                GlobalDrawerController.closeLeftNavDrawer()
+                                onDismiss()
+                                onNavigate(Screen.AnalyticsDashboard)
+                            }
+                        )
+                        SidePanelNavButton(
                             label = stringResource(R.string.side_nav_general_settings_label),
                             icon = Icons.Default.Settings,
                             selected = currentScreen is Screen.Settings,
                             testTag = "side_nav_settings",
                             onClick = {
+                                com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                                    context = context,
+                                    constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                                    triggerLabel = "Open Settings"
+                                )
+                                GlobalDrawerController.closeLeftNavDrawer()
                                 onDismiss()
                                 onNavigate(Screen.Settings)
+                            },
+                            onLongClick = {
+                                GlobalDrawerController.closeLeftNavDrawer()
+                                onDismiss()
+                                onNavigate(Screen.HiddenSyncDiagnostics)
                             }
                         )
 
@@ -528,16 +557,6 @@ fun MainLeftNavigationSidePanel(
                         )
 
                         SidePanelSectionHeader(title = "Analytics & Logs")
-                        SidePanelNavButton(
-                            label = "Analytics Dashboard",
-                            icon = Icons.Default.Analytics,
-                            selected = currentScreen is Screen.AnalyticsDashboard,
-                            testTag = "side_nav_analytics",
-                            onClick = {
-                                onDismiss()
-                                onNavigate(Screen.AnalyticsDashboard)
-                            }
-                        )
                         SidePanelNavButton(
                             label = "Conversation & Voice History",
                             icon = Icons.Default.History,
@@ -903,16 +922,18 @@ fun MainLeftNavigationSidePanel(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SidePanelNavButton(
     label: String,
     icon: ImageVector,
     selected: Boolean,
     testTag: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Surface(
-        onClick = onClick,
         shape = RoundedCornerShape(14.dp),
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
@@ -923,6 +944,22 @@ private fun SidePanelNavButton(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
             .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(14.dp))
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        onClick = onClick,
+                        onLongClick = {
+                            haptic.performHapticFeedback(
+                                androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
+                            )
+                            onLongClick()
+                        }
+                    )
+                } else {
+                    Modifier.clickable(onClick = onClick)
+                }
+            )
             .testTag(testTag)
     ) {
         Row(

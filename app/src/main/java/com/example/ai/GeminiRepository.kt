@@ -11,6 +11,7 @@ import com.example.nexus.ai.NexusAssistantToolRegistry
 import com.example.util.AppSettingsManager
 import com.example.util.GeminiModelTier
 import com.example.util.GeminiProcessingMode
+import com.example.util.InAppBrowserBridge
 import com.example.voice.NeuralVoiceAudioConverter
 import com.example.workspace.GoogleWorkspaceClient
 import com.google.firebase.Firebase
@@ -31,11 +32,15 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -114,6 +119,10 @@ class GeminiRepository(
         const val MODEL_TTS = "gemini-3.1-flash-tts-preview"
         const val TOOL_IMAGE_GENERATION = "image_generation"
         const val TOOL_GENERATE_TTS_AUDIO = "generate_tts_audio"
+        const val TOOL_INSPECT_IN_APP_BROWSER = "inspect_in_app_browser"
+        const val INSPECT_IN_APP_BROWSER_DESCRIPTION =
+            "Reads the current URL, page title, visible text (truncated to 16,000 chars), and an optional compressed snapshot from Gemi's embedded in-app browser."
+        const val TOOL_CALL_TIMEOUT_MS = 6_000L
         const val DEFAULT_MODEL_NAME = MODEL_STANDARD
 
         private val ttsHttpClient: OkHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -287,12 +296,26 @@ class GeminiRepository(
         )
 
         /**
+         * `FunctionDeclaration` for `inspect_in_app_browser(includeSnapshot: Boolean)`.
+         */
+        val inspectInAppBrowserDeclaration: FunctionDeclaration = FunctionDeclaration(
+            name = TOOL_INSPECT_IN_APP_BROWSER,
+            description = INSPECT_IN_APP_BROWSER_DESCRIPTION,
+            parameters = mapOf(
+                "includeSnapshot" to Schema.boolean(
+                    description = "Set to true to also capture a downscaled JPEG visual snapshot when the embedded WebView is attached. Defaults to false."
+                )
+            )
+        )
+
+        /**
          * Combined `Tool` containing both Google Workspace `FunctionDeclaration` definitions.
          */
         val workspaceFunctionTool: Tool = Tool.functionDeclarations(
             listOf(
                 searchGoogleDriveDeclaration,
-                readGoogleDocDeclaration
+                readGoogleDocDeclaration,
+                inspectInAppBrowserDeclaration
             )
         )
 
@@ -346,6 +369,18 @@ class GeminiRepository(
                 )
                 .put("required", JSONArray().put("text"))
 
+            val browserInspectParams = JSONObject()
+                .put("type", "OBJECT")
+                .put(
+                    "properties",
+                    JSONObject().put(
+                        "includeSnapshot",
+                        JSONObject()
+                            .put("type", "BOOLEAN")
+                            .put("description", "Set to true to capture a downscaled JPEG visual snapshot if the embedded WebView is attached. Defaults to false.")
+                    )
+                )
+
             return JSONArray()
                 .put(
                     JSONObject()
@@ -364,6 +399,12 @@ class GeminiRepository(
                         .put("name", TOOL_GENERATE_TTS_AUDIO)
                         .put("description", "Converts the provided text into a high-quality neural speech WAV audio track.")
                         .put("parameters", ttsParams)
+                )
+                .put(
+                    JSONObject()
+                        .put("name", TOOL_INSPECT_IN_APP_BROWSER)
+                        .put("description", INSPECT_IN_APP_BROWSER_DESCRIPTION)
+                        .put("parameters", browserInspectParams)
                 )
         }
 
@@ -531,6 +572,7 @@ class GeminiRepository(
                 if (useGoogleMaps) functionDecls.add(googleMapsLookupDeclaration)
                 functionDecls.add(imageGenerationDeclaration)
                 functionDecls.add(generateTtsAudioDeclaration)
+                functionDecls.add(inspectInAppBrowserDeclaration)
 
                 if (functionDecls.isNotEmpty()) {
                     toolsList.add(Tool.functionDeclarations(functionDecls))
@@ -573,16 +615,51 @@ class GeminiRepository(
     }
 
     /**
-     * Executes a single Gemini `FunctionCall` (`search_google_drive` or `read_google_doc`)
-     * on [Dispatchers.IO] and returns the structured [JSONObject] response payload.
+     * Executes a single Gemini `FunctionCall` on [Dispatchers.IO] bounded by [TOOL_CALL_TIMEOUT_MS]
+     * (`6_000L`) and `try/catch`, guaranteeing a valid structured [JSONObject] response across all
+     * success, timeout, unknown-tool, and failure paths.
      */
     suspend fun executeWorkspaceFunctionCall(
         functionName: String,
         args: Map<String, String>,
         context: Context? = null
     ): JSONObject = withContext(Dispatchers.IO) {
+        val safeToolName = functionName.trim().ifBlank { "unknown_tool" }
+        try {
+            withTimeoutOrNull(TOOL_CALL_TIMEOUT_MS) {
+                executeWorkspaceFunctionCallUnbounded(
+                    functionName = safeToolName,
+                    args = args,
+                    context = context
+                )
+            } ?: JSONObject()
+                .put("status", "timeout")
+                .put("tool", safeToolName)
+                .put("error", "Tool '$safeToolName' timed out after ${TOOL_CALL_TIMEOUT_MS}ms.")
+        } catch (ce: CancellationException) {
+            if (ce !is TimeoutCancellationException && !currentCoroutineContext().isActive) {
+                throw ce
+            }
+            JSONObject()
+                .put("status", if (ce is TimeoutCancellationException) "timeout" else "error")
+                .put("tool", safeToolName)
+                .put("error", ce.message ?: "Tool '$safeToolName' did not complete.")
+        } catch (e: Exception) {
+            Log.w(TAG, "Tool '$safeToolName' failed: ${e.message}", e)
+            JSONObject()
+                .put("status", "error")
+                .put("tool", safeToolName)
+                .put("error", e.localizedMessage ?: e.message ?: "Tool execution failed.")
+        }
+    }
+
+    private suspend fun executeWorkspaceFunctionCallUnbounded(
+        functionName: String,
+        args: Map<String, String>,
+        context: Context?
+    ): JSONObject {
         val client = resolveClient()
-        when (functionName) {
+        return when (functionName) {
             TOOL_SEARCH_GOOGLE_DRIVE -> {
                 val query = args["query"].orEmpty().trim()
                 Log.d(TAG, "Executing tool $TOOL_SEARCH_GOOGLE_DRIVE(query='$query')")
@@ -592,6 +669,12 @@ class GeminiRepository(
                 val fileId = args["fileId"].orEmpty().trim()
                 Log.d(TAG, "Executing tool $TOOL_READ_GOOGLE_DOC(fileId='$fileId')")
                 client.readGoogleDoc(fileId = fileId, context = context)
+            }
+            TOOL_INSPECT_IN_APP_BROWSER -> {
+                val includeSnapshot = args["includeSnapshot"]?.trim()?.equals("true", ignoreCase = true) == true ||
+                    args["include_snapshot"]?.trim()?.equals("true", ignoreCase = true) == true
+                Log.d(TAG, "Executing tool $TOOL_INSPECT_IN_APP_BROWSER(includeSnapshot=$includeSnapshot)")
+                InAppBrowserBridge.inspectCurrentPage(includeSnapshot = includeSnapshot)
             }
             TOOL_GOOGLE_SEARCH -> {
                 val query = args["query"].orEmpty().trim()
@@ -615,8 +698,6 @@ class GeminiRepository(
                 val prompt = args["prompt"].orEmpty().trim()
                 val ratio = args["aspect_ratio"].orEmpty().trim().ifBlank { "1:1" }
                 Log.d(TAG, "Executing tool $TOOL_IMAGE_GENERATION(prompt='$prompt', ratio='$ratio')")
-                // Execution logic for image generation is handled via generateImage method
-                // and then posted back to the chat history by the ViewModel/UI layer.
                 JSONObject()
                     .put("status", "success")
                     .put("message", "Generating image for: '$prompt' ($ratio). Please wait.")
@@ -685,6 +766,7 @@ class GeminiRepository(
                 } else {
                     JSONObject()
                         .put("status", "error")
+                        .put("tool", functionName)
                         .put("error", "Unsupported function call: $functionName")
                 }
             }
@@ -692,23 +774,46 @@ class GeminiRepository(
     }
 
     /**
-     * Executes a [FunctionCallPart] returned by the Firebase AI Logic SDK and wraps the result
-     * in a [FunctionResponsePart].
+     * Executes a [FunctionCallPart] returned by the Firebase AI Logic SDK inside
+     * [withTimeoutOrNull] (`6_000L`) + `try/catch`, guaranteeing every branch returns a valid
+     * [FunctionResponsePart] JSON payload back to the chat session.
      */
     suspend fun executeFunctionCallPart(
         functionCall: FunctionCallPart,
         context: Context? = null
     ): FunctionResponsePart = withContext(Dispatchers.IO) {
-        val stringArgs = functionCall.args.mapValues { (_, v) ->
-            runCatching { v.jsonPrimitive.content }.getOrDefault(v.toString().trim('"'))
+        val safeToolName = functionCall.name.ifBlank { "unknown_tool" }
+        val resultJson = try {
+            val stringArgs = functionCall.args.mapValues { (_, v) ->
+                runCatching { v.jsonPrimitive.content }.getOrDefault(v.toString().trim('"'))
+            }
+            withTimeoutOrNull(TOOL_CALL_TIMEOUT_MS) {
+                executeWorkspaceFunctionCallUnbounded(
+                    functionName = safeToolName,
+                    args = stringArgs,
+                    context = context
+                )
+            } ?: JSONObject()
+                .put("status", "timeout")
+                .put("tool", safeToolName)
+                .put("error", "Tool '$safeToolName' timed out after ${TOOL_CALL_TIMEOUT_MS}ms.")
+        } catch (ce: CancellationException) {
+            if (ce !is TimeoutCancellationException && !currentCoroutineContext().isActive) {
+                throw ce
+            }
+            JSONObject()
+                .put("status", if (ce is TimeoutCancellationException) "timeout" else "error")
+                .put("tool", safeToolName)
+                .put("error", ce.message ?: "Tool '$safeToolName' did not complete.")
+        } catch (e: Exception) {
+            Log.w(TAG, "executeFunctionCallPart('$safeToolName') failed: ${e.message}", e)
+            JSONObject()
+                .put("status", "error")
+                .put("tool", safeToolName)
+                .put("error", e.localizedMessage ?: e.message ?: "Tool execution failed.")
         }
-        val resultJson = executeWorkspaceFunctionCall(
-            functionName = functionCall.name,
-            args = stringArgs,
-            context = context
-        )
         FunctionResponsePart(
-            name = functionCall.name,
+            name = safeToolName,
             response = orgJsonToKotlinxJsonObject(resultJson)
         )
     }

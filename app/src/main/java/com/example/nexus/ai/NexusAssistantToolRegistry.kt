@@ -6,6 +6,7 @@ import com.example.nexus.data.NexusWorkspaceRepository
 import com.example.nexus.engine.MultiFormatAndCryptoEngine
 import com.example.nexus.sync.BridgeSyncWorker
 import com.example.security.VaultSessionManager
+import com.example.util.rethrowIfCancellation
 import com.google.firebase.ai.type.FunctionDeclaration
 import com.google.firebase.ai.type.Schema
 import org.json.JSONArray
@@ -115,6 +116,7 @@ object NexusAssistantToolRegistry {
                 else -> JSONObject().put("status", "error").put("error", "Unknown Nexus tool: $functionName")
             }
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             JSONObject()
                 .put("status", "error")
                 .put("tool", functionName)

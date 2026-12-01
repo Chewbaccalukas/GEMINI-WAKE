@@ -415,7 +415,7 @@ fun SpeechRecognitionDebugHudOverlay(
                         )
 
                         Text(
-                            text = "Focus:${hudState.isWindowFocused} | Listening:${hudState.isListening} | ExtSR:${hudState.isExternalSrActive}",
+                            text = "FSM:${hudState.voiceSessionState.name} | FocusMutex:${hudState.isExclusiveAudioFocusHeld} | Mic:${hudState.isListening}",
                             color = Color(0xFF94A3B8),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = FontFamily.Monospace,

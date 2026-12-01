@@ -369,9 +369,8 @@ fun MainViewModel.resolveChatForScreen(chatId: Long): ChatSession? {
 
 fun MainViewModel.openChat(chatId: Long) {
     if (chatId > 0L) {
-        savedStateHandle[MainViewModel.KEY_SAVED_ACTIVE_CHAT_ID] = chatId
-        _currentScreen.value = com.example.Screen.ChatDetail(chatId)
         selectChat(chatId)
+        navigateToScreen(com.example.Screen.ChatDetail(chatId))
     }
 }
 
@@ -684,10 +683,8 @@ fun MainViewModel.sendMessage(
     // stopping SpeechRecognizer so Samsung chimes or spoken "send" never self-dictate.
     val preTeardownDraft = _currentDraftText.value.trim()
     val preTeardownHeard = wakeWordManager.lastHeardText.value.trim()
-    speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(
-        suspended = true,
-        reason = "send_message_dispatch"
-    )
+    speechRecognitionCoordinator.setProcessingState(true, lockForActiveTurn = true)
+    com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.PROCESSING_TTS)
     stopSpeechRecognizerInternal()
     val activeWakeWords = (
         allChats.value.mapNotNull { it.wakeWord.takeIf { w -> w.isNotBlank() } } +
@@ -865,7 +862,8 @@ fun MainViewModel.sendMessage(
         _attachedImageUri.value = null
     }
 
-    // Immediately append optimistic user message into hotMessages when no background stageFile job is still validating
+    // Immediately append optimistic user message into pending-turn overlay + memory buffer
+    var optimisticPendingClientKey = 0L
     if (pendingStageJob == null &&
         immediateChatId > 0L &&
         (effectiveOptimisticText.isNotEmpty() || initialAttachment != null) &&
@@ -884,13 +882,26 @@ fun MainViewModel.sendMessage(
         ).sanitizeForPersistence()
         if (optimisticMsg.hasPersistableContent) {
             bufferManager.appendMessage(optimisticMsg)
+            optimisticPendingClientKey = stageOptimisticPendingTurn(
+                chatId = immediateChatId,
+                message = optimisticMsg
+            )
         }
     }
 
     activeGenerationJob?.cancel()
+    activeTurnWatchdogJob?.cancel()
+    _isTurnWatchdogPromptVisible.value = false
     _errorMessage.value = null
     _isGenerating.value = true
     _streamingText.value = ""
+    val watchdogThresholdMs = turnWatchdogThresholdMs.coerceAtLeast(1_000L)
+    activeTurnWatchdogJob = viewModelScope.launch {
+        kotlinx.coroutines.delay(watchdogThresholdMs)
+        if (_isGenerating.value) {
+            _isTurnWatchdogPromptVisible.value = true
+        }
+    }
     val launchedJob = viewModelScope.launch(Dispatchers.Main.immediate) {
         var resolvedChatId = chatId.takeIf { it > 0L } ?: _currentChatId.value ?: 0L
         val fullResponse = StringBuilder()
@@ -907,6 +918,10 @@ fun MainViewModel.sendMessage(
                 val joinedAttachment = _stagedAttachment.value ?: initialAttachment
                 val stagingErr = _attachmentStagingError.value
                 if (joinedAttachment == null && stagingErr != null) {
+                    if (optimisticPendingClientKey != 0L) {
+                        removePendingTurn(resolvedChatId, optimisticPendingClientKey)
+                        optimisticPendingClientKey = 0L
+                    }
                     if (trimmed.isNotBlank() && _pendingComposerPrefillText.value.isNullOrBlank()) {
                         _pendingComposerPrefillText.value = trimmed
                     }
@@ -969,6 +984,10 @@ fun MainViewModel.sendMessage(
 
             val isAudioOnlyStagedAttachment = attachment?.mimeType?.lowercase()?.startsWith("audio/") == true
             if (resolvedUserText.isBlank() && (attachment == null || isAudioOnlyStagedAttachment)) {
+                if (optimisticPendingClientKey != 0L) {
+                    removePendingTurn(resolvedChatId, optimisticPendingClientKey)
+                    optimisticPendingClientKey = 0L
+                }
                 handleBlockedEmptySttVoiceTurn("send_message_empty_stt")
                 return@launch
             }
@@ -1020,6 +1039,10 @@ fun MainViewModel.sendMessage(
                 effectiveAttachmentBytes != null &&
                 effectiveAttachmentBytes.size > ChatMemoryBufferManager.MAX_INLINE_MULTIMODAL_BYTES
             ) {
+                if (optimisticPendingClientKey != 0L) {
+                    removePendingTurn(resolvedChatId, optimisticPendingClientKey)
+                    optimisticPendingClientKey = 0L
+                }
                 _errorMessage.value = "PDF (${attachment?.fileName ?: "document.pdf"}) exceeds Gemini's 20 MB multimodal attachment limit."
                 return@launch
             }
@@ -1076,6 +1099,10 @@ fun MainViewModel.sendMessage(
             ).sanitizeForPersistence()
 
             if (!userMsg.hasPersistableContent) {
+                if (optimisticPendingClientKey != 0L) {
+                    removePendingTurn(resolvedChatId, optimisticPendingClientKey)
+                    optimisticPendingClientKey = 0L
+                }
                 // Never insert empty or legacy audio-placeholder-only messages into Room or memory buffer
                 if (hasAudio || effectiveTriggeredByWakeWord) {
                     handleBlockedEmptySttVoiceTurn("send_message_non_persistable_stt")
@@ -1083,17 +1110,33 @@ fun MainViewModel.sendMessage(
                 return@launch
             }
 
-            // Immediately append optimistic userMsg into ChatMemoryBufferManager.hotMessages before Room insertion
+            // Immediately append optimistic userMsg into ChatMemoryBufferManager before Room insertion
             bufferManager.appendMessage(userMsg)
+            if (optimisticPendingClientKey == 0L) {
+                optimisticPendingClientKey = stageOptimisticPendingTurn(
+                    chatId = resolvedChatId,
+                    message = userMsg
+                )
+            }
 
             // 1. Insert user message into Room safely via MessageDao (@Insert(onConflict = IGNORE))
             //    which also atomically increments ChatSession.totalVoiceCommands when triggeredByWakeWord = true.
             val userMsgId = messageRepository.insertMessage(userMsg)
             if (userMsgId <= 0) {
+                if (optimisticPendingClientKey != 0L) {
+                    removePendingTurn(resolvedChatId, optimisticPendingClientKey)
+                    optimisticPendingClientKey = 0L
+                }
                 // Duplicate [chatId, timestamp, sender] turn ignored or parent chat missing; abort duplicate AI generation
                 return@launch
             }
             val savedUserMsg = userMsg.copy(id = userMsgId)
+            confirmPendingTurn(
+                chatId = resolvedChatId,
+                previousClientKey = optimisticPendingClientKey,
+                persistedMessage = savedUserMsg
+            )
+            optimisticPendingClientKey = 0L
             com.example.util.AppSettingsManager.applyCategoryToMessage(
                 context = getApplication(),
                 messageId = userMsgId,
@@ -1321,18 +1364,29 @@ fun MainViewModel.sendMessage(
                     if (aiMsgId > 0) {
                         val savedAiMsg = aiMsg.copy(id = aiMsgId)
                         persistedAiMsg = savedAiMsg
+                        // Atomic handoff: stage confirmed AI turn in _pendingTurnsByChat BEFORE clearing
+                        // _streamingText so stale Room emissions can never flash back to the user prompt.
+                        stageConfirmedPendingTurn(
+                            chatId = resolvedChatId,
+                            persistedMessage = savedAiMsg
+                        )
+                        bufferManager.appendMessage(savedAiMsg)
+                        _streamingText.value = null
+                        _isTurnWatchdogPromptVisible.value = false
+                        activeTurnWatchdogJob?.cancel()
                         com.example.util.AppSettingsManager.applyCategoryToMessage(
                             context = getApplication(),
                             messageId = aiMsgId,
                             chatId = resolvedChatId
                         )
-                        bufferManager.appendMessage(savedAiMsg)
                         localSyncServer.publishOutgoingTurnToSse(savedAiMsg)
                         pushTurnToNexusBridge(savedAiMsg, audioUri = stagedToolAudio?.result?.contentUri)
                         val updatedConversation = fullDbHistory + savedUserMsg + savedAiMsg
                         stageChatAndUrlPassively(chat = chat, messages = updatedConversation)
                         syncMessageToCloudIfSignedIn(savedAiMsg)
                         maybeGenerateAutoSummaryForChat(resolvedChatId, updatedConversation)
+                    } else {
+                        _streamingText.value = null
                     }
                     val resolvedAiMessageId = aiMsgId.takeIf { it > 0L }
                     if (stagedToolAudio != null &&
@@ -1370,6 +1424,10 @@ fun MainViewModel.sendMessage(
 
                             if (liveConverted != null && persistedAiMsg != null) {
                                 val withAudio = persistedAiMsg.copy(audioTrackUri = liveConverted.uriString)
+                                stageConfirmedPendingTurn(
+                                    chatId = resolvedChatId,
+                                    persistedMessage = withAudio
+                                )
                                 messageRepository.updateMessage(withAudio)
                                 bufferManager.updateMessage(withAudio)
                                 pushTurnToNexusBridge(withAudio, audioUri = liveConverted.contentUri)
@@ -1412,6 +1470,25 @@ fun MainViewModel.sendMessage(
                         chatTitle = chat?.title ?: "Gemini Chat",
                         replyText = finalAnswer
                     )
+                    if (_voiceEngineMode.value != com.example.voice.VoiceEngineMode.MUTED) {
+                        val prewarmHistory = buildList {
+                            addAll(fullDbHistory)
+                            add(savedUserMsg)
+                            if (persistedAiMsg != null) {
+                                add(persistedAiMsg)
+                            }
+                        }
+                        com.example.voice.PredictiveNeuralTtsPreloader.schedulePostTurnPrewarm(
+                            context = getApplication(),
+                            systemInstruction = systemPrompt,
+                            history = prewarmHistory,
+                            latestAssistantReply = finalAnswer,
+                            activeModelTier = _geminiModelTier.value,
+                            isTtsCurrentlySpeaking = {
+                                isTextToSpeechManagerInitialized && textToSpeechManager.isSpeaking.value
+                            }
+                        )
+                    }
                 } else if (finalAnswer.isEmpty()) {
                     // Even if retry produced an empty stream, reset buffer hygiene cleanly without
                     // persisting a permanent "⚠️ Error: Gemini returned an empty response." chat bubble.
@@ -1457,6 +1534,12 @@ fun MainViewModel.sendMessage(
                         )
                         val insertedId = runCatching { repository.insertMessage(partialMsg) }.getOrDefault(0L)
                         val persistedPartialMsg = if (insertedId > 0L) partialMsg.copy(id = insertedId) else partialMsg
+                        if (insertedId > 0L) {
+                            stageConfirmedPendingTurn(
+                                chatId = targetErrorChatId,
+                                persistedMessage = persistedPartialMsg
+                            )
+                        }
                         bufferManager.appendMessage(persistedPartialMsg)
                         localSyncServer.publishOutgoingTurnToSse(persistedPartialMsg)
                         pushTurnToNexusBridge(persistedPartialMsg)
@@ -1475,11 +1558,24 @@ fun MainViewModel.sendMessage(
                         )
                         val insertedErrorId = runCatching { repository.insertMessage(errorMsg) }.getOrDefault(0L)
                         val persistedErrorMsg = if (insertedErrorId > 0L) errorMsg.copy(id = insertedErrorId) else errorMsg
+                        if (insertedErrorId > 0L) {
+                            stageConfirmedPendingTurn(
+                                chatId = targetErrorChatId,
+                                persistedMessage = persistedErrorMsg
+                            )
+                        }
                         bufferManager.appendMessage(persistedErrorMsg)
                     }
                 }
             }
         } finally {
+            activeTurnWatchdogJob?.cancel()
+            activeTurnWatchdogJob = null
+            _isTurnWatchdogPromptVisible.value = false
+            if (optimisticPendingClientKey != 0L) {
+                removePendingTurn(resolvedChatId, optimisticPendingClientKey)
+                optimisticPendingClientKey = 0L
+            }
             _isGenerating.value = false
             _streamingText.value = null
             val orionPlaying = isStreamingVoicePlayerInitialized && streamingVoicePlayer.isPlaying.value
@@ -1488,6 +1584,7 @@ fun MainViewModel.sendMessage(
             if (orionPlaying || ttsActive) {
                 speechRecognitionCoordinator.cancelProcessingWatchdog("awaiting_tts_or_orion_playback_completion")
                 speechRecognitionCoordinator.setProcessingState(false)
+                com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.PROCESSING_TTS)
             } else {
                 completeVoiceTurnAndRearmIfIdle("post_turn_hands_free_wake_rearm")
             }
@@ -1495,25 +1592,81 @@ fun MainViewModel.sendMessage(
     }
     activeGenerationJob = launchedJob
     launchedJob.invokeOnCompletion {
-        if (activeGenerationJob === launchedJob && _isGenerating.value) {
-            _isGenerating.value = false
-            _streamingText.value = null
+        if (activeGenerationJob === launchedJob) {
+            activeTurnWatchdogJob?.cancel()
+            activeTurnWatchdogJob = null
+            _isTurnWatchdogPromptVisible.value = false
+            if (_isGenerating.value) {
+                _isGenerating.value = false
+                _streamingText.value = null
+            }
+        }
+    }
+}
+
+fun MainViewModel.cancelActiveGenerationTurn() {
+    activeTurnWatchdogJob?.cancel()
+    activeTurnWatchdogJob = null
+    _isTurnWatchdogPromptVisible.value = false
+    activeGenerationJob?.cancel()
+    activeGenerationJob = null
+    _isGenerating.value = false
+    _streamingText.value = null
+    if (isStreamingVoicePlayerInitialized) {
+        runCatching { streamingVoicePlayer.stop() }
+    }
+    if (isTextToSpeechManagerInitialized) {
+        runCatching { textToSpeechManager.stop() }
+    }
+    completeVoiceTurnAndRearmIfIdle("user_tapped_watchdog_cancel")
+}
+
+fun MainViewModel.openChatWithBrowserPageContext(url: String, title: String) {
+    val cleanUrl = url.trim()
+    val cleanTitle = title.trim()
+    val prefill = when {
+        cleanTitle.isNotBlank() && cleanUrl.isNotBlank() ->
+            "Regarding \"$cleanTitle\" ($cleanUrl): "
+        cleanUrl.isNotBlank() ->
+            "Regarding $cleanUrl: "
+        else -> ""
+    }
+    if (prefill.isNotBlank()) {
+        _pendingComposerPrefillText.value = prefill
+    }
+    val existingChatId = _currentChatId.value?.takeIf { it > 0L }
+        ?: allChats.value.firstOrNull { !it.isDeleted && it.isDefaultWakeChat }?.id
+        ?: allChats.value.firstOrNull { !it.isDeleted }?.id
+    if (existingChatId != null && existingChatId > 0L) {
+        val currentScreenSnapshot = _currentScreen.value
+        if (currentScreenSnapshot !is com.example.Screen.Chat || currentScreenSnapshot.chatId != existingChatId) {
+            openChat(existingChatId)
+        }
+    } else {
+        viewModelScope.launch {
+            val resolvedId = resolveOrEnsureTargetChatId(0L)
+            if (resolvedId > 0L) {
+                openChat(resolvedId)
+            }
         }
     }
 }
 
 fun MainViewModel.reloadLastResponse(chatId: Long) {
+    activeTurnWatchdogJob?.cancel()
+    activeTurnWatchdogJob = null
+    _isTurnWatchdogPromptVisible.value = false
     activeGenerationJob?.cancel()
     activeGenerationJob = null
     _isGenerating.value = false
     _streamingText.value = null
     _errorMessage.value = null
     speechRecognitionCoordinator.setProcessingState(false)
-    speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(false, "reload_last_response")
+    com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.IDLE)
 
     val targetId = chatId.takeIf { it > 0L } ?: _currentChatId.value ?: return
     viewModelScope.launch {
-        val lastUserMsg = (if (targetId == _currentChatId.value) rawCurrentMessages.value else emptyList())
+        val lastUserMsg = (if (targetId == _currentChatId.value) hotMessages.value else emptyList())
             .lastOrNull { it.sender.equals("user", ignoreCase = true) }
             ?: repository.getMessagesForChatSync(targetId).lastOrNull { it.sender.equals("user", ignoreCase = true) }
         if (lastUserMsg != null && lastUserMsg.content.isNotBlank()) {
@@ -1691,12 +1844,14 @@ fun MainViewModel.deleteChat(chatId: Long) {
         wakeWordRepository.deleteWakeWordsForChat(chatId)
         // Strictly delete from local Room database only; Cloud Firestore backups are preserved
         // unless explicitly deleted by the user in the Cloud Backup & Restore Vault.
+        clearPendingTurnsForChat(chatId)
         repository.deleteChat(chatId)
     }
 }
 
 fun MainViewModel.clearChatHistory(chatId: Long) {
     viewModelScope.launch {
+        clearPendingTurnsForChat(chatId)
         repository.clearChatMessages(chatId)
         bufferManager.clearDiskCache(chatId)
         if (_currentChatId.value == chatId) {
@@ -1770,6 +1925,7 @@ fun MainViewModel.stopSpeaking() {
     if (isTextToSpeechManagerInitialized) {
         textToSpeechManager.bargeInAndStop()
     }
+    speechRecognitionCoordinator.unlockTurnProcessingForRearm("stop_speaking")
     completeVoiceTurnAndRearmIfIdle("stop_speaking")
 }
 

@@ -103,8 +103,8 @@ class V41WakeHandoffFocusAndSilenceThresholdTest {
     @Test
     fun version41_packageId_andRoomSchema29_areIntact() {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(59, BuildConfig.VERSION_CODE)
-        assertEquals("58.1", BuildConfig.VERSION_NAME)
+        assertEquals(70, BuildConfig.VERSION_CODE)
+        assertEquals("70.0", BuildConfig.VERSION_NAME)
 
         val memDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
@@ -223,10 +223,7 @@ class V41WakeHandoffFocusAndSilenceThresholdTest {
     }
 
     @Test
-    fun windowFocus150msFastRearm_andWakePhraseSpokenDuringDictating_stripsPrefixWithoutAborting() = runTest {
-        assertEquals(150L, SpeechRecognitionCoordinator.WINDOW_FOCUS_DEBOUNCE_MS)
-        assertEquals(150L, WakeWordManager.WINDOW_FOCUS_DEBOUNCE_MS)
-
+    fun windowFocusDecoupled_andWakePhraseSpokenDuringDictating_stripsPrefixWithoutAborting() = runTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(testDispatcher)
         var simulatedClockMs = 50_000L
@@ -239,32 +236,17 @@ class V41WakeHandoffFocusAndSilenceThresholdTest {
             mainDispatcher = testDispatcher,
             clockMs = { simulatedClockMs },
             hasRecordAudioPermission = { true },
-            hasActiveWindowFocus = { true },
             isContinuousModeEnabled = { true },
             shouldKeepContinuousChatDictation = { keepChatDictation },
-            autoStartOnWindowFocus = true,
             dictationSilenceThresholdMsProvider = { 5_000L },
             onPartialTranscripts = { candidates ->
                 candidates.firstOrNull()?.let { partialUpdates.add(it) }
             }
         )
 
-        // 1. Fast 150ms focus return into DICTATING without recreating SpeechRecognizer
+        // 1. DICTATING mode stays active cleanly without recreating SpeechRecognizer on UI interactions
         coordinator.setInChatDictationMode(true)
         val initialRecreations = coordinator.recognizerRecreationCount
-        coordinator.setWindowFocused(false)
-        assertTrue(coordinator.isTransientFocusLoss)
-
-        coordinator.setWindowFocused(true)
-        assertFalse(coordinator.isTransientFocusLoss)
-        testScheduler.advanceTimeBy(160L)
-        testScheduler.runCurrent()
-
-        assertTrue(
-            coordinator.traceHistory.value.any {
-                it.contains("SET_WINDOW_FOCUSED_REARM") && it.contains("mode=DICTATING") && it.contains("150ms")
-            }
-        )
         assertEquals(initialRecreations, coordinator.recognizerRecreationCount)
         assertTrue(coordinator.isInChatDictationMode)
 
@@ -290,19 +272,13 @@ class V41WakeHandoffFocusAndSilenceThresholdTest {
         assertTrue(partialUpdates.last().contains("deploy release 41"))
         assertFalse(partialUpdates.last().lowercase().contains("hey gemini"))
 
-        // 4. Fast 150ms focus return into PASSIVE_LISTENING when active Chat dictation is off
+        // 4. Exiting active Chat dictation transitions cleanly back to continuous LISTENING without focus churn
         keepChatDictation = false
         coordinator.setInChatDictationMode(false, forceClearWakeLatch = true)
         coordinator.stopListening(markIntentionallyPaused = false)
-        coordinator.setWindowFocused(false)
-        coordinator.setWindowFocused(true)
-        testScheduler.advanceTimeBy(160L)
-        testScheduler.runCurrent()
-
-        assertTrue(
-            coordinator.traceHistory.value.any {
-                it.contains("SET_WINDOW_FOCUSED_REARM") && it.contains("mode=PASSIVE_LISTENING") && it.contains("150ms")
-            }
+        assertEquals(
+            SpeechRecognitionCoordinator.SpeechLoopUiState.PASSIVE_LISTENING,
+            coordinator.computeCurrentSpeechLoopUiState()
         )
     }
 

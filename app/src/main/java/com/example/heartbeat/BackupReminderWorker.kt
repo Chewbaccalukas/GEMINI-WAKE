@@ -20,6 +20,7 @@ import androidx.work.WorkerParameters
 import com.example.MainActivity
 import com.example.data.db.AppDatabase
 import com.example.util.AppSettingsManager
+import com.example.util.rethrowIfCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -75,6 +76,7 @@ class BackupReminderWorker(
 
             Result.success()
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             Log.w(TAG, "BackupReminderWorker check failed", e)
             Result.retry()
         }

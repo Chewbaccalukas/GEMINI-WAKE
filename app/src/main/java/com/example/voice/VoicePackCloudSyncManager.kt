@@ -384,7 +384,9 @@ object VoicePackCloudSyncManager {
                     operation = "VOICE_PACK_SYNC_MERGE",
                     success = true,
                     queuedOffline = false,
-                    docPath = docPath
+                    docPath = docPath,
+                    context = appContext,
+                    summary = "Synced ${downloaded.size} voice packs from $deviceLabel"
                 )
                 BridgeAndSyncTelemetryTracker.recordPacketVerification(
                     packetType = "VOICE_PACK_METADATA_SYNC",
@@ -408,7 +410,10 @@ object VoicePackCloudSyncManager {
                     operation = "VOICE_PACK_SYNC_MERGE",
                     success = false,
                     queuedOffline = true,
-                    docPath = docPath
+                    docPath = docPath,
+                    context = appContext,
+                    summary = "Offline voice pack metadata cached",
+                    errorMessage = wrapped.message ?: error.localizedMessage
                 )
                 _syncUiState.update {
                     it.copy(

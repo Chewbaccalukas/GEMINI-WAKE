@@ -122,9 +122,20 @@ class FileProcessingService : Service() {
         try {
             createdChatId = worker.importChatArchive(uri, targetChatId)
             if (createdChatId != null && createdChatId > 0L) {
+                val nowMs = System.currentTimeMillis()
+                runCatching { db.chatDao().updateChatTimestamp(createdChatId, nowMs) }
+                val importedSessionTitle = runCatching { db.chatDao().getChatByIdSync(createdChatId)?.title }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: preCheckFileName.substringBeforeLast('.').ifBlank { "Imported Chat" }
                 _completedImportChatId.value = createdChatId
                 val count = worker.progressState.value.importedCount
-                val msg = if (count > 0) "Imported $count messages successfully" else "Imported chat archive successfully!"
+                ZipChatImportPipeline.publishCompletedImportNotice(
+                    chatId = createdChatId,
+                    chatTitle = importedSessionTitle,
+                    importedMessages = count.coerceAtLeast(1),
+                    archiveFileName = preCheckFileName
+                )
+                val msg = if (count > 0) "Imported $count messages into \"$importedSessionTitle\"!" else "Imported chat archive \"$importedSessionTitle\"!"
                 showToastOnMain(msg)
             } else {
                 val err = worker.progressState.value.error

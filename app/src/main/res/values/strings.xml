@@ -1,24 +1,9 @@
 <resources>
     <string name="app_name">Gemi</string>
-    <string name="settings_simulate_wake_word_button">Simulate Wake Word Detection</string>
     <string name="settings_simulate_wake_word_flow_button">Simulate Wake Word Detection Flow</string>
-    <string name="settings_simulate_wake_word_subtitle">Simulates the wake word detection flow to verify microphone pre-roll, phrase matching, and synchronous handoff without speaking out loud</string>
     <string name="settings_simulate_wake_word_passed_badge">DIAGNOSTIC PASSED</string>
-    <string name="settings_datastore_sensitivity_title">Wake Word Detection Sensitivity Threshold (DataStore)</string>
-    <string name="settings_datastore_sensitivity_subtitle">Adjust the wake word detection sensitivity threshold saved in Jetpack DataStore</string>
     <string name="settings_screen_off_battery_saver_title">Screen-Off Battery Saver (Reduced Polling)</string>
     <string name="settings_screen_off_battery_saver_subtitle">Reduces wake word detection polling frequency from 60ms to 450ms when the screen is off to save battery</string>
-    <string name="wake_word_glowing_widget_active_label">Wake Listener Active &amp; Glowing</string>
-    <string name="nexus_workspace_title">Nexus Workspace</string>
-    <string name="nexus_pill_label">Nexus</string>
-    <string name="nexus_tab_files">Files</string>
-    <string name="nexus_tab_converter">Convert</string>
-    <string name="nexus_tab_vault">Vault &amp; Tasks</string>
-    <string name="nexus_tab_sync">Cloud Sync</string>
-    <string name="nexus_vault_biometric_title">Unlock Gemi Nexus Vault</string>
-    <string name="nexus_vault_biometric_subtitle">Authenticate with Samsung Pass / Biometrics on Galaxy Note 20 5G</string>
-    <string name="nexus_vault_cancel">Use PIN or TOTP</string>
-    <string name="adventure_3d_tab_title">3D World</string>
     <string name="adventure_3d_hud_title">3D Camera &amp; Pacing</string>
     <string name="adventure_3d_split_pane_toggle">Toggle 3D Split Viewport</string>
     <string name="adventure_3d_floating_hud_toggle">Toggle Floating Camera HUD</string>
@@ -55,7 +40,6 @@
     <string name="settings_studio_log_copy_button">Copy</string>
     <string name="settings_studio_log_clear_button">Clear</string>
     <string name="settings_studio_log_close_button">Close</string>
-    <string name="settings_tab_diagnostics_title">Diagnostics</string>
     <string name="settings_diagnostics_storage_log_title">Studio Storage Lifecycle Log</string>
     <string name="settings_diagnostics_storage_log_subtitle">Bounded plain-text log recording daily 3-tier cache pruning and Drive chunk auto-uploads</string>
     <string name="settings_diagnostics_logging_toggle_title">Record Storage Pruning &amp; Upload Events</string>
@@ -168,13 +152,7 @@
     <!-- Settings Search & Category Filter -->
     <string name="settings_search_placeholder">Search settings, voice, storage, alerts…</string>
     <string name="settings_search_clear_desc">Clear settings search</string>
-    <string name="settings_category_all">All</string>
-    <string name="settings_category_voice_audio">Voice &amp; Audio</string>
-    <string name="settings_category_notifications">Notifications</string>
-    <string name="settings_category_storage_logs">Storage &amp; Logs</string>
-    <string name="settings_category_ui_display">UI &amp; Display</string>
     <string name="settings_filter_empty_title">No Matching Settings</string>
-    <string name="settings_filter_empty_subtitle">No settings match your current search or category filter.</string>
     <string name="settings_filter_reset_button">Reset Search &amp; Filters</string>
 
     <!-- Main Left Side Panel & Universal Quick-Action Drawer -->
@@ -231,7 +209,6 @@
     <string name="settings_crashlytics_verbose_toggle_subtitle">Attaches custom wake-word stage, AudioRecord mutex, and SpeechRecognizer state keys to reports</string>
     <string name="settings_crashlytics_test_nonfatal_button">Record Test Non-Fatal Diagnostic</string>
     <string name="settings_crashlytics_test_nonfatal_toast">Recorded test non-fatal Crashlytics voice diagnostic.</string>
-    <string name="settings_crashlytics_clear_mirror_button">Clear Session Telemetry</string>
 
     <!-- 100-Turn Active RAM Buffer, Watermark Drainage & Message Pinning -->
     <string name="turn_buffer_status_format">%1$d / %2$d turns • Floor %3$d | High %4$d</string>
@@ -247,25 +224,22 @@
     <string name="message_unpin_desc">Unpin message from buffer protection</string>
     <string name="message_pinned_label">Pinned</string>
 
-    <!-- Bare Home In-Place Wake Handoff, Latched Radar/Analytics & Far-Field Sensitivity -->
-    <string name="home_wake_radar_toggle_desc">Toggle Wake Radar Panel</string>
-    <string name="home_wake_radar_panel_title">Wake Radar</string>
-    <string name="home_wake_radar_close_desc">Close Wake Word Radar Panel</string>
-    <string name="home_wake_radar_settings_button">Wake Settings</string>
-    <string name="home_wake_radar_studio_button">Wake Studio</string>
-    <string name="wake_radar_card_active_label">RADAR ACTIVE</string>
-    <string name="wake_radar_card_reconnecting_label">RECONNECTING</string>
-    <string name="wake_radar_card_paused_label">RADAR PAUSED</string>
-    <string name="wake_radar_card_settings_hint">Tap for wake settings &amp; sensitivity</string>
-    <string name="wake_radar_card_reconnecting_hint">Restoring mic • Tap for settings</string>
+    <!-- Phase A Single-Engine Conversation Mode, VAD & Voice Prefix Controls -->
+    <string name="home_wake_radar_toggle_desc">Toggle Conversation &amp; VAD Panel</string>
+    <string name="home_wake_radar_panel_title">Conversation &amp; VAD</string>
+    <string name="home_wake_radar_close_desc">Close Conversation &amp; VAD Panel</string>
+    <string name="home_wake_radar_settings_button">Conv &amp; VAD Settings</string>
+    <string name="home_wake_radar_studio_button">Voice Prefixes</string>
+    <string name="wake_radar_card_active_label">LISTENING • VAD 1800ms</string>
+    <string name="wake_radar_card_reconnecting_label">PROCESSING / TTS</string>
+    <string name="wake_radar_card_paused_label">IDLE</string>
+    <string name="wake_radar_card_settings_hint">Tap for Conversation Mode &amp; VAD controls</string>
+    <string name="wake_radar_card_reconnecting_hint">Streaming reply • 200ms auto-loop ready</string>
     <string name="home_analytics_drawer_toggle_desc">Toggle Analytics &amp; Cloud Summary Drawer</string>
     <string name="home_analytics_drawer_panel_title">Analytics &amp; Cloud Summary</string>
     <string name="wake_sensitivity_card_title">Far-Field Wake Sensitivity &amp; Aliases</string>
     <string name="wake_sensitivity_card_subtitle">0.40–0.95 confidence threshold, far-field VAD gate, phonetic &amp; custom wake aliases</string>
     <string name="wake_sensitivity_slider_label">Wake Confidence Threshold (%1$.2f)</string>
-    <string name="wake_env_preset_relaxed">Relaxed / Far-Field</string>
-    <string name="wake_env_preset_balanced">Balanced</string>
-    <string name="wake_env_preset_strict">Strict</string>
     <string name="wake_custom_alias_placeholder">Add custom wake alias (e.g. Hey Buddy)…</string>
     <string name="wake_custom_alias_add_button">Add Alias</string>
     <string name="wake_near_miss_card_title">Wake-Word Near-Miss &amp; Evaluation Log (Last 25)</string>
@@ -295,11 +269,6 @@
     <!-- v45.0 Cyber-AMOLED Chat Response Dazzler Pulse Ring -->
     <string name="settings_chat_dazzler_title">Chat Response Dazzler Pulse Ring</string>
     <string name="settings_chat_dazzler_subtitle">Subtle Cyber-AMOLED specular wave (#00E5FF • #B388FF • #FFF8E1) around the chat window during live replies and completion</string>
-    <string name="settings_chat_dazzler_toggle_title">Enable Perimeter Dazzler Wave</string>
-    <string name="settings_chat_dazzler_toggle_subtitle">Animates during live model streaming with a brief completion wave (static glow when system animations are off)</string>
-    <string name="settings_chat_dazzler_intensity_subtle">Subtle</string>
-    <string name="settings_chat_dazzler_intensity_balanced">Balanced</string>
-    <string name="settings_chat_dazzler_intensity_vivid">Vivid</string>
     <string name="settings_chat_dazzler_preview_button">Preview Wave</string>
     <string name="settings_chat_dazzler_preview_active_button">Previewing Wave…</string>
     <string name="chat_dazzler_ring_streaming_desc">Active model response Cyber-AMOLED pulse ring</string>
@@ -495,7 +464,10 @@
     <string name="in_app_browser_refresh_cd">Reload current web page</string>
     <string name="in_app_browser_share_cd">Share web link</string>
     <string name="in_app_browser_close_cd">Close in-app browser</string>
-    <string name="in_app_browser_loading_label">Loading page…</string>
+    <string name="in_app_browser_ask_gemi_label">Ask Gemi about page</string>
+    <string name="in_app_browser_open_external_cd">Open page in external browser</string>
+    <string name="active_turn_watchdog_cancel_label">Taking &gt;12s · Tap to cancel</string>
+    <string name="active_turn_watchdog_cancel_cd">Cancel slow AI turn</string>
 
     <!-- Multi-Device Voice Pack Cloud Sync -->
     <string name="voice_pack_sync_badge">Sync Available</string>
@@ -505,9 +477,7 @@
     <string name="voice_pack_sync_now">Sync Voice State</string>
 
     <!-- v58.1 Hardware Device Profiles, Probation Watchdog & Sync Checkup -->
-    <string name="device_profile_tab_title">Device Profile</string>
     <string name="device_profile_header_title">Hardware-Specific Device Profile</string>
-    <string name="device_profile_header_subtitle">Isolated per-device acoustic &amp; posture parameters backed by Last Known Good (LKG) safety</string>
     <string name="device_profile_sync_checkup_button">Run Sync Checkup Now</string>
     <string name="device_profile_refresh_signin_button">Refresh Sign-In</string>
     <string name="device_profile_retry_sync_button">Retry Sync</string>
@@ -619,7 +589,6 @@
     <string name="activity_pill_listening">Listening</string>
     <string name="activity_pill_paused">Paused</string>
     <string name="activity_pill_processing">Processing</string>
-    <string name="activity_pill_reconnecting">Reconnecting</string>
     <string name="activity_pill_error_offline">Offline</string>
     <string name="activity_pill_tap_cd">Voice activity indicator: %1$s. Tap to toggle listening, long-press for voice diagnostics.</string>
     <string name="activity_pill_cancel_confirm_cd">Tap to cancel pending navigation to %1$s</string>
@@ -634,15 +603,12 @@
     <string name="voice_health_error_body">Speech recognition encountered %1$s while listening. Tap Retry Listening or inspect Voice Diagnostics.</string>
 
     <!-- Settings Keyword Dictionary & Log Catalog -->
-    <string name="keyword_dict_tab_title">Keywords</string>
     <string name="keyword_dict_card_title">Keyword Dictionary &amp; Spoken Navigation</string>
     <string name="keyword_dict_card_subtitle">Map spoken keywords &amp; aliases to specific Gemini Chat IDs or app functions, protected by Utterance Shape Filter.</string>
     <string name="keyword_dict_search_placeholder">Search keywords, aliases, Chat IDs, or functions…</string>
     <string name="keyword_dict_add_rule">Add Rule</string>
     <string name="keyword_dict_install_presets">Add Presets</string>
-    <string name="keyword_dict_open_wake_link">Open Wake Word &amp; Sensitivity</string>
     <string name="keyword_dict_log_catalog_title">Applied Keyword Dictionary Log Catalog</string>
-    <string name="keyword_dict_log_catalog_subtitle">Non-blocking debug &amp; match telemetry (exports capped to latest 500 records)</string>
 
     <!-- Centralized AudioStateMediator Visual/Haptic Gating Banner & Badges -->
     <string name="audio_gated_visual_haptic_badge">Visual/Haptic Only • Mic Active</string>
@@ -666,7 +632,6 @@
     <string name="voice_bookmarks_jump_button">Open Turn</string>
     <string name="voice_bookmarks_edit_cd">Edit voice bookmark %1$s</string>
     <string name="voice_bookmarks_delete_cd">Delete voice bookmark %1$s</string>
-    <string name="voice_bookmarks_deleted_snackbar">Deleted bookmark \"%1$s\"</string>
     <string name="voice_bookmarks_undo_action">Undo</string>
     <string name="add_trigger_dialog_title_add">Add Voice Bookmark</string>
     <string name="add_trigger_dialog_title_edit">Edit Voice Bookmark</string>
@@ -822,7 +787,6 @@
     <string name="settings_battery_sync_throttle_subtitle">Automatically slow Chrome &amp; Bridge background sync frequency when battery drops below your threshold</string>
 
     <!-- v69.0 Persistent Haptic & Audio Confidence HUD, Haptic Rhythm Lab & Adaptive Haptic Calibration Wizard -->
-    <string name="haptic_hud_title">Haptic &amp; Audio Confidence HUD</string>
     <string name="haptic_hud_toggle_title">Persistent Haptic &amp; Audio Confidence HUD</string>
     <string name="haptic_hud_toggle_subtitle">Draggable floating overlay visualizing real-time haptic intensity, audio recognition confidence, and Debug Mode sensor timestamps</string>
     <string name="haptic_hud_debug_mode_label">Debug Mode (Raw Sensor Timestamps)</string>
@@ -850,9 +814,103 @@
     <string name="adaptive_haptic_cal_ai_smart_button">AI Auto-Fine-Tune &amp; Calibrate</string>
     <string name="adaptive_haptic_cal_verify_button">Test Wake Pulse</string>
     <string name="adaptive_haptic_cal_save_button">Save Haptic Offset Profile &amp; Apply to All Wake Words</string>
+
+    <!-- AI Auto-Adjust & Mode-Aware Voice Sensitivity Threshold Controls -->
+    <string name="wake_sensitivity_slider_title">Wake &amp; Voice Sensitivity Threshold</string>
+    <string name="wake_sensitivity_ai_auto_title">AI Auto-Adjust Sensitivity</string>
+    <string name="wake_sensitivity_ai_auto_on_subtitle" formatted="false">Gemini + on-device acoustic rules set the baseline; slider trims bias offset (-15% to +15%)</string>
+    <string name="wake_sensitivity_ai_auto_off_subtitle" formatted="false">Manual threshold balancing speech responsiveness against false triggers (50%–98%)</string>
+    <string name="wake_sensitivity_ai_dev_override_subtitle">Developer mode active — moving the slider overrides AI and turns auto-adjust off</string>
+    <string name="wake_sensitivity_mode_manual">Manual</string>
+    <string name="wake_sensitivity_mode_ai_bias">AI Auto + Bias</string>
+    <string name="wake_sensitivity_mode_dev_override">Developer Override</string>
+    <string name="wake_sensitivity_recalibrate_button">Recalibrate AI</string>
+    <string name="wake_sensitivity_reset_bias_button" formatted="false">Reset 0%</string>
+    <string name="wake_sensitivity_balance_responsive_manual" formatted="false">50% (More Responsive)</string>
+    <string name="wake_sensitivity_balance_strict_manual" formatted="false">98% (Fewer False Triggers)</string>
+    <string name="wake_sensitivity_balance_responsive_bias" formatted="false">-15% (More Responsive)</string>
+    <string name="wake_sensitivity_balance_strict_bias" formatted="false">+15% (Fewer False Triggers)</string>
+    <string name="wake_sensitivity_ai_switch_cd">Toggle AI auto-adjust wake-word sensitivity threshold</string>
+
+    <!-- AI Sensitivity Calibration Wizard (Install & Retrigger) -->
+    <string name="sensitivity_wizard_title">AI Sensitivity Calibration Wizard</string>
+    <string name="sensitivity_wizard_subtitle" formatted="false">Quick 3-second quiet &amp; noisy room checks set your AI threshold baseline and slider bias offset.</string>
+    <string name="sensitivity_wizard_card_title">Calibrate Voice Sensitivity</string>
+    <string name="sensitivity_wizard_card_subtitle" formatted="false">Run a 3-second quiet &amp; noisy room test so AI establishes your baseline and slider bias offset.</string>
+    <string name="sensitivity_wizard_start_button">Start Wizard</string>
+    <string name="sensitivity_wizard_dismiss_button">Dismiss</string>
+    <string name="sensitivity_wizard_retrigger_button">Run AI Calibration Wizard</string>
+    <string name="sensitivity_wizard_quiet_title">Step 1: Quiet Room Baseline (3s)</string>
+    <string name="sensitivity_wizard_quiet_desc">Stay quiet for 3 seconds so Gemi can measure your room\'s ambient noise floor.</string>
+    <string name="sensitivity_wizard_noisy_title">Step 2: Active / Noisy Room Test (3s)</string>
+    <string name="sensitivity_wizard_noisy_desc">Speak naturally or let typical room noise play for 3 seconds to tune false-trigger guard.</string>
+    <string name="sensitivity_wizard_analyzing_title">Step 3: Synthesizing AI Profile…</string>
+    <string name="sensitivity_wizard_analyzing_desc">Combining quiet &amp; noisy acoustic floors with device posture and Gemini tuning rules.</string>
+    <string name="sensitivity_wizard_complete_title">Calibration Profile Applied</string>
+    <string name="sensitivity_wizard_skip_button">Skip</string>
+    <string name="sensitivity_wizard_begin_sample_button" formatted="false">Start 3s Test</string>
+    <string name="sensitivity_wizard_apply_done_button">Done</string>
+    <string name="sensitivity_wizard_rerun_button">Recalibrate</string>
+    <string name="sensitivity_wizard_close_cd">Close AI Sensitivity Calibration Wizard</string>
+
+    <!-- Predictive Neural TTS Pre-Loading -->
+    <string name="predictive_tts_telemetry_title">Predictive Neural TTS Pre-Loader</string>
+
+    <!-- Hidden Room-to-Firestore Sync Diagnostics Screen -->
+    <string name="hidden_sync_diag_title">Sync Diagnostics</string>
+    <string name="hidden_sync_diag_subtitle">Room ↔ Firestore events &amp; battery snapshot at sync</string>
+    <string name="hidden_sync_diag_back_cd">Back from Sync Diagnostics</string>
+    <string name="hidden_sync_diag_sync_now_cd">Run Room to Cloud Firestore sync now</string>
+    <string name="hidden_sync_diag_copy_cd">Copy sync diagnostics report to clipboard</string>
+    <string name="hidden_sync_diag_clear_cd">Clear recorded sync event log</string>
+    <string name="hidden_sync_diag_empty_title">No Sync Events Recorded Yet</string>
+    <string name="hidden_sync_diag_empty_body">Room-to-Firestore chat, wake-word, voice-pack, and workspace thread sync events will appear here with the exact battery level and power mode captured at sync time.</string>
+    <string name="hidden_sync_diag_trigger_check">Run Sync Check</string>
+    <string name="settings_button_cd">Wake Word &amp; Sensitivity Settings (long-press for sync diagnostics)</string>
+
+    <!-- Battery & Room-to-Firestore Home Screen Widget -->
+    <string name="widget_battery_sync_title">Gemi Battery &amp; Sync</string>
+    <string name="widget_battery_sync_description">Displays device battery percentage, Room-to-Firestore bridge sync status, and a manual low-battery sync toggle.</string>
+    <string name="widget_sync_now_button">Sync Now</string>
+    <string name="widget_toggle_sync_cd">Toggle or trigger Room-to-Firestore bridge synchronization</string>
+
+    <!-- Gemini Nano Offline STT & TTS Language Packs -->
+    <string name="gemini_nano_packs_title">Gemini Nano Offline Language Packs</string>
+    <string name="gemini_nano_packs_subtitle">Download and manage offline Speech-to-Text (STT) and Text-to-Speech (TTS) language packs for on-device Gemini Nano</string>
+    <string name="gemini_nano_packs_filter_all">All</string>
+    <string name="gemini_nano_packs_filter_stt">Offline STT</string>
+    <string name="gemini_nano_packs_filter_tts">Offline TTS</string>
+    <string name="gemini_nano_packs_system_stt_button">Check OS STT</string>
+    <string name="gemini_nano_packs_system_tts_button">System TTS Data</string>
+
+    <!-- Accessible Chat vs Continuous Neural Voice Dictation FAB -->
+    <string name="fab_mode_standard_chat_label">Neural Voice</string>
+    <string name="fab_mode_continuous_dictation_label">Standard Chat</string>
+    <string name="fab_switch_to_neural_dictation_cd">Switch from Standard Chat mode to Continuous Neural Voice dictation mode</string>
+    <string name="fab_switch_to_standard_chat_cd">Switch from Continuous Neural Voice dictation mode to Standard Chat mode</string>
+
+    <!-- Real-Time Adaptive Sync & +3dB Volume Boost -->
+    <string name="settings_adaptive_sync_title">Adaptive Sync</string>
+    <string name="settings_adaptive_sync_subtitle" formatted="false">Real-time battery pill (green &gt;50%, orange 33%, pulsing red &lt;20%), Low Power reminder, auto error reset &amp; &lt;15% / Battery Saver sync pause</string>
+    <string name="settings_adaptive_sync_auto_error_title">Auto-Reset Error Correction</string>
+    <string name="settings_adaptive_sync_auto_error_subtitle">Automatically clear stale Room-to-Firestore sync errors and re-arm clean sync on recovery</string>
+    <string name="settings_adaptive_sync_auto_reset_override_title">Auto-Reset Sync Override (&lt;15% / Saver)</string>
+    <string name="settings_adaptive_sync_auto_reset_override_subtitle">Reset automatic/manual sync override back to paused when battery drops below 15% or Battery Saver turns on</string>
+    <string name="adaptive_sync_dialog_title">Adaptive Sync &amp; Power</string>
+    <string name="adaptive_sync_manual_override_notice_format" formatted="false">Low-Battery Notice: Battery is at %d%% (&lt;15%%) or Battery Saver is active. Manual Flush &amp; Sync will temporarily override the pause to push %d pending Room change(s) to Firestore.</string>
+    <string name="adaptive_sync_flush_override_button">Flush &amp; Sync (Override)</string>
+    <string name="adaptive_sync_flush_normal_button">Flush &amp; Sync</string>
+    <string name="adaptive_sync_low_power_dismiss_cd">Dismiss Low Power reminder prompt</string>
+    <string name="settings_volume_boost_title">Volume Boost (+3 dB)</string>
+    <string name="settings_volume_boost_subtitle">Amplify neural TTS speech output by an extra +3 dB for noisy environments (saved in DataStore)</string>
+
+    <!-- Prioritized Chat-to-Google-Workspace Task Listener -->
+    <string name="tasks_auto_convert_title">Auto-Convert Prioritized Chats</string>
+    <string name="tasks_auto_convert_subtitle">Listen for priority chats, pinned messages, &amp; urgent cues and sync to Workspace</string>
+    <string name="tasks_gemini_refinement_label">Gemini AI Refine</string>
+    <string name="tasks_flush_queue_button">Flush Queue (%1$d)</string>
+    <string name="tasks_badge_auto_from_chat">Auto from Chat</string>
+    <string name="tasks_listener_stats_format">%1$d converted • %2$d queued</string>
+    <string name="tasks_listener_last_converted_format">Last: %1$s</string>
+    <string name="tasks_empty_list_guidance">No tasks found in this list.\nTap Add Task, use voice assistant, or pin/mark a chat High or Critical priority to auto-capture tasks here.</string>
 </resources>
-
-
-
-
-

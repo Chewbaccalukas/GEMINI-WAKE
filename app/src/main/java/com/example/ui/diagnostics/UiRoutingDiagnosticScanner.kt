@@ -147,13 +147,19 @@ object SettingsSearchMatcher {
             id = "voice_output_persistence",
             title = "Voice & TTS, Cloud Voice Packs, Built-In Mic & Haptics",
             categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.NOTIFICATIONS, SettingsFilterCategory.STORAGE_LOGS),
-            keywords = "voice output tts voice feedback pitch 0.5x 2.0x deep natural bright speech rate unified neural cloud voice packs download preview voice haptic feedback speaking haptic wake word engine switch orion fenrir charon aoede puck kore google speech services install voice data download required test voice prefer built in mic bluetooth sco microphone routing volume auto stop recording duration session persistence cache"
+            keywords = "voice output tts voice feedback pitch 0.5x 2.0x deep natural bright speech rate unified neural cloud voice packs download preview voice haptic feedback speaking haptic wake word engine switch orion fenrir charon aoede puck kore google speech services install voice data download required test voice prefer built in mic bluetooth sco microphone routing volume boost 3db +3db 3 db amplify noisy auto stop recording duration session persistence cache"
         ),
         SettingsCardMetadata(
             id = "offline_keyword_processing",
             title = "Offline Processing (Local Keyword Detection)",
             categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.NOTIFICATIONS),
             keywords = "offline processing local keyword detection spotter network unavailable gemini offline mode"
+        ),
+        SettingsCardMetadata(
+            id = "adaptive_sync_controls",
+            title = "Adaptive Sync, Low Power & Override Reset",
+            categories = setOf(SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.NOTIFICATIONS, SettingsFilterCategory.UI_DISPLAY),
+            keywords = "adaptive sync battery pill green 50% orange 33% red 20% 15% low power reminder pause room firestore flush sync override reset auto error correction battery saver"
         ),
         SettingsCardMetadata(
             id = "background_sync_battery_throttle",
@@ -238,6 +244,12 @@ object SettingsSearchMatcher {
             title = "Wake Words & Keyword Dictionary Cloud Sync",
             categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
             keywords = "firestore cloud sync wake words keyword dictionary multi device timestamp merge"
+        ),
+        SettingsCardMetadata(
+            id = "gemini_nano_offline_language_packs",
+            title = "Gemini Nano Offline Language Packs",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS),
+            keywords = "gemini nano offline speech to text stt text to speech tts language packs download manage en-us en-gb es-es fr-fr de-de ja-jp ko-kr hi-in"
         )
     ).associateBy { it.id }
 

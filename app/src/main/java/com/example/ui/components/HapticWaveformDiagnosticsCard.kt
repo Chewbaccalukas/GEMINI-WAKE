@@ -615,6 +615,7 @@ fun computeClampedHapticHudOffsetPx(
  * 3. Inline 'Debug Mode' toggle displaying raw sensor timestamps (`elapsedRealtimeNanos` & `ms`)
  *    and synchronization skew (`Δ ms`) between audio capture and haptic actuation.
  */
+@Deprecated("Retired from live floating HUD overlay in Phase A; retained for legacy test compatibility.")
 @Composable
 fun InAppHapticAudioDiagnosticHud(
     modifier: Modifier = Modifier
@@ -627,6 +628,8 @@ fun InAppHapticAudioDiagnosticHud(
     val timeline by HapticManager.recentStateTimeline.collectAsState()
     val spotterTelemetry by com.example.voice.LocalKeywordSpotterEngine.telemetryState.collectAsState()
     val micOwner by AudioStateMediator.micOwner.collectAsState()
+    val voiceSessionState by AudioStateMediator.voiceSessionState.collectAsState()
+    val hwEffects by AudioStateMediator.hardwareEffectsStatus.collectAsState()
 
     val swDp = context.resources?.configuration?.smallestScreenWidthDp ?: 412
     val hwTarget = remember(swDp) {
@@ -768,7 +771,7 @@ fun InAppHapticAudioDiagnosticHud(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Mic=${micOwner.name} • Offset=${effectiveOffsetMs}ms",
+                                text = "FSM=${voiceSessionState.name} • Mic=${micOwner.name} • AEC=${if (hwEffects.aecActive) "ON" else "OFF"} • NS=${if (hwEffects.nsActive) "ON" else "OFF"} • Offset=${effectiveOffsetMs}ms",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                 color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.76f),
                                 maxLines = 1,

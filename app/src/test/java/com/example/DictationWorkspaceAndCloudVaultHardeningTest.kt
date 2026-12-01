@@ -89,7 +89,6 @@ class DictationWorkspaceAndCloudVaultHardeningTest {
         app = ApplicationProvider.getApplicationContext()
         context = app
         AppSettingsManager.ensureInitialized(context)
-        WakeWordVoiceService.setHandsFreeSuspendedForStopSendOrTts(false, "test_setup")
         WakeWordVoiceService.setExternalSpeechRecognizerActive(false, cancelPendingCoordinatorTimers = false)
         WakeWordVoiceService.setIntentionallyPaused(false)
     }
@@ -162,7 +161,7 @@ class DictationWorkspaceAndCloudVaultHardeningTest {
     }
 
     @Test
-    fun workstream1_handsFreeSuspendedBeforeSend_blocksSendSelfDictationUntilTtsSettles() {
+    fun workstream1_processingFsmActiveBeforeSend_blocksSendSelfDictationUntilTtsSettles() {
         val viewModel = MainViewModel(app, SavedStateHandle())
         try {
             val coordinator = viewModel.speechRecognitionCoordinator
@@ -175,13 +174,12 @@ class DictationWorkspaceAndCloudVaultHardeningTest {
             val dispatched = viewModel.sendDictationFromSilencePrompt()
             assertTrue(dispatched)
 
-            // Immediately upon send dispatch, hands-free MUST be suspended so chimes or spoken "send" cannot self-dictate
-            assertTrue(coordinator.isHandsFreeSuspendedForStopSendOrTts)
-            assertTrue(WakeWordVoiceService.isHandsFreeSuspendedForStopSendOrTts)
+            // Immediately upon send dispatch, coordinator enters PROCESSING / FSM PROCESSING_TTS so chimes cannot self-dictate
+            assertTrue(coordinator.isProcessing)
             assertFalse(coordinator.isListening.value)
             assertFalse(WakeWordVoiceService.isExternalSpeechRecognizerActive.value)
 
-            // Attempted background rearm while suspended must be blocked
+            // Attempted background rearm while PROCESSING must be blocked
             viewModel.rearmHandsFreeListeningIfEligible(reason = "premature_rearm_attempt")
             assertFalse(coordinator.isListening.value)
 
@@ -192,11 +190,10 @@ class DictationWorkspaceAndCloudVaultHardeningTest {
             preSendSessionListener.onResults(lateSendBundle)
             assertEquals("Check Samsung Note 20 microphone gate", viewModel.lastDispatchedVoicePrompt.value)
 
-            // Once generation & TTS playback finish and settle, suspension clears cleanly
+            // Once generation & TTS playback finish and settle, PROCESSING clears cleanly
             viewModel._isGenerating.value = false
             viewModel.completeVoiceTurnAndRearmIfIdle("post_tts_hands_free_wake_rearm")
-            assertFalse(coordinator.isHandsFreeSuspendedForStopSendOrTts)
-            assertFalse(WakeWordVoiceService.isHandsFreeSuspendedForStopSendOrTts)
+            assertFalse(coordinator.isProcessing)
         } finally {
             viewModel.cleanShutdown(null)
         }
@@ -572,7 +569,6 @@ class DictationWorkspaceAndCloudVaultHardeningTest {
             viewModel._isGenerating.value = true
             viewModel._errorMessage.value = "Network timed out"
             coordinator.setProcessingState(true)
-            coordinator.setHandsFreeSuspendedForStopSendOrTts(true, "test_stalled")
 
             // Invoke reloadLastResponse
             viewModel.reloadLastResponse(1L)
@@ -581,7 +577,6 @@ class DictationWorkspaceAndCloudVaultHardeningTest {
             assertFalse(viewModel.isGenerating.value)
             assertEquals(null, viewModel.errorMessage.value)
             assertFalse(coordinator.isProcessing)
-            assertFalse(coordinator.isHandsFreeSuspendedForStopSendOrTts)
         } finally {
             viewModel.cleanShutdown(null)
         }

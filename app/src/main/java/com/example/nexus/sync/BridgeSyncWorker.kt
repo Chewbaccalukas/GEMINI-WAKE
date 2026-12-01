@@ -18,6 +18,7 @@ import com.example.nexus.data.DiagnosticLogEntity
 import com.example.nexus.data.NexusWorkspaceDao
 import com.example.nexus.data.SyncQueueOperationEntity
 import com.example.nexus.engine.MultiFormatAndCryptoEngine
+import com.example.util.rethrowIfCancellation
 import com.example.workspace.GoogleWorkspaceClient
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -128,11 +129,35 @@ class BridgeSyncWorker(
             val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
 
             for (op in pending) {
+                val opStartMs = System.currentTimeMillis()
                 try {
                     when (op.operationType) {
                         SyncQueueOperationEntity.OP_FIRESTORE_THREAD_SYNC -> {
+                            if (com.example.voice.BatterySaverMonitorWorker.isLowBatterySyncBlocked(context)) {
+                                com.example.util.BridgeAndSyncTelemetryTracker.recordFirestoreSyncOp(
+                                    latencyMs = 0L,
+                                    operation = "THREAD_FIRESTORE_SYNC",
+                                    success = false,
+                                    queuedOffline = true,
+                                    docPath = "users/${currentUser?.uid ?: "signed_out"}/threads/${op.targetEntityId}",
+                                    context = context,
+                                    summary = "Sync paused due to low battery (toggle manual sync on widget to override)"
+                                )
+                                deferredAuth++
+                                continue
+                            }
                             if (currentUser == null) {
                                 // Zero-Lockout policy: keep in local Room outbox while signed out; never send unauthenticated Firestore writes
+                                com.example.util.BridgeAndSyncTelemetryTracker.recordFirestoreSyncOp(
+                                    latencyMs = 0L,
+                                    operation = "THREAD_FIRESTORE_SYNC",
+                                    success = false,
+                                    queuedOffline = false,
+                                    docPath = "users/(signed_out)/threads/${op.targetEntityId}",
+                                    context = context,
+                                    summary = "Thread ${op.targetEntityId} held in Room outbox (signed out)",
+                                    deferredAuth = true
+                                )
                                 deferredAuth++
                                 continue
                             }
@@ -158,7 +183,21 @@ class BridgeSyncWorker(
                         }
                     }
                 } catch (e: Exception) {
+                    rethrowIfCancellation(e)
                     failed++
+                    if (op.operationType == SyncQueueOperationEntity.OP_FIRESTORE_THREAD_SYNC) {
+                        val elapsed = (System.currentTimeMillis() - opStartMs).coerceAtLeast(1L)
+                        com.example.util.BridgeAndSyncTelemetryTracker.recordFirestoreSyncOp(
+                            latencyMs = elapsed,
+                            operation = "THREAD_FIRESTORE_SYNC",
+                            success = false,
+                            queuedOffline = false,
+                            docPath = "users/${currentUser?.uid ?: "unknown"}/threads/${op.targetEntityId}",
+                            context = context,
+                            summary = "Thread sync retry scheduled",
+                            errorMessage = e.localizedMessage ?: "Sync error"
+                        )
+                    }
                     val nextAttempts = op.attemptCount + 1
                     val backoffDelayMs = min(
                         30_000L * (2.0.pow(nextAttempts.coerceAtMost(5).toDouble())).toLong(),
@@ -199,6 +238,7 @@ class BridgeSyncWorker(
             uid: String,
             op: SyncQueueOperationEntity
         ) {
+            val startedMs = System.currentTimeMillis()
             val databaseId = context.getString(R.string.firestore_database_id)
             val firestore = FirebaseFirestore.getInstance(databaseId)
             val payload = JSONObject(op.payloadJson)
@@ -222,6 +262,7 @@ class BridgeSyncWorker(
             try {
                 firestore.document(primaryPath).set(docData, SetOptions.merge()).await()
             } catch (e: Exception) {
+                rethrowIfCancellation(e)
                 handleFirestoreError(e, OperationType.WRITE, primaryPath)
             }
 
@@ -231,6 +272,7 @@ class BridgeSyncWorker(
                 try {
                     firestore.document(fallbackPath).set(docData, SetOptions.merge()).await()
                 } catch (e: Exception) {
+                    rethrowIfCancellation(e)
                     handleFirestoreError(e, OperationType.WRITE, fallbackPath)
                 }
             }
@@ -242,6 +284,16 @@ class BridgeSyncWorker(
                     lastError = null,
                     updatedAt = System.currentTimeMillis()
                 )
+            )
+            val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+            com.example.util.BridgeAndSyncTelemetryTracker.recordFirestoreSyncOp(
+                latencyMs = elapsed,
+                operation = "THREAD_FIRESTORE_SYNC",
+                success = true,
+                queuedOffline = false,
+                docPath = primaryPath,
+                context = context,
+                summary = "Synced $channel turn $messageId to Firestore"
             )
         }
 

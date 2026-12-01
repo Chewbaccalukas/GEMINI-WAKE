@@ -440,6 +440,16 @@ fun UnifiedAcousticCalibrationPanel(
                                         context = context,
                                         wakeSensitivity = next
                                     )
+                                    val mappedThreshold = next.coerceIn(0.50f, 0.98f)
+                                    if (com.example.util.WakeWordDataStoreManager.wakeSensitivityConfigState.value.aiAutoEnabled) {
+                                        scope.launch {
+                                            com.example.util.WakeWordDataStoreManager.applySensitivitySliderChange(
+                                                context = context,
+                                                sliderValue = mappedThreshold,
+                                                isDeveloperSlotActive = true
+                                            )
+                                        }
+                                    }
                                 },
                                 valueRange = 0.40f..0.95f,
                                 modifier = Modifier

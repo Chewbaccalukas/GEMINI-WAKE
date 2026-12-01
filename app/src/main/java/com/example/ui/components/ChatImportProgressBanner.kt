@@ -63,29 +63,38 @@ import kotlinx.coroutines.delay
 fun ChatImportProgressBanner(
     progressState: ImportProgressState,
     onCancelImport: () -> Unit,
+    onOpenImportedChat: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val localZipStreams by ZipChatImportPipeline.activeLocalStreams.collectAsState()
     val cloudZipStreams by ZipChatImportPipeline.activeCloudStreams.collectAsState()
+    val lastCompletedNotice by ZipChatImportPipeline.lastCompletedImportNotice.collectAsState()
 
     var dismissedCompletionKey by remember { mutableStateOf<String?>(null) }
-    val currentCompletionKey = remember(progressState.completedChatId, progressState.importedCount, progressState.isImporting) {
-        if (!progressState.isImporting && progressState.importedCount > 0 && progressState.error == null) {
-            "${progressState.completedChatId}_${progressState.importedCount}"
-        } else {
-            null
+    val resolvedCompletedChatId = lastCompletedNotice?.chatId?.takeIf { it > 0L }
+        ?: progressState.completedChatId?.takeIf { it > 0L }
+    val resolvedImportedCount = lastCompletedNotice?.importedMessages
+        ?: progressState.importedCount
+    val resolvedCompletedTitle = lastCompletedNotice?.chatTitle?.takeIf { it.isNotBlank() }
+        ?: progressState.fileName.substringBeforeLast('.').takeIf { it.isNotBlank() }
+
+    val currentCompletionKey = remember(
+        lastCompletedNotice?.noticeId,
+        resolvedCompletedChatId,
+        resolvedImportedCount,
+        progressState.isImporting,
+        progressState.error
+    ) {
+        when {
+            lastCompletedNotice != null -> lastCompletedNotice!!.noticeId
+            !progressState.isImporting && resolvedImportedCount > 0 && progressState.error == null ->
+                "${resolvedCompletedChatId}_$resolvedImportedCount"
+            else -> null
         }
     }
 
     val showCompletion = currentCompletionKey != null && currentCompletionKey != dismissedCompletionKey
-
-    LaunchedEffect(currentCompletionKey) {
-        if (currentCompletionKey != null && currentCompletionKey != dismissedCompletionKey) {
-            delay(4500L)
-            dismissedCompletionKey = currentCompletionKey
-        }
-    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         AnimatedVisibility(
@@ -367,14 +376,14 @@ fun ChatImportProgressBanner(
                     .testTag("chat_import_completion_banner"),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    containerColor = androidx.compose.ui.graphics.Color(0xFF0A0D12)
                 ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
+                border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0xFF10B981))
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -385,34 +394,68 @@ fun ChatImportProgressBanner(
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = "Import Successful",
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = androidx.compose.ui.graphics.Color(0xFF10B981),
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "Import Finished",
+                                text = if (!resolvedCompletedTitle.isNullOrBlank()) {
+                                    "Imported: $resolvedCompletedTitle"
+                                } else {
+                                    "Import Finished"
+                                },
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                color = androidx.compose.ui.graphics.Color(0xFFE2E8F0)
                             )
                             Text(
-                                text = "Imported ${progressState.importedCount} messages successfully",
+                                text = "Saved $resolvedImportedCount messages • Ready at top of All",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                color = androidx.compose.ui.graphics.Color(0xFF94A3B8)
+                            )
+                        }
+                    }
+
+                    if (resolvedCompletedChatId != null && onOpenImportedChat != null) {
+                        FilledTonalButton(
+                            onClick = {
+                                val targetId = resolvedCompletedChatId
+                                dismissedCompletionKey = currentCompletionKey
+                                ZipChatImportPipeline.dismissCompletedImportNotice(lastCompletedNotice?.noticeId)
+                                onOpenImportedChat(targetId)
+                            },
+                            colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+                                containerColor = androidx.compose.ui.graphics.Color(0xFF00E5FF),
+                                contentColor = androidx.compose.ui.graphics.Color(0xFF0A0D12)
+                            ),
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_imported_chat_button")
+                        ) {
+                            Text(
+                                text = "Open Imported Chat",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
                             )
                         }
                     }
 
                     IconButton(
-                        onClick = { dismissedCompletionKey = currentCompletionKey },
+                        onClick = {
+                            dismissedCompletionKey = currentCompletionKey
+                            ZipChatImportPipeline.dismissCompletedImportNotice(lastCompletedNotice?.noticeId)
+                        },
                         modifier = Modifier
                             .size(48.dp)
+                            .minimumInteractiveComponentSize()
                             .testTag("dismiss_import_completion_btn")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Dismiss Confirmation",
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            tint = androidx.compose.ui.graphics.Color(0xFF94A3B8),
                             modifier = Modifier.size(18.dp)
                         )
                     }

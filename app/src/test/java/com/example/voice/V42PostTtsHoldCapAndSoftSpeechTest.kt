@@ -102,8 +102,8 @@ class V42PostTtsHoldCapAndSoftSpeechTest {
 
     @Test
     fun testVersion42AndSoftSpeech6500msAnd20ContinuationCapConstants() {
-        assertEquals(59, BuildConfig.VERSION_CODE)
-        assertEquals("58.1", BuildConfig.VERSION_NAME)
+        assertEquals(70, BuildConfig.VERSION_CODE)
+        assertEquals("70.0", BuildConfig.VERSION_NAME)
         assertEquals(2500L, SpeechRecognitionCoordinator.MIN_PARTIAL_SILENCE_FINALIZE_MS)
 
         assertEquals(20, SpeechRecognitionCoordinator.MAX_DICTATION_CONTINUATION_BYPASSES)
@@ -148,7 +148,6 @@ class V42PostTtsHoldCapAndSoftSpeechTest {
             onDiagnosticTrace = { stage, details -> traces.add(stage to details) },
             clockMs = { simulatedNowMs }
         )
-        coordinator.setWindowFocused(true)
 
         // 1. Start active turn processing lock (simulating sendMessage start)
         coordinator.setProcessingState(true, lockForActiveTurn = true)
@@ -245,7 +244,6 @@ class V42PostTtsHoldCapAndSoftSpeechTest {
             onDiagnosticTrace = { stage, details -> traces.add(stage to details) },
             clockMs = { simulatedNowMs }
         )
-        coordinator.setWindowFocused(true)
         coordinator.setInChatDictationMode(true)
         assertTrue(coordinator.startDictation(userInitiated = true))
 
@@ -333,7 +331,6 @@ class V42PostTtsHoldCapAndSoftSpeechTest {
             onDiagnosticTrace = { stage, details -> traces.add(stage to details) },
             clockMs = { simulatedNowMs }
         )
-        coordinator.setWindowFocused(true)
         coordinator.setInChatDictationMode(true)
         assertTrue(coordinator.startDictation(userInitiated = true))
 
@@ -636,7 +633,6 @@ class V42PostTtsHoldCapAndSoftSpeechTest {
             onDiagnosticTrace = { stage, details -> traces.add(stage to details) },
             clockMs = { simulatedNowMs }
         )
-        coordinator.setWindowFocused(true)
         coordinator.setInChatDictationMode(true)
         assertTrue(coordinator.startDictation(userInitiated = true))
 

@@ -122,6 +122,23 @@ object GoogleAuthManager {
         return requestScopesInternal(context, listOf(SCOPE_TASKS))
     }
 
+    suspend fun refreshTasksAccessTokenSilently(
+        context: Context
+    ): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val stale = _workspaceAccessToken.value?.trim()
+        if (!stale.isNullOrBlank()) {
+            runCatching {
+                com.google.android.gms.auth.GoogleAuthUtil.clearToken(context.applicationContext, stale)
+            }
+            _workspaceAccessToken.value = null
+        }
+        val tasksResult = requestScopesInternal(context.applicationContext, listOf(SCOPE_TASKS))
+        if (tasksResult != null && !tasksResult.hasResolution() && !tasksResult.accessToken.isNullOrBlank()) {
+            return@withContext tasksResult.accessToken
+        }
+        null
+    }
+
     /**
      * Silently refreshes the Workspace / Drive backup OAuth access token on [kotlinx.coroutines.Dispatchers.IO].
      * Clears any stale cached token via [com.google.android.gms.auth.GoogleAuthUtil.clearToken] before

@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -22,7 +20,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,7 +30,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Clear
@@ -303,16 +299,14 @@ fun DiagnosticLogScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                expandedHeight = com.example.ui.components.rememberAdaptiveTopBarExpandedHeight(),
                 navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("diagnostic_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
-                        )
-                    }
+                    com.example.ui.components.GemiSecondaryBackButton(
+                        onBack = onBack,
+                        testTag = "diagnostic_back_button",
+                        contentDescription = "Back",
+                        hapticLabel = "Diagnostics Back"
+                    )
                 },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -568,8 +562,8 @@ fun DiagnosticLogScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            MutexStatePill("fsm:${mutexSnapshot.voiceSessionState.name}", mutexSnapshot.voiceSessionState != com.example.voice.VoiceSessionState.IDLE, highlightWhenTrue = true)
                             MutexStatePill("listening", effectiveListening, highlightWhenTrue = true)
-                            MutexStatePill("windowFocus", mutexSnapshot.isWindowFocused && hasWindowFocus, highlightWhenTrue = true)
                             MutexStatePill("paused", mutexSnapshot.isIntentionallyPaused, isWarningWhenTrue = true)
                             MutexStatePill("processing", mutexSnapshot.isProcessing, isWarningWhenTrue = true)
                             MutexStatePill("asleep", effectiveSleep, isWarningWhenTrue = true)

@@ -98,35 +98,23 @@ fun resolveVoiceActivityVisualSpec(
             shouldRotateIcon = false
         )
     }
-    return when (state.phase) {
-        VoiceActivityPhase.LISTENING -> VoiceActivityVisualSpec(
+    return when (state.sessionState) {
+        com.example.voice.VoiceSessionState.LISTENING -> VoiceActivityVisualSpec(
             color = Color(0xFF10B981), // Vivid Emerald
             icon = Icons.Default.GraphicEq,
             shouldPulse = true,
             shouldRotateIcon = false
         )
-        VoiceActivityPhase.PROCESSING -> VoiceActivityVisualSpec(
+        com.example.voice.VoiceSessionState.PROCESSING_TTS -> VoiceActivityVisualSpec(
             color = Color(0xFF38BDF8), // Electric Cyan
             icon = Icons.Default.Sync,
             shouldPulse = true,
             shouldRotateIcon = true
         )
-        VoiceActivityPhase.RECONNECTING -> VoiceActivityVisualSpec(
-            color = Color(0xFFF59E0B), // Vivid Amber
-            icon = Icons.Default.Sync,
-            shouldPulse = true,
-            shouldRotateIcon = true
-        )
-        VoiceActivityPhase.PAUSED -> VoiceActivityVisualSpec(
-            color = Color(0xFF94A3B8), // Muted Slate
-            icon = Icons.Default.MicOff,
+        com.example.voice.VoiceSessionState.IDLE -> VoiceActivityVisualSpec(
+            color = if (!state.isNetworkConnected) Color(0xFFEF4444) else Color(0xFF94A3B8),
+            icon = if (!state.isNetworkConnected) Icons.Default.WifiOff else Icons.Default.MicOff,
             shouldPulse = false,
-            shouldRotateIcon = false
-        )
-        VoiceActivityPhase.ERROR_OFFLINE -> VoiceActivityVisualSpec(
-            color = Color(0xFFEF4444), // Coral Red
-            icon = if (!state.isNetworkConnected) Icons.Default.WifiOff else Icons.Default.ErrorOutline,
-            shouldPulse = true,
             shouldRotateIcon = false
         )
     }
@@ -298,6 +286,7 @@ fun AudioGatedInAppVisualBanner(
  * mirroring the same real-time state, color transitions, and 1.5s cancel confirmation
  * as [DraggableSyncStatusBarPill].
  */
+@Deprecated("Retired from live top-bar UI in Phase A in favor of CompactBottomStatusDock; retained for legacy test compatibility.")
 @Composable
 fun TopBarVoiceActivityBadge(
     activityState: VoiceActivityIndicatorState,
@@ -319,7 +308,7 @@ fun TopBarVoiceActivityBadge(
         targetValue = 1.5f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (activityState.phase == VoiceActivityPhase.RECONNECTING) 750 else 1200,
+                durationMillis = if (activityState.sessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS) 850 else 1200,
                 easing = LinearEasing
             ),
             repeatMode = RepeatMode.Reverse
@@ -353,7 +342,7 @@ fun TopBarVoiceActivityBadge(
     val cdText = if (pendingConfirm != null) {
         stringResource(R.string.activity_pill_cancel_confirm_cd, pendingConfirm.targetLabel)
     } else {
-        stringResource(R.string.activity_pill_tap_cd, activityState.phase.label)
+        stringResource(R.string.activity_pill_tap_cd, activityState.sessionState.displayLabel)
     }
 
     val labelText = when {
@@ -364,11 +353,13 @@ fun TopBarVoiceActivityBadge(
                 "Cancel: ${pendingConfirm.targetLabel}"
             }
         }
-        activityState.phase == VoiceActivityPhase.LISTENING -> stringResource(R.string.activity_pill_listening)
-        activityState.phase == VoiceActivityPhase.PAUSED -> stringResource(R.string.activity_pill_paused)
-        activityState.phase == VoiceActivityPhase.PROCESSING -> stringResource(R.string.activity_pill_processing)
-        activityState.phase == VoiceActivityPhase.RECONNECTING -> stringResource(R.string.activity_pill_reconnecting)
-        else -> stringResource(R.string.activity_pill_error_offline)
+        activityState.sessionState == com.example.voice.VoiceSessionState.LISTENING ->
+            stringResource(R.string.activity_pill_listening)
+        activityState.sessionState == com.example.voice.VoiceSessionState.PROCESSING_TTS ->
+            stringResource(R.string.activity_pill_processing)
+        !activityState.isNetworkConnected ->
+            stringResource(R.string.activity_pill_error_offline)
+        else -> stringResource(R.string.activity_pill_paused)
     }
 
     Surface(

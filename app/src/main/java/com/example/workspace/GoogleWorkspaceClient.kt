@@ -3,6 +3,7 @@ package com.example.workspace
 import android.content.Context
 import android.util.Log
 import com.example.ui.auth.GoogleAuthManager
+import com.example.util.rethrowIfCancellation
 import com.google.api.client.http.ByteArrayContent
 import com.google.api.client.http.FileContent
 import com.google.api.client.http.HttpRequestInitializer
@@ -53,6 +54,9 @@ open class GoogleWorkspaceClient(
         const val GOOGLE_DOC_MIME_TYPE = "application/vnd.google-apps.document"
         const val GOOGLE_DRIVE_FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
         const val GEMI_DEDICATED_FOLDER_NAME = "Gemi"
+        const val CONNECT_TIMEOUT_MS = 5_000
+        const val READ_TIMEOUT_MS = 6_000
+        const val MAX_WORKSPACE_READ_CHARS = 24_000
 
         @Volatile
         var testOverrideClient: GoogleWorkspaceClient? = null
@@ -131,8 +135,8 @@ open class GoogleWorkspaceClient(
     private fun buildRequestInitializer(accessToken: String): HttpRequestInitializer {
         return HttpRequestInitializer { request ->
             request.headers.authorization = "Bearer $accessToken"
-            request.connectTimeout = 20_000
-            request.readTimeout = 30_000
+            request.connectTimeout = CONNECT_TIMEOUT_MS
+            request.readTimeout = READ_TIMEOUT_MS
         }
     }
 
@@ -220,6 +224,7 @@ open class GoogleWorkspaceClient(
                 .put("count", filesArray.length())
                 .put("files", filesArray)
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             if (context != null && isUnauthorizedHttpException(e)) {
                 val refreshed = runCatching { GoogleAuthManager.refreshWorkspaceAccessTokenSilently(context) }.getOrNull()
                 if (!refreshed.isNullOrBlank()) {
@@ -280,8 +285,9 @@ open class GoogleWorkspaceClient(
     open suspend fun readGoogleDoc(
         fileId: String,
         context: Context? = null,
-        maxChars: Int = 24_000
+        maxChars: Int = MAX_WORKSPACE_READ_CHARS
     ): JSONObject = withContext(Dispatchers.IO) {
+        val effectiveMaxChars = maxChars.coerceIn(1, MAX_WORKSPACE_READ_CHARS)
         val cleanFileId = fileId.trim()
         if (cleanFileId.isBlank()) {
             return@withContext JSONObject()
@@ -300,6 +306,16 @@ open class GoogleWorkspaceClient(
                 )
         }
 
+        fun truncateStrictly(rawText: String): String {
+            if (rawText.length <= effectiveMaxChars) return rawText
+            val suffix = "\n...[truncated]"
+            return if (effectiveMaxChars <= suffix.length) {
+                rawText.take(effectiveMaxChars)
+            } else {
+                rawText.take(effectiveMaxChars - suffix.length) + suffix
+            }
+        }
+
         try {
             // 1. Attempt reading structured document via Google Docs API v1 first
             val docsService = createDocsService(token)
@@ -309,16 +325,13 @@ open class GoogleWorkspaceClient(
 
             if (docResult != null) {
                 val fullText = extractTextFromGoogleDoc(docResult)
-                val truncatedText = if (fullText.length > maxChars) {
-                    fullText.take(maxChars) + "\n...[truncated]"
-                } else {
-                    fullText
-                }
+                val truncatedText = truncateStrictly(fullText)
                 return@withContext JSONObject()
                     .put("status", "ok")
                     .put("fileId", cleanFileId)
                     .put("title", docResult.title.orEmpty())
                     .put("mimeType", GOOGLE_DOC_MIME_TYPE)
+                    .put("truncated", fullText.length > effectiveMaxChars)
                     .put("content", truncatedText)
             }
 
@@ -340,19 +353,17 @@ open class GoogleWorkspaceClient(
                 }
             }
             val downloadedText = outputStream.toString(Charsets.UTF_8.name()).trim()
-            val truncatedText = if (downloadedText.length > maxChars) {
-                downloadedText.take(maxChars) + "\n...[truncated]"
-            } else {
-                downloadedText
-            }
+            val truncatedText = truncateStrictly(downloadedText)
 
             JSONObject()
                 .put("status", "ok")
                 .put("fileId", cleanFileId)
                 .put("title", metadata.name.orEmpty())
                 .put("mimeType", mimeType)
+                .put("truncated", downloadedText.length > effectiveMaxChars)
                 .put("content", truncatedText)
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             Log.e(TAG, "readGoogleDoc failed for fileId='$cleanFileId'", e)
             JSONObject()
                 .put("status", "error")
@@ -406,6 +417,7 @@ open class GoogleWorkspaceClient(
                 .put("name", uploaded.name.orEmpty())
                 .put("webViewLink", uploaded.webViewLink.orEmpty())
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             Log.e(TAG, "uploadMultipartFileToDrive failed for '$fileName'", e)
             JSONObject()
                 .put("status", "error")
@@ -500,6 +512,7 @@ open class GoogleWorkspaceClient(
         try {
             resolveOrCreateWithToken(token)
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             if (context != null && isUnauthorizedHttpException(e)) {
                 val refreshed = runCatching { GoogleAuthManager.refreshWorkspaceAccessTokenSilently(context) }.getOrNull()
                 if (!refreshed.isNullOrBlank()) {
@@ -584,6 +597,7 @@ open class GoogleWorkspaceClient(
         try {
             uploadWithToken(token)
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             if (context != null && isUnauthorizedHttpException(e)) {
                 val refreshed = runCatching { GoogleAuthManager.refreshWorkspaceAccessTokenSilently(context) }.getOrNull()
                 if (!refreshed.isNullOrBlank()) {
@@ -663,6 +677,7 @@ open class GoogleWorkspaceClient(
                 .put("boundDriveFolderId", cleanFolderId.orEmpty())
                 .put("webViewLink", uploaded.webViewLink.orEmpty())
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             Log.e(TAG, "uploadStudioFileStreamToDrive failed for '${localFile.name}'", e)
             JSONObject()
                 .put("status", "error")
@@ -746,6 +761,7 @@ open class GoogleWorkspaceClient(
                 .put("title", title)
                 .put("bytesSynced", cleanBody.toByteArray(StandardCharsets.UTF_8).size)
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             Log.e(TAG, "exportMarkdownToGoogleDocAst failed for '$title'", e)
             JSONObject()
                 .put("status", "error")

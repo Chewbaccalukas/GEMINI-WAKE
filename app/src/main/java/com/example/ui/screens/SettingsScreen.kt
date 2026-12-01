@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -279,7 +278,12 @@ fun SettingsScreen(
     permissionsResetCount: Int = 0,
     onResetPermissions: (() -> Unit)? = null,
     onRetriggerWakeEvent: ((com.example.voice.VoiceInteractionLogEntry) -> Unit)? = null,
-    onReplayVoiceGestureTutorial: (() -> Unit)? = null
+    onReplayVoiceGestureTutorial: (() -> Unit)? = null,
+    wakeSensitivityConfig: com.example.voice.WakeSensitivityConfig? = null,
+    onToggleAiAutoSensitivity: ((Boolean) -> Unit)? = null,
+    onSensitivitySliderChanged: ((Float) -> Unit)? = null,
+    onResetAiSensitivityBias: (() -> Unit)? = null,
+    onRunAiSensitivityCalibrationNow: (() -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -347,12 +351,30 @@ fun SettingsScreen(
     val dataStoreWakeWordSensitivity by dataStoreSensitivityFlow.collectAsState(
         initial = wakeWordSensitivity.coerceIn(0.50f, 0.98f)
     )
+    val dataStoreSensitivityConfigFlow = remember(context) {
+        com.example.util.WakeWordDataStoreManager.observeWakeSensitivityConfig(context)
+    }
+    val observedSensitivityConfig by dataStoreSensitivityConfigFlow.collectAsState(
+        initial = com.example.util.WakeWordDataStoreManager.wakeSensitivityConfigState.value
+    )
+    val effectiveSensitivityConfig = wakeSensitivityConfig ?: observedSensitivityConfig
+    val acousticVaultState by com.example.profile.AcousticProfileVaultManager.activeVault.collectAsState()
+    val isDeveloperAcousticSlot =
+        acousticVaultState.activeSlot == com.example.profile.AcousticProfileSlot.DEVELOPER
+    val effectiveResolvedSensitivity =
+        effectiveSensitivityConfig.resolveEffectiveThreshold(isDeveloperAcousticSlot)
     val latestServiceSimReport by com.example.voice.WakeWordVoiceService.lastSimulationDiagnosticReport.collectAsState()
     var localSimulationReport by remember {
         mutableStateOf<com.example.voice.WakeWordSimulationDiagnosticReport?>(null)
     }
     val activeSimulationReport = localSimulationReport ?: latestServiceSimReport
     val coroutineScope = rememberCoroutineScope()
+    val sensitivityWizardFlow = remember(context) {
+        com.example.util.WakeWordDataStoreManager.observeSensitivityWizardState(context)
+    }
+    val sensitivityWizardPersisted by sensitivityWizardFlow.collectAsState(
+        initial = com.example.util.WakeWordDataStoreManager.sensitivityWizardPersistedState.value
+    )
     val localStudioStorageLimitFlow = remember(context) {
         com.example.util.AppSettingsManager.observeLocalStudioStorageLimitMb(context)
     }
@@ -448,8 +470,8 @@ fun SettingsScreen(
         generalLogPreviewText = generatedLog
     }
 
-    if (generalLogPreviewText != null) {
-        val logText = generalLogPreviewText!!
+    val logText = generalLogPreviewText
+    if (logText != null) {
         AlertDialog(
             onDismissRequest = { generalLogPreviewText = null },
             modifier = Modifier.testTag("settings_general_log_preview_dialog"),
@@ -521,12 +543,12 @@ fun SettingsScreen(
         )
     }
 
-    val clampedGlobalSensitivity = wakeWordSensitivity.coerceIn(0.50f, 0.98f)
+    val clampedGlobalSensitivity = effectiveResolvedSensitivity.coerceIn(0.50f, 0.98f)
     var localGlobalSensitivity by remember(clampedGlobalSensitivity) {
         mutableFloatStateOf(clampedGlobalSensitivity)
     }
-    LaunchedEffect(dataStoreWakeWordSensitivity) {
-        val coerced = dataStoreWakeWordSensitivity.coerceIn(0.50f, 0.98f)
+    LaunchedEffect(effectiveResolvedSensitivity, dataStoreWakeWordSensitivity) {
+        val coerced = effectiveResolvedSensitivity.coerceIn(0.50f, 0.98f)
         if (kotlin.math.abs(localGlobalSensitivity - coerced) > 0.001f) {
             localGlobalSensitivity = coerced
         }
@@ -566,13 +588,23 @@ fun SettingsScreen(
     val effectiveAppTheme = appTheme ?: persistedGlobalTheme
     val extendedColors = com.example.ui.theme.LocalGemiExtendedColors.current
 
+    val view = androidx.compose.ui.platform.LocalView.current
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
                 navigationIcon = {
                     IconButton(
-                        onClick = onBack,
+                        onClick = {
+                            com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                                context = context,
+                                constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                                triggerLabel = "Settings Back Navigation",
+                                view = view
+                            )
+                            onBack()
+                        },
                         modifier = Modifier
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .minimumInteractiveComponentSize()
@@ -610,28 +642,6 @@ fun SettingsScreen(
                     }
                 },
                 actions = {
-                    val effectiveActivityState = voiceActivityState
-                        ?: com.example.voice.VoiceActivityStateResolver.resolve(
-                            isHandsFreeEnabled = isHandsFreeActive,
-                            isListening = isListening,
-                            isSleepMode = isSleepMode,
-                            audioRmsDb = audioRmsDb
-                        )
-                    com.example.ui.components.TopBarVoiceActivityBadge(
-                        activityState = effectiveActivityState,
-                        onToggleListening = {
-                            if (onToggleActivityListening != null) {
-                                onToggleActivityListening()
-                            } else {
-                                onToggleListening()
-                            }
-                        },
-                        onCancelPendingConfirmation = onCancelPendingActivityConfirmation,
-                        onOpenVoiceDiagnostics = {
-                            selectSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
-                        },
-                        testTag = "settings_top_bar_voice_activity_badge"
-                    )
                     com.example.ui.components.TopBarClockTrackerDrawerButton()
                     IconButton(
                         onClick = {
@@ -686,12 +696,16 @@ fun SettingsScreen(
             }.getOrDefault(emptyList())
         }
 
-        Box(
+        androidx.compose.foundation.layout.BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
+            val isCompactLandscape = com.example.ui.components.isCompactPhoneLandscape(maxWidth, maxHeight)
+            val renderSearchInGeneralScroll = isCompactLandscape &&
+                selectedSettingsTab == com.example.ui.components.SettingsSectionTab.GENERAL_SETTINGS
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -703,12 +717,14 @@ fun SettingsScreen(
                     onSelectTab = selectSettingsTab
                 )
 
-                SettingsSearchAndCategoryFilterBar(
-                    searchQuery = settingsSearchQuery,
-                    onSearchQueryChange = { settingsSearchQuery = it },
-                    selectedCategory = selectedFilterCategory,
-                    onSelectCategory = { selectedFilterCategory = it }
-                )
+                if (!renderSearchInGeneralScroll) {
+                    SettingsSearchAndCategoryFilterBar(
+                        searchQuery = settingsSearchQuery,
+                        onSearchQueryChange = { settingsSearchQuery = it },
+                        selectedCategory = selectedFilterCategory,
+                        onSelectCategory = { selectedFilterCategory = it }
+                    )
+                }
 
                 val configuredWakeWordsExtra = remember(
                     configuredWakeWords,
@@ -902,6 +918,16 @@ fun SettingsScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
+                        if (renderSearchInGeneralScroll) {
+                            item(key = "general_settings_landscape_search_header") {
+                                SettingsSearchAndCategoryFilterBar(
+                                    searchQuery = settingsSearchQuery,
+                                    onSearchQueryChange = { settingsSearchQuery = it },
+                                    selectedCategory = selectedFilterCategory,
+                                    onSelectCategory = { selectedFilterCategory = it }
+                                )
+                            }
+                        }
                         if (!anyGeneralCardVisible) {
                             item(key = "general_settings_search_empty_state") {
                                 SettingsSearchEmptyResetCard(
@@ -918,6 +944,22 @@ fun SettingsScreen(
                                     isSleepMode = true,
                                     sleepReason = sleepModeReason,
                                     onWakeUpTap = onExitSleepMode
+                                )
+                            }
+                        }
+
+                        if (sensitivityWizardPersisted.shouldShowUnconfiguredCard) {
+                            item(key = "settings_sensitivity_wizard_item") {
+                                com.example.ui.components.SensitivityCalibrationWizardCard(
+                                    tagPrefix = "settings",
+                                    onStartWizard = {
+                                        com.example.voice.SensitivityCalibrationWizardEngine.openWizard(context)
+                                    },
+                                    onDismissCard = {
+                                        coroutineScope.launch {
+                                            com.example.util.WakeWordDataStoreManager.dismissSensitivityWizard(context)
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -1266,45 +1308,93 @@ fun SettingsScreen(
 
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                                        // Single Synced Wake-Word Sensitivity Threshold Slider (DataStore + Spotter + Manager)
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Wake-Word Sensitivity Threshold",
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                                            )
-                                            Text(
-                                                text = "${(localGlobalSensitivity * 100f).roundToInt()}% ($activePresetLabel)",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                        Slider(
-                                            value = localGlobalSensitivity.coerceIn(0.50f, 0.98f),
-                                            onValueChange = { nextVal ->
-                                                val clamped = nextVal.coerceIn(0.50f, 0.98f)
-                                                localGlobalSensitivity = clamped
-                                                coroutineScope.launch {
-                                                    com.example.util.WakeWordDataStoreManager.saveVoiceSensitivity(
-                                                        context = context,
-                                                        sensitivity = clamped
-                                                    )
+                                        com.example.ui.components.AiVoiceSensitivityControlSection(
+                                            tagPrefix = "general",
+                                            sliderTestTag = "settings_unified_wake_sensitivity_slider",
+                                            config = effectiveSensitivityConfig,
+                                            activeAcousticSlot = acousticVaultState.activeSlot,
+                                            onToggleAiAuto = { enabled ->
+                                                if (onToggleAiAutoSensitivity != null) {
+                                                    onToggleAiAutoSensitivity(enabled)
+                                                } else {
+                                                    coroutineScope.launch {
+                                                        val updated = com.example.util.WakeWordDataStoreManager.setAiAutoSensitivityEnabled(
+                                                            context = context,
+                                                            enabled = enabled,
+                                                            runCalibrationNow = enabled
+                                                        )
+                                                        val eff = updated.resolveEffectiveThreshold(isDeveloperAcousticSlot)
+                                                        localGlobalSensitivity = eff
+                                                        onSetWakeWordSensitivity(eff)
+                                                    }
                                                 }
-                                                com.example.util.AppSettingsManager.setWakeWordSensitivityThreshold(
-                                                    context = context,
-                                                    threshold = clamped
-                                                )
-                                                onSetWakeWordSensitivity(clamped)
                                             },
-                                            valueRange = 0.50f..0.98f,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .defaultMinSize(minHeight = 48.dp)
-                                                .minimumInteractiveComponentSize()
-                                                .testTag("settings_unified_wake_sensitivity_slider")
+                                            onSliderValueChange = { sliderValue ->
+                                                val previewEff = when {
+                                                    isDeveloperAcousticSlot -> sliderValue.coerceIn(0.50f, 0.98f)
+                                                    effectiveSensitivityConfig.aiAutoEnabled ->
+                                                        (effectiveSensitivityConfig.lastWorkingCalibratedThreshold +
+                                                            sliderValue.coerceIn(-0.15f, 0.15f)).coerceIn(0.50f, 0.98f)
+                                                    else -> sliderValue.coerceIn(0.50f, 0.98f)
+                                                }
+                                                localGlobalSensitivity = previewEff
+                                                if (onSensitivitySliderChanged != null) {
+                                                    onSensitivitySliderChanged(sliderValue)
+                                                } else {
+                                                    coroutineScope.launch {
+                                                        val updated = com.example.util.WakeWordDataStoreManager.applySensitivitySliderChange(
+                                                            context = context,
+                                                            sliderValue = sliderValue,
+                                                            isDeveloperSlotActive = isDeveloperAcousticSlot
+                                                        )
+                                                        val eff = updated.resolveEffectiveThreshold(isDeveloperAcousticSlot)
+                                                        localGlobalSensitivity = eff
+                                                        onSetWakeWordSensitivity(eff)
+                                                    }
+                                                }
+                                            },
+                                            onSelectPreset = { preset ->
+                                                val clamped = preset.sensitivityValue.coerceIn(0.50f, 0.98f)
+                                                localGlobalSensitivity = clamped
+                                                if (onSensitivitySliderChanged != null) {
+                                                    onSensitivitySliderChanged(clamped)
+                                                } else {
+                                                    coroutineScope.launch {
+                                                        val updated = com.example.util.WakeWordDataStoreManager.applySensitivitySliderChange(
+                                                            context = context,
+                                                            sliderValue = clamped,
+                                                            isDeveloperSlotActive = isDeveloperAcousticSlot
+                                                        )
+                                                        val eff = updated.resolveEffectiveThreshold(isDeveloperAcousticSlot)
+                                                        localGlobalSensitivity = eff
+                                                        onSetWakeWordSensitivity(eff)
+                                                    }
+                                                }
+                                            },
+                                            onResetBias = {
+                                                if (onResetAiSensitivityBias != null) {
+                                                    onResetAiSensitivityBias()
+                                                } else {
+                                                    coroutineScope.launch {
+                                                        val updated = com.example.util.WakeWordDataStoreManager.resetAiSensitivityBias(context)
+                                                        val eff = updated.resolveEffectiveThreshold(isDeveloperAcousticSlot)
+                                                        localGlobalSensitivity = eff
+                                                        onSetWakeWordSensitivity(eff)
+                                                    }
+                                                }
+                                            },
+                                            onTuneWithAiNow = {
+                                                if (onRunAiSensitivityCalibrationNow != null) {
+                                                    onRunAiSensitivityCalibrationNow()
+                                                } else {
+                                                    coroutineScope.launch {
+                                                        val updated = com.example.util.WakeWordDataStoreManager.runAiSensitivityCalibrationNow(context)
+                                                        val eff = updated.resolveEffectiveThreshold(isDeveloperAcousticSlot)
+                                                        localGlobalSensitivity = eff
+                                                        onSetWakeWordSensitivity(eff)
+                                                    }
+                                                }
+                                            }
                                         )
                                     }
                                 }
@@ -2202,6 +2292,12 @@ fun SettingsScreen(
                             }
                         }
 
+                        if (matchesGeneral("adaptive_sync_controls", "")) {
+                            item(key = "settings_adaptive_sync_item") {
+                                com.example.ui.components.AdaptiveSyncSettingsCard()
+                            }
+                        }
+
                         // User-Configurable Battery Observer Threshold for Background Sync Throttling (10% - 50%)
                         if (matchesGeneral("background_sync_battery_throttle", "")) item(key = "settings_background_sync_battery_throttle_item") {
                             val batteryUiState by com.example.voice.BatterySaverMonitorWorker.batterySaverUiState.collectAsStateWithLifecycle()
@@ -2642,6 +2738,13 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        // Gemini Nano Offline STT & TTS Language Packs Section
+                        if (matchesGeneral("gemini_nano_offline_language_packs", "")) {
+                            item(key = "settings_gemini_nano_language_packs_item") {
+                                com.example.ui.components.GeminiNanoOfflineLanguagePacksCard()
                             }
                         }
 

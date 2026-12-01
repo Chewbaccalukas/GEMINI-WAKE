@@ -3,7 +3,11 @@ package com.example.voice
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
+import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -92,6 +96,8 @@ class TextToSpeechManager(
     private val scope: CoroutineScope,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val onPlaybackStarted: () -> Unit = {},
+    private val onTurnUnlockBeforeRearm: () -> Unit = {},
+    private val isHandsFreeLoopExpected: () -> Boolean = { false },
     private val onPlaybackSettledAndReadyToListen: () -> Unit = {},
     private val onBargeInStopped: () -> Unit = {}
 ) : TextToSpeech.OnInitListener {
@@ -300,6 +306,7 @@ class TextToSpeechManager(
 
         fun setSpeechRateOnActiveInstance(context: Context, rate: Float) {
             AppSettingsManager.setTtsSpeechRate(context, rate)
+            PredictiveNeuralTtsPreloader.invalidateCache(context, "setSpeechRate:$rate")
             activeManagerRef?.get()?.applySpeechRateAndPitch(
                 rate = AppSettingsManager.getTtsSpeechRate(context),
                 pitch = AppSettingsManager.getTtsSpeechPitch(context)
@@ -308,6 +315,7 @@ class TextToSpeechManager(
 
         fun setSpeechPitchOnActiveInstance(context: Context, pitch: Float) {
             AppSettingsManager.setTtsSpeechPitch(context, pitch)
+            PredictiveNeuralTtsPreloader.invalidateCache(context, "setSpeechPitch:$pitch")
             activeManagerRef?.get()?.applySpeechRateAndPitch(
                 rate = AppSettingsManager.getTtsSpeechRate(context),
                 pitch = AppSettingsManager.getTtsSpeechPitch(context)
@@ -527,6 +535,26 @@ class TextToSpeechManager(
     @Volatile
     private var activeFinalUtteranceId: String? = null
 
+    @Volatile
+    private var cachedWavPlayer: MediaPlayer? = null
+
+    @Volatile
+    private var cachedLoudnessEnhancer: LoudnessEnhancer? = null
+
+    @Volatile
+    private var cachedAudioFocusRequest: AudioFocusRequest? = null
+
+    @Volatile
+    internal var hasCachedPlaybackAudioFocus: Boolean = false
+
+    private val cachedFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+            focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        ) {
+            bargeInAndStop()
+        }
+    }
+
     private val _isInitialized = MutableStateFlow(false)
     val isInitialized: StateFlow<Boolean> = _isInitialized.asStateFlow()
 
@@ -727,6 +755,7 @@ class TextToSpeechManager(
     fun selectTtsEngine(enginePackage: String) {
         val cleanPkg = enginePackage.trim()
         AppSettingsManager.setSelectedTtsEngine(appContext, cleanPkg)
+        PredictiveNeuralTtsPreloader.invalidateCache(appContext, "selectTtsEngine:$cleanPkg")
         stop(notifyStopped = false)
         runCatching { tts?.shutdown() }
         tts = null
@@ -755,6 +784,7 @@ class TextToSpeechManager(
             val applied = runCatching { engine.setVoice(matchingVoice) == TextToSpeech.SUCCESS }.getOrDefault(false)
             if (applied) {
                 AppSettingsManager.setSelectedTtsVoiceName(appContext, cleanName)
+                PredictiveNeuralTtsPreloader.invalidateCache(appContext, "selectLocalVoice:$cleanName")
                 refreshVoicesAndStatus()
                 val rate = runCatching { AppSettingsManager.getTtsSpeechRate(appContext) }
                     .getOrDefault(AppSettingsManager.DEFAULT_TTS_SPEECH_RATE)
@@ -922,7 +952,7 @@ class TextToSpeechManager(
                 utteranceStartWatchdogJob?.cancel()
                 utteranceStartWatchdogJob = null
                 runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
-                scheduleAcousticSettlingBeforeListening(300L)
+                scheduleAcousticSettlingBeforeListening(AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS)
             }
         }
 
@@ -943,7 +973,7 @@ class TextToSpeechManager(
                 utteranceStartWatchdogJob?.cancel()
                 utteranceStartWatchdogJob = null
                 runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
-                scheduleAcousticSettlingBeforeListening(300L)
+                scheduleAcousticSettlingBeforeListening(AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS)
             }
         }
 
@@ -969,7 +999,7 @@ class TextToSpeechManager(
                 utteranceStartWatchdogJob?.cancel()
                 utteranceStartWatchdogJob = null
                 runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
-                scheduleAcousticSettlingBeforeListening(300L)
+                scheduleAcousticSettlingBeforeListening(AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS)
             }
         }
 
@@ -990,20 +1020,30 @@ class TextToSpeechManager(
                 utteranceStartWatchdogJob?.cancel()
                 utteranceStartWatchdogJob = null
                 runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
-                scheduleAcousticSettlingBeforeListening(ACOUSTIC_SETTLING_DELAY_MS)
+                scheduleAcousticSettlingBeforeListening(AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS)
             }
         }
     }
 
-    private fun scheduleAcousticSettlingBeforeListening(delayMs: Long = ACOUSTIC_SETTLING_DELAY_MS) {
+    private fun scheduleAcousticSettlingBeforeListening(
+        delayMs: Long = AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS
+    ) {
         settlingJob?.cancel()
+        _isSpeaking.value = false
+        utteranceSentimentMeta.clear()
+        MessageSentimentHapticEngine.markNeuralTtsPlaybackIdle()
+        // Unlock turn processing immediately before the 200ms re-arm timer fires so
+        // SpeechRecognitionCoordinator.startListening() is never skipped on a stale lock.
+        runCatching { onTurnUnlockBeforeRearm() }
         settlingJob = scope.launch(mainDispatcher) {
-            _isSpeaking.value = false
-            utteranceSentimentMeta.clear()
-            MessageSentimentHapticEngine.markNeuralTtsPlaybackIdle()
-            delay(delayMs.coerceAtLeast(ACOUSTIC_SETTLING_DELAY_MS))
+            delay(delayMs.coerceAtLeast(AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS))
             if (!_isSpeaking.value && activeUtterances.isEmpty()) {
-                WakeWordVoiceService.resumeAfterInternalDictationInMemory()
+                runCatching { onTurnUnlockBeforeRearm() }
+                val handsFreeLoop = runCatching { isHandsFreeLoopExpected() }.getOrDefault(false)
+                if (!handsFreeLoop) {
+                    AudioStateMediator.updateVoiceSessionState(VoiceSessionState.IDLE)
+                }
+                WakeWordVoiceService.clearDictationHandoffStateInMemory()
                 onPlaybackSettledAndReadyToListen()
             }
         }
@@ -1019,18 +1059,26 @@ class TextToSpeechManager(
             scheduleAcousticSettlingBeforeListening(ACOUSTIC_SETTLING_DELAY_MS)
             return
         }
+        val speakInvokedAtMs = System.currentTimeMillis()
         _lastSpokenText.value = cleanText
         settlingJob?.cancel()
         settlingJob = null
         pendingInitFallbackJob?.cancel()
         pendingInitFallbackJob = null
+        stopAndReleaseCachedWavPlayerAndFocus()
 
         WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_speaking")
         _isSpeaking.value = true
+        AudioStateMediator.updateVoiceSessionState(VoiceSessionState.PROCESSING_TTS)
         onPlaybackStarted()
 
         utteranceStartWatchdogJob?.cancel()
         utteranceStartWatchdogJob = null
+
+        val prewarmedWav = PredictiveNeuralTtsPreloader.lookupReadyWav(appContext, cleanText)
+        if (prewarmedWav != null && tryPlayPrewarmedWav(prewarmedWav, cleanText, messageId, speakInvokedAtMs)) {
+            return
+        }
 
         val engine = tts
         if (engine == null || !_isInitialized.value) {
@@ -1046,7 +1094,8 @@ class TextToSpeechManager(
             if (engine == null) {
                 _isSpeaking.value = false
                 MessageSentimentHapticEngine.markNeuralTtsPlaybackIdle()
-                WakeWordVoiceService.resumeAfterInternalDictationInMemory()
+                runCatching { onTurnUnlockBeforeRearm() }
+                WakeWordVoiceService.clearDictationHandoffStateInMemory()
                 onPlaybackSettledAndReadyToListen()
             } else {
                 pendingInitFallbackJob = scope.launch(mainDispatcher) {
@@ -1058,7 +1107,8 @@ class TextToSpeechManager(
                         utteranceSentimentMeta.clear()
                         _isSpeaking.value = false
                         MessageSentimentHapticEngine.markNeuralTtsPlaybackIdle()
-                        WakeWordVoiceService.resumeAfterInternalDictationInMemory()
+                        runCatching { onTurnUnlockBeforeRearm() }
+                        WakeWordVoiceService.clearDictationHandoffStateInMemory()
                         onPlaybackSettledAndReadyToListen()
                     }
                 }
@@ -1094,9 +1144,16 @@ class TextToSpeechManager(
                     activeFinalUtteranceId = utteranceId
                 }
                 val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                val boostEnabled = AudioStateMediator.ttsVolumeBoostEnabled.value ||
+                    runCatching { AppSettingsManager.isTtsVolumeBoostEnabled(appContext) }.getOrDefault(false)
+                val effectiveTtsVolume = if (boostEnabled) {
+                    AudioStateMediator.resolveTrackOutputVolume()
+                } else {
+                    currentVolume.coerceIn(0f, 1f)
+                }
                 val params = Bundle().apply {
                     putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
-                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentVolume.coerceIn(0f, 1f))
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, effectiveTtsVolume)
                 }
                 val result = engine.speak(chunk, queueMode, params, utteranceId)
                 if (result == TextToSpeech.ERROR) {
@@ -1127,7 +1184,8 @@ class TextToSpeechManager(
                         utteranceSentimentMeta.clear()
                         _isSpeaking.value = false
                         MessageSentimentHapticEngine.markNeuralTtsPlaybackIdle()
-                        WakeWordVoiceService.resumeAfterInternalDictationInMemory()
+                        runCatching { onTurnUnlockBeforeRearm() }
+                        WakeWordVoiceService.clearDictationHandoffStateInMemory()
                         onPlaybackSettledAndReadyToListen()
                     }
                 }
@@ -1154,9 +1212,11 @@ class TextToSpeechManager(
         activeFinalUtteranceId = null
         activeUtterances.clear()
         utteranceSentimentMeta.clear()
+        stopAndReleaseCachedWavPlayerAndFocus()
         val wasSpeaking = _isSpeaking.value
         _isSpeaking.value = false
         MessageSentimentHapticEngine.markNeuralTtsPlaybackIdle()
+        runCatching { onTurnUnlockBeforeRearm() }
         try {
             tts?.stop()
         } catch (e: Exception) {
@@ -1182,8 +1242,10 @@ class TextToSpeechManager(
         activeFinalUtteranceId = null
         activeUtterances.clear()
         utteranceSentimentMeta.clear()
+        stopAndReleaseCachedWavPlayerAndFocus()
         _isSpeaking.value = false
         MessageSentimentHapticEngine.markNeuralTtsPlaybackIdle()
+        runCatching { onTurnUnlockBeforeRearm() }
         try {
             tts?.stop()
         } catch (_: Exception) {
@@ -1196,7 +1258,9 @@ class TextToSpeechManager(
     }
 
     fun setVolume(volume: Float) {
-        currentVolume = volume.coerceIn(0f, 1f)
+        val clamped = volume.coerceIn(0f, 1f)
+        currentVolume = clamped
+        AudioStateMediator.setBaseTtsOutputVolume(clamped, source = "text_to_speech_manager")
     }
 
     private fun ensureMediaSpeakerRoute(engine: TextToSpeech) {
@@ -1249,5 +1313,163 @@ class TextToSpeechManager(
             remaining = remaining.substring(splitIdx + 1).trim()
         }
         return chunks.filter { it.isNotBlank() }
+    }
+
+    private fun tryPlayPrewarmedWav(
+        wavFile: java.io.File,
+        cleanText: String,
+        messageId: Long?,
+        speakInvokedAtMs: Long
+    ): Boolean {
+        val player = MediaPlayer()
+        return try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            player.setAudioAttributes(attrs)
+            val boostEnabled = AudioStateMediator.ttsVolumeBoostEnabled.value ||
+                runCatching { AppSettingsManager.isTtsVolumeBoostEnabled(appContext) }.getOrDefault(false)
+            val playerVol = if (boostEnabled) {
+                AudioStateMediator.resolveTrackOutputVolume()
+            } else {
+                currentVolume.coerceIn(0f, 1f)
+            }
+            player.setVolume(playerVol, playerVol)
+            player.setDataSource(wavFile.absolutePath)
+            player.prepare()
+            if (boostEnabled) {
+                runCatching {
+                    val sessionId = player.audioSessionId
+                    if (sessionId > 0) {
+                        val gainMb = AudioStateMediator.ttsOutputGainMillibels.value
+                            .takeIf { it > 0 } ?: AppSettingsManager.TTS_VOLUME_BOOST_MILLIBELS
+                        LoudnessEnhancer(sessionId).apply {
+                            setTargetGain(gainMb)
+                            enabled = true
+                        }.also { cachedLoudnessEnhancer = it }
+                    }
+                }
+            }
+            requestCachedPlaybackAudioFocus()
+
+            val utteranceId = "prewarm_wav_${UUID.randomUUID()}"
+            activeUtterances.clear()
+            activeUtterances.add(utteranceId)
+            activeFinalUtteranceId = utteranceId
+            player.setOnCompletionListener { mp ->
+                releaseCachedLoudnessEnhancer()
+                runCatching { mp.release() }
+                if (cachedWavPlayer === mp) {
+                    cachedWavPlayer = null
+                }
+                abandonCachedPlaybackAudioFocus()
+                activeUtterances.remove(utteranceId)
+                runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
+                scheduleAcousticSettlingBeforeListening(AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS)
+            }
+            player.setOnErrorListener { mp, _, _ ->
+                releaseCachedLoudnessEnhancer()
+                runCatching { mp.release() }
+                if (cachedWavPlayer === mp) {
+                    cachedWavPlayer = null
+                }
+                abandonCachedPlaybackAudioFocus()
+                activeUtterances.remove(utteranceId)
+                runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
+                scheduleAcousticSettlingBeforeListening(AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS)
+                true
+            }
+            cachedWavPlayer = player
+            player.start()
+            PredictiveNeuralTtsPreloader.recordOnsetLatencyMs(System.currentTimeMillis() - speakInvokedAtMs)
+            MessageSentimentHapticEngine.triggerNeuralTtsSentimentHaptic(
+                context = appContext,
+                text = cleanText,
+                engineSource = "Predictive Neural TTS",
+                messageId = messageId,
+                chunkIndex = 0,
+                utteranceId = utteranceId
+            )
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "Prewarmed WAV playback fallback to live TTS: ${t.message}")
+            runCatching { player.release() }
+            if (cachedWavPlayer === player) {
+                cachedWavPlayer = null
+            }
+            abandonCachedPlaybackAudioFocus()
+            activeUtterances.clear()
+            false
+        }
+    }
+
+    private fun requestCachedPlaybackAudioFocus() {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val focusAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(focusAttrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener(cachedFocusListener)
+                    .build()
+                cachedAudioFocusRequest = req
+                val res = am.requestAudioFocus(req)
+                hasCachedPlaybackAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            } else {
+                @Suppress("DEPRECATION")
+                val res = am.requestAudioFocus(
+                    cachedFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+                hasCachedPlaybackAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            }
+        }
+    }
+
+    internal fun abandonCachedPlaybackAudioFocus() {
+        val req = cachedAudioFocusRequest
+        cachedAudioFocusRequest = null
+        val hadFocus = hasCachedPlaybackAudioFocus
+        hasCachedPlaybackAudioFocus = false
+        if (!hadFocus && req == null) return
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
+                am.abandonAudioFocusRequest(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(cachedFocusListener)
+            }
+        }
+    }
+
+    private fun releaseCachedLoudnessEnhancer() {
+        val enhancer = cachedLoudnessEnhancer
+        cachedLoudnessEnhancer = null
+        if (enhancer != null) {
+            runCatching { enhancer.enabled = false }
+            runCatching { enhancer.release() }
+        }
+    }
+
+    private fun stopAndReleaseCachedWavPlayerAndFocus() {
+        releaseCachedLoudnessEnhancer()
+        val mp = cachedWavPlayer
+        cachedWavPlayer = null
+        if (mp != null) {
+            runCatching {
+                if (mp.isPlaying) {
+                    mp.stop()
+                }
+            }
+            runCatching { mp.release() }
+        }
+        abandonCachedPlaybackAudioFocus()
     }
 }

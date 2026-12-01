@@ -27,41 +27,29 @@ internal fun MainViewModel.completeVoiceTurnAndRearmIfIdle(reason: String) {
         (textToSpeechManager.isSpeaking.value || textToSpeechManager.hasPendingSettlingDelay)
     val isDictating = _isInChatDictationActive.value || speechRecognitionCoordinator.isInChatDictationMode
     if (!orionPlaying && !ttsActive) {
-        val wasProcessing = speechRecognitionCoordinator.isProcessing
         _isWakeHandoffInProgress.value = false
-        speechRecognitionCoordinator.setProcessingState(false)
-        if (!isDictating) {
-            speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(
-                suspended = false,
-                reason = "voice_turn_and_tts_settled:$reason"
-            )
-        }
-        val isPipelineIdle = !_isGenerating.value &&
-            !isDictating &&
-            !speechRecognitionCoordinator.isWakeHandoffLatched &&
-            !speechRecognitionCoordinator.hasPendingWakeHandoffSettle
+        speechRecognitionCoordinator.clearWakeHandoffLatch(reason)
+        speechRecognitionCoordinator.unlockTurnProcessingForRearm(reason)
+        val isPipelineIdle = !_isGenerating.value && !isDictating
         if (isPipelineIdle) {
-            val handsFreeWakeEligible = _isHandsFreeActive.value &&
+            val handsFreeEligible = _isHandsFreeActive.value &&
                 !lowPowerModeEnabled.value &&
                 !_isSleepMode.value &&
-                !wakeWordManager.isTextInputFocused.value
-            if (handsFreeWakeEligible) {
+                !speechRecognitionCoordinator.isInputFocusPaused
+            if (handsFreeEligible) {
+                com.example.voice.AudioStateMediator.setHandsFreeAutoLoopArmed(true)
                 speechRecognitionCoordinator.manualStopLatched.set(false)
                 rearmHandsFreeListeningIfEligible(reason = reason)
             } else {
+                com.example.voice.AudioStateMediator.setHandsFreeAutoLoopArmed(false)
+                com.example.voice.AudioStateMediator.updateVoiceSessionState(
+                    com.example.voice.VoiceSessionState.IDLE,
+                    source = reason
+                )
                 wakeWordManager.isExternalSpeechRecognizerActive = false
                 com.example.voice.WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
                 com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
-                val isPlaybackCompletionRearm = reason.startsWith("post_tts") ||
-                    reason.startsWith("post_orion") ||
-                    reason == "tts_barge_in_stopped" ||
-                    reason == "stop_speaking"
-                if ((wasProcessing || isPlaybackCompletionRearm) && !_isSleepMode.value && !wakeWordManager.isTextInputFocused.value) {
-                    com.example.voice.WakeWordVoiceService.resumeAfterUiDictation(
-                        context = getApplication(),
-                        restartLoop = !lowPowerModeEnabled.value
-                    )
-                }
+                com.example.voice.AudioStateMediator.notifyHandsFreeStoppedForDeferredChimeCheck()
             }
         }
     }
@@ -140,25 +128,20 @@ fun MainViewModel.onComposerManualInputDuringDictation() {
 }
 
 /**
- * Shared unconditional voice capture & dictation teardown path used by:
+ * Shared voice capture & dictation teardown path used by:
  * - "Stop Mic" (`keepDraft = true`)
  * - Red "X" cancel (`keepDraft = false`)
- * - Outgoing voice send / dispatch (`keepDraft = false, suspendHandsFree = true`)
- * - Soft keyboard / Gboard focus (`keepDraft = true`)
- *
- * Atomically increments `SpeechRecognitionCoordinator.activeSessionId`, sets `manualStopLatched`,
- * cancels all queued continuation/restart/silence/watchdog timers, destroys `SpeechRecognizer`,
- * stops/releases the single-instance `AudioRecord` across foreground + service, abandons exclusive
- * audio focus, and forces `listening = false` and `extSrActive = false` synchronously.
+ * - Outgoing voice send / dispatch (`keepDraft = false, enterProcessingTurn = true`)
+ * - Explicit stop or call loss (`abandonAudioFocus = true`)
  */
 fun MainViewModel.performUnconditionalVoiceTeardown(
     reason: String,
     keepDraft: Boolean,
-    suspendHandsFree: Boolean = false
+    enterProcessingTurn: Boolean = false,
+    abandonAudioFocus: Boolean = reason.contains("explicit_stop", ignoreCase = true) ||
+        reason.contains("sleep", ignoreCase = true) ||
+        reason.contains("call", ignoreCase = true)
 ): String {
-    if (suspendHandsFree) {
-        speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(true, reason)
-    }
     com.example.util.ReplyNotificationHelper.dismissDictationSilencePromptNotification(getApplication())
     uiMicDebounceJob?.cancel()
     uiMicDebounceJob = null
@@ -172,7 +155,6 @@ fun MainViewModel.performUnconditionalVoiceTeardown(
     val preservedRaw = speechRecognitionCoordinator.hardTeardownRecognitionSession(
         reason = reason,
         preserveAccumulatedSegments = keepDraft,
-        suspendHandsFree = suspendHandsFree,
         activePartialHint = previewHint
     ).trim()
 
@@ -182,10 +164,21 @@ fun MainViewModel.performUnconditionalVoiceTeardown(
     wakeWordManager.isExternalSpeechRecognizerActive = false
     wakeWordManager.completeChatTurnAndReleaseMic()
     wakeWordManager.stopAndReleaseAudioRecordSynchronously()
-    wakeWordManager.abandonExclusiveAudioFocus()
     com.example.voice.WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
-    com.example.voice.WakeWordVoiceService.hardTeardownServiceCaptureAndAbandonFocus(reason)
-    com.example.voice.WakeWordVoiceService.setIntentionallyPaused(true)
+    if (abandonAudioFocus) {
+        wakeWordManager.abandonExclusiveAudioFocus(reason = reason, forceStopOrCall = true)
+        com.example.voice.WakeWordVoiceService.hardTeardownServiceCaptureAndAbandonFocus(reason)
+        com.example.voice.WakeWordVoiceService.setIntentionallyPaused(true)
+        com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.IDLE)
+    } else {
+        com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously(reason)
+        if (enterProcessingTurn) {
+            speechRecognitionCoordinator.setProcessingState(true, lockForActiveTurn = true)
+            com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.PROCESSING_TTS)
+        } else {
+            com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.IDLE)
+        }
+    }
     wakeWordManager.clearLastHeardText()
 
     return if (keepDraft) {
@@ -217,14 +210,14 @@ fun MainViewModel.stopDictationFromSilencePrompt(): String {
     return performUnconditionalVoiceTeardown(
         reason = "stop_mic_button",
         keepDraft = true,
-        suspendHandsFree = false
+        enterProcessingTurn = false
     )
 }
 
 /**
  * Quick action invoked from the inline dictation silence prompt ("Send"):
- * Suspends background hands-free FIRST (preventing Samsung chimes or "send" self-dictation),
- * tears down active dictation unconditionally, and dispatches the transcript immediately.
+ * Tears down active dictation unconditionally, retains the exclusive AudioFocus mutex across the
+ * turn, and dispatches the transcript immediately.
  */
 fun MainViewModel.sendDictationFromSilencePrompt(manualText: String = ""): Boolean {
     val combinedFromCoordinator = speechRecognitionCoordinator.buildCombinedDictationTranscript(
@@ -237,13 +230,10 @@ fun MainViewModel.sendDictationFromSilencePrompt(manualText: String = ""): Boole
     performUnconditionalVoiceTeardown(
         reason = "silence_prompt_send",
         keepDraft = false,
-        suspendHandsFree = true
+        enterProcessingTurn = rawToSend.isNotBlank()
     )
     if (rawToSend.isBlank()) {
-        speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(
-            suspended = false,
-            reason = "silence_prompt_send_empty"
-        )
+        speechRecognitionCoordinator.setProcessingState(false)
         if (_isHandsFreeActive.value && !_isSleepMode.value && !lowPowerModeEnabled.value) {
             speechRecognitionCoordinator.manualStopLatched.set(false)
             rearmHandsFreeListeningIfEligible(reason = "silence_prompt_send_empty_resume")
@@ -277,10 +267,6 @@ internal fun MainViewModel.clearStaleProcessingIfIdle(reason: String) {
         (isStreamingVoicePlayerInitialized && streamingVoicePlayer.isPlaying.value)
     if (!activelyGeneratingOrSpeaking) {
         speechRecognitionCoordinator.setProcessingState(false)
-        speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(
-            suspended = false,
-            reason = "clear_stale_idle:$reason"
-        )
         if (!wakeWordManager.isTextInputFocused.value) {
             speechRecognitionCoordinator.setInputFocusPaused(false)
             rearmHandsFreeListeningIfEligible(reason = reason)
@@ -313,7 +299,6 @@ internal fun MainViewModel.handleOneBreathWakeQueryDispatch(matchedWake: String,
     stopSpeechRecognizerInternal(markIntentionallyPaused = false)
     audioRecorder.stopAndReleaseHardware()
     wakeWordManager.stopAndReleaseAudioRecordSynchronously()
-    wakeWordManager.abandonExclusiveAudioFocus()
     updateWakeHandoffVisualStage(
         stage = com.example.ui.components.WakeHandoffStage.ROUTING_HANDOFF,
         followUpQuery = cleanPrompt
@@ -503,9 +488,16 @@ internal fun MainViewModel.handleOneBreathWakeQueryDispatch(matchedWake: String,
 }
 
 fun MainViewModel.setWakeWordSensitivityThreshold(threshold: Float) {
-    val clamped = wakeWordVoiceCoordinator.syncUnifiedSensitivityImmediate(threshold)
+    val clamped = threshold.coerceIn(0.50f, 0.98f)
     _wakeWordSensitivity.value = clamped
     appPrefs.edit().putFloat("wake_word_sensitivity", clamped).apply()
+    wakeWordManager.wakeWordSensitivity = clamped
+    com.example.util.AppSettingsManager.setWakeWordSensitivityThreshold(getApplication(), clamped)
+    com.example.voice.LocalKeywordSpotterEngine.syncConfiguration(
+        customWakePhrase = customWakeWordPhrase.value,
+        sensitivityThreshold = clamped,
+        targetChatId = _currentChatId.value
+    )
 }
 
 fun MainViewModel.setWakeWordEnvironmentPreset(preset: com.example.util.WakeWordEnvironmentPreset) {
@@ -542,16 +534,15 @@ fun MainViewModel.shouldMaintainContinuousChatDictation(): Boolean {
 
 internal fun MainViewModel.pauseHandsFreeMicForUserPlayback(reason: String) {
     isHandsFreePausedForUserPlayback = true
-    speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(true, reason)
     runCatching { stopSpeechRecognizerInternal(markIntentionallyPaused = false) }
     runCatching { wakeWordManager.stopAndReleaseAudioRecordSynchronously() }
     runCatching { com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously(reason) }
+    com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.IDLE)
     wakeWordManager.setStatusMessage("Hands-Free mic paused for audio playback")
 }
 
 internal fun MainViewModel.resumeHandsFreeMicAfterUserPlayback(reason: String) {
     isHandsFreePausedForUserPlayback = false
-    speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(false, reason)
     val canRearm = _isHandsFreeActive.value &&
         !_isSleepMode.value &&
         !lowPowerModeEnabled.value &&
@@ -565,6 +556,7 @@ internal fun MainViewModel.resumeHandsFreeMicAfterUserPlayback(reason: String) {
 
 /**
  * Single-owner Hands-Free microphone re-arm coordinator.
+ * Immune to window-focus changes, drawer swipes, and UI touches.
  */
 fun MainViewModel.rearmHandsFreeListeningIfEligible(
     reason: String = "hands_free_rearm",
@@ -573,12 +565,12 @@ fun MainViewModel.rearmHandsFreeListeningIfEligible(
     val handsFreeEligible = _isHandsFreeActive.value &&
         !lowPowerModeEnabled.value &&
         !_isSleepMode.value &&
-        !wakeWordManager.isTextInputFocused.value
+        !speechRecognitionCoordinator.isInputFocusPaused
     val isBusy = _isGenerating.value ||
         isHandsFreePausedForUserPlayback ||
         com.example.voice.AudioStateMediator.disciplineState.value.isHandsFreePausedForUserPlayback ||
         speechRecognitionCoordinator.isProcessing ||
-        speechRecognitionCoordinator.isHandsFreeSuspendedForStopSendOrTts ||
+        speechRecognitionCoordinator.isTurnProcessingLocked ||
         (isStreamingVoicePlayerInitialized && streamingVoicePlayer.isPlaying.value) ||
         (isTextToSpeechManagerInitialized && (textToSpeechManager.isSpeaking.value || textToSpeechManager.hasPendingSettlingDelay)) ||
         _isNavigatingViaVoiceCommand.value
@@ -588,78 +580,53 @@ fun MainViewModel.rearmHandsFreeListeningIfEligible(
     if (!userInitiated && speechRecognitionCoordinator.manualStopLatched.get()) {
         return
     }
+    com.example.voice.AudioStateMediator.setHandsFreeAutoLoopArmed(true)
     speechRecognitionCoordinator.manualStopLatched.set(false)
-    // Only clear in-memory handoff flags here; never trigger SERVICE_RESUMED_AFTER_UI_MIC
-    // or WakeWordVoiceService re-arming during foreground coordinator turns or silence rollovers.
+    speechRecognitionCoordinator.clearWakeHandoffLatch(reason)
     com.example.voice.WakeWordVoiceService.clearDictationHandoffStateInMemory()
     com.example.voice.WakeWordVoiceService.setIntentionallyPaused(false)
     speechRecognitionCoordinator.setIntentionallyPaused(false)
 
     val isInternalSilenceTimeout = reason.contains("silence_timeout", ignoreCase = true)
 
-    if (isAppInForeground && checkRecordAudioPermission()) {
-        com.example.voice.WakeWordVoiceService.isForegroundHandsFreeClientActive = _hasWindowFocus.value
-        if (_hasWindowFocus.value && shouldMaintainContinuousChatDictation()) {
-            if (!_isInChatDictationActive.value ||
-                !speechRecognitionCoordinator.isInChatDictationMode ||
-                (!speechRecognitionCoordinator.isListening.value && !speechRecognitionCoordinator.hasPendingRestart)
-            ) {
-                startHandsFreeInChatDictationAfterWake(
-                    matchedWakePhrase = "Hands-Free Continuous",
-                    playHaptic = false
-                )
-            }
+    if (checkRecordAudioPermission()) {
+        com.example.voice.WakeWordVoiceService.isForegroundHandsFreeClientActive = isAppInForeground
+        if (isInternalSilenceTimeout &&
+            (speechRecognitionCoordinator.isListening.value || speechRecognitionCoordinator.hasPendingRestart)
+        ) {
             return
         }
-        if (_hasWindowFocus.value) {
-            // Do not tear down serviceAudioRecord or start a competing recognizer when
-            // SpeechRecognitionCoordinator already owns/is rolling over an ambient silence cycle.
-            if (isInternalSilenceTimeout &&
-                (speechRecognitionCoordinator.isListening.value || speechRecognitionCoordinator.hasPendingRestart)
-            ) {
-                return
-            }
-            com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("foreground_viewmodel_owns_mic")
-            if (android.speech.SpeechRecognizer.isRecognitionAvailable(getApplication())) {
-                com.example.voice.WakeWordVoiceService.ensurePassiveStandbyAudioFocusHeld(getApplication())
-                wakeWordManager.isExternalSpeechRecognizerActive = true
-                com.example.voice.WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
-                com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(true)
-                speechRecognitionCoordinator.startListening(
-                    userInitiated = userInitiated,
-                    bypassRateLimit = true,
-                    reason = reason
-                )
-            } else {
-                wakeWordManager.isExternalSpeechRecognizerActive = false
-                com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
-                wakeWordManager.startContinuousListening(forceActiveTurn = false)
-            }
-            return
-        }
-        wakeWordManager.isExternalSpeechRecognizerActive = false
-        com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
-        if (!isInternalSilenceTimeout) {
-            com.example.voice.WakeWordVoiceService.resumeAfterUiDictation(
-                context = getApplication(),
-                restartLoop = true
+        com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("single_engine_coordinator_owns_mic")
+        com.example.voice.WakeWordVoiceService.ensurePassiveStandbyAudioFocusHeld(
+            context = getApplication(),
+            useExclusive = true
+        )
+        if (android.speech.SpeechRecognizer.isRecognitionAvailable(getApplication())) {
+            wakeWordManager.isExternalSpeechRecognizerActive = true
+            com.example.voice.WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
+            com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(true)
+            speechRecognitionCoordinator.startListening(
+                userInitiated = userInitiated,
+                bypassRateLimit = true,
+                reason = reason
             )
-        }
-    } else if (!isAppInForeground) {
-        wakeWordManager.isExternalSpeechRecognizerActive = false
-        com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
-        if (!isInternalSilenceTimeout) {
-            com.example.voice.WakeWordVoiceService.resumeAfterUiDictation(
-                context = getApplication(),
-                restartLoop = true
+            com.example.voice.AudioStateMediator.updateVoiceSessionState(
+                com.example.voice.VoiceSessionState.LISTENING,
+                source = reason
+            )
+        } else {
+            // Single-engine conversational mode never falls back to a background AudioRecord wake polling loop
+            com.example.voice.AudioStateMediator.updateVoiceSessionState(
+                com.example.voice.VoiceSessionState.LISTENING,
+                source = "${reason}_no_recognizer"
             )
         }
     }
 }
 
 /**
- * Guaranteed `finally`-safe recovery helper invoked whenever an in-place wake-word dictation turn
- * finishes, times out, or encounters a recognizer error so passive or continuous Chat listening resumes cleanly.
+ * Guaranteed `finally`-safe recovery helper invoked whenever a conversational or dictation turn
+ * finishes, times out, or encounters a recognizer error so unified LISTENING resumes cleanly.
  */
 fun MainViewModel.resumePassiveWakeLoopAfterTurnFinally(reason: String = "voice_turn_finally") {
     if (_isInChatDictationActive.value || speechRecognitionCoordinator.isInChatDictationMode) {
@@ -678,8 +645,6 @@ fun MainViewModel.resumePassiveWakeLoopAfterTurnFinally(reason: String = "voice_
     if (handsFreeWakeEligible &&
         !isBusyGeneratingOrSpeaking &&
         reason != "simulated_recognizer_error" &&
-        isAppInForeground &&
-        _hasWindowFocus.value &&
         checkRecordAudioPermission() &&
         android.speech.SpeechRecognizer.isRecognitionAvailable(getApplication())
     ) {
@@ -692,7 +657,7 @@ fun MainViewModel.resumePassiveWakeLoopAfterTurnFinally(reason: String = "voice_
     wakeWordManager.isExternalSpeechRecognizerActive = false
     com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
     com.example.voice.WakeWordVoiceService.isForegroundHandsFreeClientActive =
-        handsFreeWakeEligible && isAppInForeground && _hasWindowFocus.value
+        handsFreeWakeEligible && isAppInForeground
     if (!isInternalSilenceTimeout) {
         com.example.voice.WakeWordVoiceService.resumeAfterUiDictation(
             context = getApplication(),
@@ -703,8 +668,10 @@ fun MainViewModel.resumePassiveWakeLoopAfterTurnFinally(reason: String = "voice_
     }
     if (!handsFreeWakeEligible) {
         com.example.voice.WakeWordVoiceService.setIntentionallyPaused(true)
+        com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.IDLE)
     } else if (isBusyGeneratingOrSpeaking) {
         com.example.voice.WakeWordVoiceService.pauseMicrophoneForCommandDispatch(getApplication())
+        com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.PROCESSING_TTS)
     } else {
         speechRecognitionCoordinator.setProcessingState(false)
         speechRecognitionCoordinator.setIntentionallyPaused(false)
@@ -1073,8 +1040,10 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
         return false
     }
 
-    for (candidate in rawList) {
-        val wakeMatch = wakeWordManager.matchWakePhraseInTranscript(candidate)
+    val isConversationalHandsFree = _isHandsFreeActive.value && !_isSleepMode.value && !lowPowerModeEnabled.value
+    if (!isConversationalHandsFree) {
+        for (candidate in rawList) {
+            val wakeMatch = wakeWordManager.matchWakePhraseInTranscript(candidate)
         if (wakeMatch != null) {
             val now = System.currentTimeMillis()
             val customWordsForMatch = listOfNotNull(
@@ -1105,7 +1074,6 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
             stopSpeechRecognizerInternal(markIntentionallyPaused = false)
             audioRecorder.stopAndReleaseHardware()
             wakeWordManager.stopAndReleaseAudioRecordSynchronously()
-            wakeWordManager.abandonExclusiveAudioFocus()
             _currentDraftText.value = ""
             val availableChats = getAvailableActiveChatsSync()
             if (availableChats.isEmpty() && wakeMatch.matchedChat == null) {
@@ -1223,18 +1191,20 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
             return true
         }
     }
+    }
 
-    if (isUserVoiceTurn.value) {
-        val activeWakeWords = (
-            allChats.value.mapNotNull { it.wakeWord.takeIf { w -> w.isNotBlank() } } +
-                wakeWordManager.getActiveChats().mapNotNull { it.wakeWord.takeIf { w -> w.isNotBlank() } } +
-                allWakeWords.value.filter { it.isEnabled }.map { it.phrase }
-            ).distinct()
-        val (_, scrubbed) = com.example.voice.SpeechRecognitionCoordinator.extractWakeTriggeredTranscript(
+    if (isUserVoiceTurn.value || isConversationalHandsFree) {
+        val activeWakeWords = collectAllActiveWakePhrases()
+        val (detectedWakePrefix, scrubbed) = com.example.voice.SpeechRecognitionCoordinator.extractWakeTriggeredTranscript(
             rawTranscript = primaryTranscript,
             customWakeWords = activeWakeWords
         )
-        val cleanPrompt = sanitizeValidWakeQuery(scrubbed)
+        val normalizedInput = if (detectedWakePrefix && scrubbed.isNotBlank()) {
+            scrubbed
+        } else {
+            primaryTranscript
+        }
+        val cleanPrompt = sanitizeValidWakeQuery(normalizedInput)
         if (cleanPrompt != null &&
             !com.example.voice.AudioCommandSanitizer.isSystemOrCommandStatusString(
                 text = cleanPrompt,
@@ -1243,11 +1213,17 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
                 heartbeatTrigger = _heartbeatTrigger.value
             )
         ) {
-            wakeWordManager.updateLastHeardText(cleanPrompt)
             if (isFinal) {
-                wakeWordManager.setUserVoiceTurn(false)
                 _currentDraftText.value = ""
                 _lastDispatchedVoicePrompt.value = cleanPrompt
+                if (isConversationalHandsFree) {
+                    com.example.voice.AudioStateMediator.setHandsFreeAutoLoopArmed(true)
+                }
+                speechRecognitionCoordinator.setProcessingState(true, lockForActiveTurn = true)
+                com.example.voice.AudioStateMediator.updateVoiceSessionState(
+                    com.example.voice.VoiceSessionState.PROCESSING_TTS,
+                    source = "speech_turn_dispatched"
+                )
                 webLinkHistoryManager.recordVoiceCommand(
                     commandType = VoiceCommandType.VOICE_TURN,
                     triggerPhrase = currentChat.value?.wakeWord?.ifBlank { "Voice Input" } ?: "Voice Input",
@@ -1255,13 +1231,9 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
                     chatTitle = currentChat.value?.title
                 )
                 if (!executeInChatVoiceActionCommand(cleanPrompt, _currentChatId.value)) {
-                    sendMessage(text = cleanPrompt, triggeredByWakeWord = true)
-                }
-                if (_isHandsFreeActive.value && !_isSleepMode.value) {
-                    scheduleSpeechRecognizerRestart(
-                        delayMs = com.example.voice.SpeechRecognitionCoordinator.DEFAULT_RESTART_DEBOUNCE_MS,
-                        allowDuringUserVoiceTurn = true
-                    )
+                    sendMessage(text = cleanPrompt, triggeredByWakeWord = detectedWakePrefix || _isHandsFreeActive.value)
+                } else {
+                    clearStaleProcessingIfIdle("voice_turn_action_complete")
                 }
                 return true
             }
@@ -1336,7 +1308,6 @@ fun MainViewModel.startContinuousWakeWordListening(userInitiated: Boolean = fals
                 textToSpeechManager.isSpeaking.value ||
                 textToSpeechManager.hasPendingSettlingDelay ||
                 speechRecognitionCoordinator.isProcessing ||
-                speechRecognitionCoordinator.isHandsFreeSuspendedForStopSendOrTts ||
                 speechRecognitionCoordinator.manualStopLatched.get() ||
                 wakeWordManager.isTextInputFocused.value ||
                 _isNavigatingViaVoiceCommand.value ||
@@ -1346,18 +1317,13 @@ fun MainViewModel.startContinuousWakeWordListening(userInitiated: Boolean = fals
         return
     }
     if (userInitiated) {
-        speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(
-            suspended = false,
-            reason = "user_continuous_wake_start"
-        )
         speechRecognitionCoordinator.manualStopLatched.set(false)
     }
     speechRecognitionCoordinator.setIntentionallyPaused(false)
     com.example.voice.WakeWordVoiceService.setIntentionallyPaused(false)
-    com.example.voice.WakeWordVoiceService.isForegroundHandsFreeClientActive =
-        isAppInForeground && _hasWindowFocus.value
-    if (com.example.voice.WakeWordVoiceService.isForegroundHandsFreeClientActive) {
-        com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("foreground_viewmodel_owns_mic")
+    com.example.voice.WakeWordVoiceService.isForegroundHandsFreeClientActive = isAppInForeground
+    if (isAppInForeground) {
+        com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("single_engine_coordinator_owns_mic")
     }
     viewModelScope.launch(Dispatchers.Main.immediate) {
         if (_isInChatDictationActive.value ||
@@ -1366,49 +1332,51 @@ fun MainViewModel.startContinuousWakeWordListening(userInitiated: Boolean = fals
         ) {
             return@launch
         }
-        if (_isHandsFreeActive.value &&
-            isAppInForeground &&
-            _hasWindowFocus.value &&
-            shouldMaintainContinuousChatDictation()
-        ) {
-            startHandsFreeInChatDictationAfterWake(
-                matchedWakePhrase = "Hands-Free Continuous",
-                playHaptic = false
+        if (_isHandsFreeActive.value) {
+            com.example.voice.AudioStateMediator.setHandsFreeAutoLoopArmed(true)
+            com.example.voice.WakeWordVoiceService.ensurePassiveStandbyAudioFocusHeld(
+                context = getApplication(),
+                useExclusive = true
+            )
+            if (android.speech.SpeechRecognizer.isRecognitionAvailable(getApplication())) {
+                wakeWordManager.isExternalSpeechRecognizerActive = true
+                com.example.voice.WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
+                com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(true)
+                speechRecognitionCoordinator.startListening(
+                    userInitiated = userInitiated,
+                    bypassRateLimit = true,
+                    reason = if (userInitiated) "user_hands_free_toggle" else "hands_free_conversational_loop"
+                )
+            }
+            com.example.voice.AudioStateMediator.updateVoiceSessionState(
+                com.example.voice.VoiceSessionState.LISTENING,
+                source = "startContinuousWakeWordListening"
             )
             return@launch
-        }
-        if (_isHandsFreeActive.value &&
-            isAppInForeground &&
-            _hasWindowFocus.value &&
-            android.speech.SpeechRecognizer.isRecognitionAvailable(getApplication())
-        ) {
-            wakeWordManager.isExternalSpeechRecognizerActive = true
-            com.example.voice.WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
-            com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(true)
-            speechRecognitionCoordinator.startListening(
-                userInitiated = userInitiated,
-                bypassRateLimit = true,
-                reason = if (userInitiated) "user_hands_free_toggle" else "hands_free_passive_wake"
-            )
-            return@launch
-        }
-        if (!speechRecognitionCoordinator.isListening.value &&
-            !speechRecognitionCoordinator.shouldAbortListening()
-        ) {
-            wakeWordManager.isExternalSpeechRecognizerActive = false
-            com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(false)
-            wakeWordManager.startContinuousListening(forceActiveTurn = false)
         }
     }
 }
 
 fun MainViewModel.stopContinuousWakeWordListening(markIntentionallyPaused: Boolean = true) {
     _isInChatDictationActive.value = false
-    speechRecognitionCoordinator.setInChatDictationMode(false)
+    speechRecognitionCoordinator.setInChatDictationMode(false, forceClearWakeLatch = true)
     com.example.voice.WakeWordVoiceService.isForegroundHandsFreeClientActive = false
     if (markIntentionallyPaused) {
+        com.example.voice.AudioStateMediator.setHandsFreeAutoLoopArmed(false)
         com.example.voice.WakeWordVoiceService.setIntentionallyPaused(true)
         destroySpeechRecognizerInternal(markIntentionallyPaused = true)
+        com.example.voice.AudioStateMediator.updateVoiceSessionState(
+            com.example.voice.VoiceSessionState.IDLE,
+            source = "stopContinuousWakeWordListening"
+        )
+        com.example.voice.WakeWordVoiceService.abandonExclusiveAudioFocus(
+            context = getApplication(),
+            reason = "explicit_user_stop",
+            forceStopOrCall = true
+        )
+        com.example.voice.WakeWordVoiceService.hardTeardownServiceCaptureAndAbandonFocus("explicit_user_stop")
+        wakeWordManager.abandonExclusiveAudioFocus(reason = "explicit_user_stop", forceStopOrCall = true)
+        com.example.voice.AudioStateMediator.notifyHandsFreeStoppedForDeferredChimeCheck()
     } else {
         stopSpeechRecognizerInternal(markIntentionallyPaused = false)
     }
@@ -1430,13 +1398,20 @@ fun MainViewModel.releaseMicAndAudioFocusForWakeHandoffAndTts(
             runCatching { textToSpeechManager.stop() }
         }
         speechRecognitionCoordinator.setProcessingState(true, lockForActiveTurn = true)
+        com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.PROCESSING_TTS)
     }
     stopSpeechRecognizerInternal(markIntentionallyPaused = false)
     com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously(reason)
     audioRecorder.stopAndReleaseHardware()
-    wakeWordManager.completeChatTurnAndReleaseMic()
-    wakeWordManager.stopAndReleaseAudioRecordSynchronously()
-    wakeWordManager.abandonExclusiveAudioFocus()
+    val keepConversationalSessionAlive = _isHandsFreeActive.value && !lowPowerModeEnabled.value && !_isSleepMode.value
+    if (keepConversationalSessionAlive) {
+        wakeWordManager.setUserVoiceTurn(false)
+        wakeWordManager.isExternalSpeechRecognizerActive = false
+        wakeWordManager.stopAndReleaseAudioRecordSynchronously()
+    } else {
+        wakeWordManager.completeChatTurnAndReleaseMic()
+        wakeWordManager.stopAndReleaseAudioRecordSynchronously()
+    }
 }
 
 fun MainViewModel.toggleContinuousWakeWordListening() {
@@ -1576,6 +1551,9 @@ fun MainViewModel.enterSleepMode(reason: String = "Say \"Gemini, wake up\" or ta
     wakeWordManager.isExternalSpeechRecognizerActive = false
     wakeWordManager.enterSleepMode(reason)
     com.example.voice.WakeWordVoiceService.setSleepMode(true)
+    com.example.voice.WakeWordVoiceService.hardTeardownServiceCaptureAndAbandonFocus("sleep_mode")
+    wakeWordManager.abandonExclusiveAudioFocus(reason = "sleep_mode", forceStopOrCall = true)
+    com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.IDLE)
     com.example.voice.WakeWordVoiceService.startServiceSafely(
         context = getApplication(),
         action = com.example.voice.WakeWordVoiceService.ACTION_ENTER_SLEEP_MODE
@@ -1600,7 +1578,7 @@ fun MainViewModel.exitSleepModeAndResumeListening(reason: String = "Listening re
         context = getApplication(),
         action = com.example.voice.WakeWordVoiceService.ACTION_WAKE_FROM_SLEEP
     )
-    wakeWordManager.setStatusMessage("$reason — say a wake word")
+    wakeWordManager.setStatusMessage("$reason — conversational listening ready")
     startContinuousWakeWordListening()
 }
 
@@ -1610,9 +1588,17 @@ fun MainViewModel.setVoiceSensitivity(sensitivity: Float) {
 
 fun MainViewModel.setWakeWordSensitivity(sensitivity: Float) {
     hasExplicitSensitivityUpdate = true
-    val clamped = wakeWordVoiceCoordinator.syncUnifiedSensitivityImmediate(sensitivity)
+    val clamped = sensitivity.coerceIn(0.50f, 0.98f)
     _wakeWordSensitivity.value = clamped
     appPrefs.edit().putFloat("wake_word_sensitivity", clamped).apply()
+    wakeWordManager.wakeWordSensitivity = clamped
+    com.example.util.AppSettingsManager.setWakeWordSensitivityThreshold(getApplication(), clamped)
+    com.example.util.AppSettingsManager.saveCustomWakeWordSensitivity(getApplication(), clamped)
+    com.example.voice.LocalKeywordSpotterEngine.syncConfiguration(
+        customWakePhrase = customWakeWordPhrase.value,
+        sensitivityThreshold = clamped,
+        targetChatId = _currentChatId.value
+    )
     viewModelScope.launch(Dispatchers.IO) {
         wakeWordRepository.updateSensitivity(clamped)
     }
@@ -1639,6 +1625,74 @@ suspend fun MainViewModel.saveWakeWordSensitivityToDataStoreSuspend(sensitivity:
 
 fun MainViewModel.setWakeWordSensitivityLevel(level: com.example.voice.WakeSensitivityLevel) {
     setWakeWordSensitivity(level.sensitivityValue)
+}
+
+fun MainViewModel.setAiAutoSensitivityEnabled(enabled: Boolean) {
+    hasExplicitSensitivityUpdate = true
+    val appCtx = getApplication<Application>()
+    viewModelScope.launch {
+        val isDev = com.example.profile.AcousticProfileVaultManager.activeVault.value.activeSlot ==
+            com.example.profile.AcousticProfileSlot.DEVELOPER
+        val updated = com.example.util.WakeWordDataStoreManager.setAiAutoSensitivityEnabled(
+            context = appCtx,
+            enabled = enabled,
+            runCalibrationNow = enabled
+        )
+        val effective = updated.resolveEffectiveThreshold(isDev)
+        _wakeWordSensitivity.value = effective
+        appPrefs.edit().putFloat("wake_word_sensitivity", effective).apply()
+        com.example.util.AppSettingsManager.setWakeWordSensitivityThreshold(appCtx, effective)
+        com.example.util.AppSettingsManager.saveCustomWakeWordSensitivity(appCtx, effective)
+    }
+}
+
+fun MainViewModel.onSensitivitySliderChanged(sliderValue: Float) {
+    hasExplicitSensitivityUpdate = true
+    val appCtx = getApplication<Application>()
+    viewModelScope.launch {
+        val isDev = com.example.profile.AcousticProfileVaultManager.activeVault.value.activeSlot ==
+            com.example.profile.AcousticProfileSlot.DEVELOPER
+        val updated = com.example.util.WakeWordDataStoreManager.applySensitivitySliderChange(
+            context = appCtx,
+            sliderValue = sliderValue,
+            isDeveloperSlotActive = isDev
+        )
+        val effective = updated.resolveEffectiveThreshold(isDev)
+        _wakeWordSensitivity.value = effective
+        appPrefs.edit().putFloat("wake_word_sensitivity", effective).apply()
+        com.example.util.AppSettingsManager.setWakeWordSensitivityThreshold(appCtx, effective)
+        com.example.util.AppSettingsManager.saveCustomWakeWordSensitivity(appCtx, effective)
+    }
+}
+
+fun MainViewModel.resetAiSensitivityBias() {
+    hasExplicitSensitivityUpdate = true
+    val appCtx = getApplication<Application>()
+    viewModelScope.launch {
+        val isDev = com.example.profile.AcousticProfileVaultManager.activeVault.value.activeSlot ==
+            com.example.profile.AcousticProfileSlot.DEVELOPER
+        val updated = com.example.util.WakeWordDataStoreManager.resetAiSensitivityBias(appCtx)
+        val effective = updated.resolveEffectiveThreshold(isDev)
+        _wakeWordSensitivity.value = effective
+        appPrefs.edit().putFloat("wake_word_sensitivity", effective).apply()
+        com.example.util.AppSettingsManager.setWakeWordSensitivityThreshold(appCtx, effective)
+        com.example.util.AppSettingsManager.saveCustomWakeWordSensitivity(appCtx, effective)
+    }
+}
+
+fun MainViewModel.runAiSensitivityCalibrationNow() {
+    hasExplicitSensitivityUpdate = true
+    val appCtx = getApplication<Application>()
+    viewModelScope.launch {
+        val isDev = com.example.profile.AcousticProfileVaultManager.activeVault.value.activeSlot ==
+            com.example.profile.AcousticProfileSlot.DEVELOPER
+        val updated = com.example.util.WakeWordDataStoreManager.runAiSensitivityCalibrationNow(appCtx)
+        val effective = updated.resolveEffectiveThreshold(isDev)
+        _wakeWordSensitivity.value = effective
+        appPrefs.edit().putFloat("wake_word_sensitivity", effective).apply()
+        com.example.util.AppSettingsManager.setWakeWordSensitivityThreshold(appCtx, effective)
+        com.example.util.AppSettingsManager.saveCustomWakeWordSensitivity(appCtx, effective)
+    }
 }
 
 fun MainViewModel.setScreenOffBatterySaverEnabled(enabled: Boolean) {
@@ -1902,12 +1956,13 @@ fun MainViewModel.onTextInputFocusChanged(focused: Boolean) {
             performUnconditionalVoiceTeardown(
                 reason = "ime_gboard_input_focused",
                 keepDraft = true,
-                suspendHandsFree = false
+                enterProcessingTurn = false,
+                abandonAudioFocus = false
             )
         }
         speechRecognitionCoordinator.setInputFocusPaused(true)
         wakeWordManager.onTextInputFocusChanged(true)
-        com.example.voice.WakeWordVoiceService.hardTeardownServiceCaptureAndAbandonFocus("ime_gboard_input_focused")
+        com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("ime_gboard_input_focused")
         return
     }
 
@@ -1921,7 +1976,7 @@ fun MainViewModel.onTextInputFocusChanged(focused: Boolean) {
         !isUserVoiceTurn.value &&
         !_isInChatDictationActive.value &&
         !speechRecognitionCoordinator.isInChatDictationMode &&
-        !speechRecognitionCoordinator.isHandsFreeSuspendedForStopSendOrTts &&
+        !speechRecognitionCoordinator.isProcessing &&
         !speechRecognitionCoordinator.manualStopLatched.get() &&
         !hasPendingManualMicDraftEdit &&
         !isUiMicDebouncePending &&
@@ -2140,9 +2195,6 @@ fun MainViewModel.handleIncomingBackgroundWakeIntent(
                     )
                 } else if (shouldStartDictationNow && !_isSleepMode.value) {
                     _pendingWakeQuery.value = null
-                    if (!_hasWindowFocus.value) {
-                        pendingBackgroundWakeDictationPhrase = cleanPhrase
-                    }
                     startHandsFreeInChatDictationAfterWake(cleanPhrase)
                 } else {
                     _pendingWakeQuery.value = null
@@ -2221,9 +2273,6 @@ fun MainViewModel.handleIncomingBackgroundWakeIntent(
         )
     } else if (shouldStartDictationNow && !_isSleepMode.value) {
         _pendingWakeQuery.value = null
-        if (!_hasWindowFocus.value) {
-            pendingBackgroundWakeDictationPhrase = cleanPhrase
-        }
         startHandsFreeInChatDictationAfterWake(cleanPhrase)
     } else {
         _pendingWakeQuery.value = null
@@ -2252,11 +2301,14 @@ fun MainViewModel.startHandsFreeInChatDictationAfterWake(
     uiMicDebounceJob?.cancel()
     uiMicDebounceJob = null
 
+    com.example.voice.WakeWordVoiceService.ensurePassiveStandbyAudioFocusHeld(
+        context = getApplication(),
+        useExclusive = true
+    )
     wakeWordManager.isExternalSpeechRecognizerActive = true
     com.example.voice.WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
     com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(true)
     releaseAllNativeAudioRecordTracksForSpeechRecognizer(reason = "wake_word_detected")
-    wakeWordManager.abandonExclusiveAudioFocus()
     wakeWordManager.clearTextInputFocusPauseForVoiceStart()
     com.example.voice.WakeWordVoiceService.setIntentionallyPaused(false)
     com.example.voice.WakeWordVoiceService.clearInputFocusPaused()
@@ -2449,12 +2501,6 @@ fun MainViewModel.startInternalDictation(): Boolean {
         wakeWordManager.exitSleepMode("Manual microphone tap")
         com.example.voice.WakeWordVoiceService.setSleepMode(false)
     }
-    if (!_hasWindowFocus.value || !speechRecognitionCoordinator.isWindowFocused) {
-        _hasWindowFocus.value = true
-        com.example.voice.WakeWordVoiceService.isWindowFocusedGlobal = true
-        speechRecognitionCoordinator.setWindowFocused(true)
-        wakeWordManager.setWindowFocused(true)
-    }
     wakeWordManager.clearTextInputFocusPauseForVoiceStart()
 
     if (isTextToSpeechManagerInitialized &&
@@ -2469,6 +2515,10 @@ fun MainViewModel.startInternalDictation(): Boolean {
     uiMicDebounceJob = null
 
     speechRecognitionCoordinator.cancelPendingTimersBeforeExternalSrAcquire(reason = "start_internal_dictation")
+    com.example.voice.WakeWordVoiceService.ensurePassiveStandbyAudioFocusHeld(
+        context = getApplication(),
+        useExclusive = true
+    )
     wakeWordManager.isExternalSpeechRecognizerActive = true
     com.example.voice.WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
     com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(
@@ -2478,7 +2528,6 @@ fun MainViewModel.startInternalDictation(): Boolean {
     com.example.voice.WakeWordVoiceService.pauseForUiDictation(getApplication())
     audioRecorder.stopAndReleaseHardware()
     wakeWordManager.stopAndReleaseAudioRecordSynchronously()
-    wakeWordManager.abandonExclusiveAudioFocus()
     com.example.voice.WakeWordVoiceService.setIntentionallyPaused(false)
     com.example.voice.WakeWordVoiceService.clearInputFocusPaused()
 
@@ -2491,10 +2540,6 @@ fun MainViewModel.startInternalDictation(): Boolean {
     wakeWordManager.clearLastHeardText()
     _isInternalDictationActive.value = true
     wakeWordManager.setUserVoiceTurn(true)
-    speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(
-        suspended = false,
-        reason = "start_internal_dictation"
-    )
     speechRecognitionCoordinator.manualStopLatched.set(false)
     speechRecognitionCoordinator.setProcessingState(false)
     speechRecognitionCoordinator.setIntentionallyPaused(false)
@@ -2575,7 +2620,7 @@ fun MainViewModel.toggleInternalDictation(manualDraftText: String = ""): Boolean
         performUnconditionalVoiceTeardown(
             reason = if (shouldAutoSend && capturedSpeech.isNotBlank()) "toggle_dictation_send" else "toggle_dictation_stop",
             keepDraft = !shouldAutoSend,
-            suspendHandsFree = shouldAutoSend && capturedSpeech.isNotBlank()
+            enterProcessingTurn = shouldAutoSend && capturedSpeech.isNotBlank()
         )
         var dispatchedSend = false
         if (capturedSpeech.isNotBlank()) {
@@ -2608,10 +2653,7 @@ fun MainViewModel.toggleInternalDictation(manualDraftText: String = ""): Boolean
             }
         }
         if (!dispatchedSend) {
-            speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(
-                suspended = false,
-                reason = "toggle_dictation_not_dispatched"
-            )
+            speechRecognitionCoordinator.setProcessingState(false)
             val canImmediatelyRearmPassiveWake = _isHandsFreeActive.value &&
                 !_isSleepMode.value &&
                 !lowPowerModeEnabled.value &&
@@ -2624,7 +2666,7 @@ fun MainViewModel.toggleInternalDictation(manualDraftText: String = ""): Boolean
                     context = getApplication(),
                     restartLoop = true
                 )
-                if (isAppInForeground && _hasWindowFocus.value && !speechRecognitionCoordinator.isListening.value) {
+                if (!speechRecognitionCoordinator.isListening.value) {
                     rearmHandsFreeListeningIfEligible(reason = "service_resumed_after_ui_mic")
                 }
             } else {
@@ -2645,17 +2687,46 @@ fun MainViewModel.toggleInChatDictation(manualDraftText: String = ""): Boolean {
 
 fun MainViewModel.onUserTappedInChatMicButton(manualDraftText: String = ""): Boolean {
     _isChatOptionsDrawerOpen.value = false
-    if (!_hasWindowFocus.value || !speechRecognitionCoordinator.isWindowFocused) {
-        onWindowFocusChanged(true)
-    }
     return toggleInternalDictation(manualDraftText)
+}
+
+/**
+ * Toggles quickly between **Standard Chat Mode** (idle text composer, mic off) and
+ * **Continuous 'Neural Voice' Dictation Mode** (activates `VoiceEngineMode.GEMINI_ORION` +
+ * continuous in-chat dictation with manual hold lock).
+ */
+fun MainViewModel.toggleStandardChatVsNeuralVoiceDictationMode(): Boolean {
+    _isChatOptionsDrawerOpen.value = false
+    val currentlyContinuousNeural = (_isInChatDictationActive.value || speechRecognitionCoordinator.isInChatDictationMode) &&
+        _voiceEngineMode.value == com.example.voice.VoiceEngineMode.GEMINI_ORION
+    return if (currentlyContinuousNeural) {
+        performUnconditionalVoiceTeardown(
+            reason = "fab_switch_to_standard_chat_mode",
+            keepDraft = true,
+            enterProcessingTurn = false,
+            abandonAudioFocus = false
+        )
+        wakeWordManager.setStatusMessage("Standard Chat Mode active")
+        false
+    } else {
+        setVoiceEngineMode(com.example.voice.VoiceEngineMode.GEMINI_ORION)
+        speechRecognitionCoordinator.setManualHoldActive(true, "neural_voice_dictation_fab")
+        val started = if (!_isInChatDictationActive.value || !speechRecognitionCoordinator.isInChatDictationMode) {
+            startInternalDictation()
+        } else {
+            true
+        }
+        if (!started) {
+            speechRecognitionCoordinator.setManualHoldActive(false, "neural_voice_dictation_fab_failed")
+        } else {
+            wakeWordManager.setStatusMessage("Continuous Neural Voice Dictation active")
+        }
+        started
+    }
 }
 
 fun MainViewModel.onFloatingMicTapped(manualDraftText: String = ""): Boolean {
     _isChatOptionsDrawerOpen.value = false
-    if (!_hasWindowFocus.value || !speechRecognitionCoordinator.isWindowFocused) {
-        onWindowFocusChanged(true)
-    }
     val wasDictating = _isInChatDictationActive.value || speechRecognitionCoordinator.isInChatDictationMode
     val preemptingIdleHandsFree = wasDictating &&
         _isHandsFreeActive.value &&
@@ -2678,9 +2749,6 @@ fun MainViewModel.onFloatingMicTapped(manualDraftText: String = ""): Boolean {
 
 fun MainViewModel.onManualMicHoldStarted(source: String = "manual_mic_hold"): Boolean {
     _isChatOptionsDrawerOpen.value = false
-    if (!_hasWindowFocus.value || !speechRecognitionCoordinator.isWindowFocused) {
-        onWindowFocusChanged(true)
-    }
     speechRecognitionCoordinator.setManualHoldActive(true, source)
     if (!_isInChatDictationActive.value || !isManualDictationOverrideActive) {
         val started = startInternalDictation()
@@ -2705,9 +2773,6 @@ fun MainViewModel.startVoiceToTextInput(onResult: (String) -> Unit): Boolean {
         _requiresAudioPermission.value = true
         wakeWordManager.setStatusMessage("Microphone permission required for voice-to-text")
         return false
-    }
-    if (!_hasWindowFocus.value || !speechRecognitionCoordinator.isWindowFocused) {
-        onWindowFocusChanged(true)
     }
     onVoiceToTextResultCallback = onResult
     _voiceToTextLiveTranscript.value = ""
@@ -2756,7 +2821,7 @@ fun MainViewModel.cancelVoiceRecording() {
     performUnconditionalVoiceTeardown(
         reason = "red_x_cancel_button",
         keepDraft = false,
-        suspendHandsFree = false
+        enterProcessingTurn = false
     )
     if (_isHandsFreeActive.value &&
         !_isSleepMode.value &&
@@ -2782,12 +2847,10 @@ fun MainViewModel.finishVoiceRecordingAndSend(manualPromptText: String = "") {
         voicePcmOutputStream.reset()
     }
 
-    // Suspend hands-free FIRST and run unconditional teardown BEFORE dispatching so background
-    // hands-free cannot ding, chime, or self-dictate "send" into the outgoing payload.
     performUnconditionalVoiceTeardown(
         reason = "finish_voice_recording_and_send",
         keepDraft = false,
-        suspendHandsFree = true
+        enterProcessingTurn = true
     )
 
     val hasValidAudio = WakeWordManager.shouldTransmitAudioPacket(rawBytes.size, rawBytes)
@@ -2807,13 +2870,12 @@ fun MainViewModel.finishVoiceRecordingAndSend(manualPromptText: String = "") {
         val notice = "No speech detected — voice turn cancelled"
         wakeWordManager.setStatusMessage(notice)
         _errorMessage.value = notice
-        speechRecognitionCoordinator.setHandsFreeSuspendedForStopSendOrTts(
-            suspended = false,
-            reason = "finish_voice_recording_empty_cancelled"
-        )
+        speechRecognitionCoordinator.setProcessingState(false)
         if (_isHandsFreeActive.value && !_isSleepMode.value && !lowPowerModeEnabled.value) {
             speechRecognitionCoordinator.manualStopLatched.set(false)
             rearmHandsFreeListeningIfEligible(reason = "finish_voice_recording_empty_resume")
+        } else {
+            com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.IDLE)
         }
         return
     }
@@ -3317,6 +3379,7 @@ fun MainViewModel.toggleHandsFreeVoice(enabled: Boolean? = null) {
 
     _isHandsFreeActive.value = next
     appPrefs.edit().putBoolean("hands_free_active", next).apply()
+    com.example.voice.AudioStateMediator.setHandsFreeAutoLoopArmed(next && !lowPowerModeEnabled.value && !_isSleepMode.value)
 
     if (next && _currentChatId.value == null) {
         val existingChats = getAvailableActiveChatsSync()
@@ -3330,7 +3393,7 @@ fun MainViewModel.toggleHandsFreeVoice(enabled: Boolean? = null) {
 
     if (next) {
         if (lowPowerModeEnabled.value) {
-            wakeWordManager.setStatusMessage("Low Power Mode active — background wake-word listener disabled (UI mic button ready)")
+            wakeWordManager.setStatusMessage("Low Power Mode active — background listener disabled (UI mic button ready)")
         } else {
             audioRecorder.setIntentionallyPaused(false)
             speechRecognitionCoordinator.setIntentionallyPaused(false)
@@ -3348,7 +3411,7 @@ fun MainViewModel.toggleHandsFreeVoice(enabled: Boolean? = null) {
         }
     } else {
         _isInChatDictationActive.value = false
-        speechRecognitionCoordinator.setInChatDictationMode(false)
+        speechRecognitionCoordinator.setInChatDictationMode(false, forceClearWakeLatch = true)
         com.example.voice.WakeWordVoiceService.setIntentionallyPaused(true)
         stopContinuousWakeWordListening(markIntentionallyPaused = true)
         wakeWordManager.setStatusMessage("Hands-free voice standby")
@@ -3984,23 +4047,159 @@ fun MainViewModel.refreshLocationPermissionState(): com.example.voice.Permission
 }
 
 /**
- * Toggles voice recognition between active Listening and Paused when the user taps the
- * left Voice Activity zone on the floating pill or the TopBar Activity badge (Guard 2).
+ * Starts hands-free persistence directly from IDLE into the single-engine LISTENING state.
+ */
+fun MainViewModel.startHandsFreeFromIdle(reason: String = "gesture_tap_start") {
+    lastHandsFreeToggleAtMs = 0L
+    if (_isSleepMode.value) {
+        _isSleepMode.value = false
+        _sleepModeReason.value = ""
+        audioRecorder.setIntentionallyPaused(false)
+        speechRecognitionCoordinator.setSleeping(false)
+        com.example.voice.WakeWordVoiceService.setSleepMode(false)
+    }
+    _isHandsFreeActive.value = true
+    appPrefs.edit().putBoolean("hands_free_active", true).apply()
+    com.example.voice.AudioStateMediator.setHandsFreeAutoLoopArmed(!lowPowerModeEnabled.value)
+    speechRecognitionCoordinator.manualStopLatched.set(false)
+    speechRecognitionCoordinator.setIntentionallyPaused(false)
+    speechRecognitionCoordinator.unlockTurnProcessingForRearm(reason)
+    com.example.voice.WakeWordVoiceService.setIntentionallyPaused(false)
+    if (checkRecordAudioPermission() && !lowPowerModeEnabled.value) {
+        com.example.voice.WakeWordVoiceService.ensurePassiveStandbyAudioFocusHeld(
+            context = getApplication(),
+            useExclusive = true
+        )
+        if (android.speech.SpeechRecognizer.isRecognitionAvailable(getApplication())) {
+            wakeWordManager.isExternalSpeechRecognizerActive = true
+            com.example.voice.WakeWordVoiceService.isForegroundCoordinatorOwningMic = true
+            com.example.voice.WakeWordVoiceService.setExternalSpeechRecognizerActive(true)
+            speechRecognitionCoordinator.startListening(
+                userInitiated = true,
+                bypassRateLimit = true,
+                reason = reason
+            )
+        }
+        com.example.voice.AudioStateMediator.updateVoiceSessionState(
+            com.example.voice.VoiceSessionState.LISTENING,
+            source = reason
+        )
+    } else if (!hasAllForegroundVoicePermissions()) {
+        pendingWakeStartAfterPermission = true
+        requestMissingVoicePermissions()
+    }
+}
+
+/**
+ * Triggers immediate TTS barge-in from PROCESSING_TTS -> LISTENING while keeping hands-free active.
+ */
+fun MainViewModel.bargeInTtsAndRearmListening(reason: String = "gesture_barge_in") {
+    _isHandsFreeActive.value = true
+    appPrefs.edit().putBoolean("hands_free_active", true).apply()
+    _isSleepMode.value = false
+    _sleepModeReason.value = ""
+    com.example.voice.AudioStateMediator.setHandsFreeAutoLoopArmed(!lowPowerModeEnabled.value)
+    if (isStreamingVoicePlayerInitialized) {
+        runCatching { streamingVoicePlayer.stop() }
+    }
+    if (isTextToSpeechManagerInitialized) {
+        runCatching { textToSpeechManager.bargeInAndStop() }
+    }
+    speechRecognitionCoordinator.unlockTurnProcessingForRearm(reason)
+    speechRecognitionCoordinator.manualStopLatched.set(false)
+    speechRecognitionCoordinator.setIntentionallyPaused(false)
+    com.example.voice.WakeWordVoiceService.setIntentionallyPaused(false)
+    if (checkRecordAudioPermission() && !lowPowerModeEnabled.value) {
+        com.example.voice.WakeWordVoiceService.ensurePassiveStandbyAudioFocusHeld(
+            context = getApplication(),
+            useExclusive = true
+        )
+        rearmHandsFreeListeningIfEligible(reason = reason, userInitiated = true)
+    }
+}
+
+/**
+ * Explicitly stops hands-free persistence, settles FSM to IDLE, and calls
+ * [WakeWordVoiceService.abandonExclusiveAudioFocus] with `forceStopOrCall = true`.
+ */
+fun MainViewModel.explicitStopHandsFreeVoice(reason: String = "explicit_user_stop") {
+    lastHandsFreeToggleAtMs = 0L
+    if (isStreamingVoicePlayerInitialized) {
+        runCatching { streamingVoicePlayer.stop() }
+    }
+    if (isTextToSpeechManagerInitialized) {
+        runCatching { textToSpeechManager.stop(notifyStopped = false) }
+    }
+    _isHandsFreeActive.value = false
+    appPrefs.edit().putBoolean("hands_free_active", false).apply()
+    _isInChatDictationActive.value = false
+    com.example.voice.AudioStateMediator.setHandsFreeAutoLoopArmed(false)
+    speechRecognitionCoordinator.setInChatDictationMode(false, forceClearWakeLatch = true)
+    speechRecognitionCoordinator.unlockTurnProcessingForRearm(reason)
+    speechRecognitionCoordinator.stopListening(markIntentionallyPaused = true)
+    com.example.voice.WakeWordVoiceService.setIntentionallyPaused(true)
+    com.example.voice.AudioStateMediator.updateVoiceSessionState(
+        com.example.voice.VoiceSessionState.IDLE,
+        source = reason
+    )
+    com.example.voice.WakeWordVoiceService.abandonExclusiveAudioFocus(
+        context = getApplication(),
+        reason = reason,
+        forceStopOrCall = true
+    )
+    wakeWordManager.abandonExclusiveAudioFocus(reason = reason, forceStopOrCall = true)
+    com.example.voice.AudioStateMediator.notifyHandsFreeStoppedForDeferredChimeCheck()
+}
+
+/**
+ * Unified 3-state Voice FSM gesture dispatcher bound directly to [AudioStateMediator.voiceSessionState].
+ */
+fun MainViewModel.handleVoiceHudGesture(
+    gesture: com.example.voice.VoiceFsmGesture,
+    onOpenDiagnostics: () -> Unit = {},
+    onResetPillPosition: () -> Unit = {}
+): com.example.voice.VoiceFsmActionResult {
+    return com.example.voice.VoiceGestureManager.handleVoiceFsmGesture(
+        currentSessionState = com.example.voice.AudioStateMediator.voiceSessionState.value,
+        gesture = gesture,
+        isHandsFreeActive = _isHandsFreeActive.value && !_isSleepMode.value,
+        onStartListening = { startHandsFreeFromIdle("hud_gesture_${gesture.name.lowercase()}") },
+        onBargeInToListening = { bargeInTtsAndRearmListening("hud_gesture_barge_in_${gesture.name.lowercase()}") },
+        onToggleWhileListening = { explicitStopHandsFreeVoice("hud_gesture_toggle_stop_${gesture.name.lowercase()}") },
+        onExplicitStopIdle = { explicitStopHandsFreeVoice("hud_gesture_swipe_dismiss") },
+        onOpenDiagnostics = onOpenDiagnostics,
+        onResetPillPosition = onResetPillPosition
+    )
+}
+
+/**
+ * Routes single tap on the Voice Activity pill / TopBar radar badge directly through the
+ * 3-state Voice FSM (`IDLE` -> `LISTENING`, `PROCESSING_TTS` -> barge-in `LISTENING`,
+ * `LISTENING` -> explicit stop `IDLE`).
  */
 fun MainViewModel.toggleActivityListeningPauseResume() {
     if (_pendingDictionaryConfirmation.value != null) {
         cancelPendingDictionaryConfirmation()
         return
     }
-    if (_isSleepMode.value) {
-        exitSleepModeAndResumeListening(reason = "Resumed via Activity indicator")
-        return
-    }
-    if (_isHandsFreeActive.value || isPassiveEngineActivelyListening.value || _isInChatDictationActive.value) {
-        enterSleepMode(reason = "Paused via Activity indicator")
-    } else {
-        lastHandsFreeToggleAtMs = 0L
-        toggleHandsFreeVoice(true)
+    when (com.example.voice.AudioStateMediator.voiceSessionState.value) {
+        com.example.voice.VoiceSessionState.PROCESSING_TTS -> {
+            bargeInTtsAndRearmListening(reason = "activity_pill_barge_in")
+        }
+        com.example.voice.VoiceSessionState.IDLE -> {
+            if (_isSleepMode.value) {
+                exitSleepModeAndResumeListening(reason = "Resumed via Activity indicator")
+            } else {
+                startHandsFreeFromIdle(reason = "activity_pill_start")
+            }
+        }
+        com.example.voice.VoiceSessionState.LISTENING -> {
+            if (_isHandsFreeActive.value || isPassiveEngineActivelyListening.value || _isInChatDictationActive.value) {
+                explicitStopHandsFreeVoice(reason = "activity_pill_explicit_stop")
+            } else {
+                startHandsFreeFromIdle(reason = "activity_pill_start")
+            }
+        }
     }
 }
 

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Log
+import com.example.util.rethrowIfCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -254,6 +255,7 @@ object AttachmentSerializer {
                 }
             }
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             Log.e(TAG, "Error serializing attachment: ${e.message}", e)
             AttachmentSerializationResult.Error(e.message ?: "Unknown attachment serialization error")
         }

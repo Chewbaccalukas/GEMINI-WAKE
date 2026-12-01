@@ -47,7 +47,6 @@ class WakeWordImmediateChatNavigationTest {
             Manifest.permission.POST_NOTIFICATIONS
         )
         WakeWordVoiceService.isMainActivityInForeground = true
-        WakeWordVoiceService.isWindowFocusedGlobal = true
     }
 
     @After
@@ -55,7 +54,6 @@ class WakeWordImmediateChatNavigationTest {
         GlobalDrawerController.resetForTesting()
         WakeWordVoiceService.cancelWakeWordReadyCueNotification(app)
         WakeWordVoiceService.isMainActivityInForeground = true
-        WakeWordVoiceService.isWindowFocusedGlobal = true
         AppDatabase.clearInstanceForTesting()
         Shadows.shadowOf(Looper.getMainLooper()).idle()
     }

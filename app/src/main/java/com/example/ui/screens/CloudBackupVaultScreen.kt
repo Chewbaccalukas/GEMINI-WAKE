@@ -18,10 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
@@ -62,7 +60,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,7 +69,9 @@ import com.example.data.firebase.FirestoreChatDoc
 import com.example.data.firebase.FirestoreMessageDoc
 import com.example.data.model.ChatSession
 import com.example.ui.RestoredChatSnackbarEvent
+import com.example.ui.components.GemiSecondaryBackButton
 import com.example.ui.components.getIconForName
+import com.example.ui.components.rememberAdaptiveTopBarExpandedHeight
 import com.example.ui.components.showAudioGatedSnackbar
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -172,8 +171,8 @@ fun CloudBackupVaultScreen(
         )
     }
 
-    if (chatPendingCloudDelete != null) {
-        val targetDoc = chatPendingCloudDelete!!
+    val targetDoc = chatPendingCloudDelete
+    if (targetDoc != null) {
         AlertDialog(
             onDismissRequest = { chatPendingCloudDelete = null },
             modifier = Modifier.testTag("confirm_delete_cloud_chat_dialog"),
@@ -223,16 +222,14 @@ fun CloudBackupVaultScreen(
         },
         topBar = {
             TopAppBar(
+                expandedHeight = rememberAdaptiveTopBarExpandedHeight(),
                 navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("cloud_vault_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to Home"
-                        )
-                    }
+                    GemiSecondaryBackButton(
+                        onBack = onBack,
+                        testTag = "cloud_vault_back_button",
+                        contentDescription = "Back to Home",
+                        hapticLabel = "Cloud Vault Back"
+                    )
                 },
                 title = {
                     Row(

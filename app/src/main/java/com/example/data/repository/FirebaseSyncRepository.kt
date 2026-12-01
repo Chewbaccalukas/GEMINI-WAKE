@@ -37,12 +37,14 @@ import kotlinx.coroutines.tasks.await
  * for unit and emulator rule tests.
  */
 class FirebaseSyncRepository(
-    private val firestore: FirebaseFirestore
+    private val firestore: FirebaseFirestore,
+    private val appContext: Context? = null
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        ),
+        context.applicationContext
     )
 
     private fun chatsPath(userId: String) = "users/$userId/chats"
@@ -66,7 +68,9 @@ class FirebaseSyncRepository(
                 operation = operation,
                 success = true,
                 queuedOffline = isOfflineMode,
-                docPath = docPath
+                docPath = docPath,
+                context = appContext,
+                summary = if (isOfflineMode) "Room change queued offline ($operation)" else "Room ↔ Firestore $operation"
             )
             BridgeAndSyncTelemetryTracker.recordPacketVerification(
                 packetType = "FIRESTORE_$operation",
@@ -86,7 +90,9 @@ class FirebaseSyncRepository(
                 operation = operation,
                 success = false,
                 queuedOffline = isOfflineMode,
-                docPath = docPath
+                docPath = docPath,
+                context = appContext,
+                errorMessage = e.localizedMessage ?: e::class.java.simpleName
             )
             throw e
         }

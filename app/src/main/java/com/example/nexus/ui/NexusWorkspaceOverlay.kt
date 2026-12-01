@@ -17,8 +17,10 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -358,13 +360,102 @@ fun NexusWorkspaceOverlay(
         val containerWidthPx = with(density) { maxWidth.toPx() }.takeIf { it.isFinite() && it >= 1f } ?: 1f
         val containerHeightPx = with(density) { maxHeight.toPx() }.takeIf { it.isFinite() && it >= 1f } ?: 1f
 
+        val view = androidx.compose.ui.platform.LocalView.current
+        val persistedNexusNormY by AppSettingsManager.nexusEdgeTabNormY.collectAsStateWithLifecycle()
+        val persistedCategoriesNormY by AppSettingsManager.categoriesEdgeTabNormY.collectAsStateWithLifecycle()
+        var liveNexusNormY by remember(persistedNexusNormY) { mutableFloatStateOf(persistedNexusNormY) }
+        var isDraggingNexusTab by remember { mutableStateOf(false) }
+
+        val usableContainerHeightPx = containerHeightPx.toInt().coerceAtLeast(160)
+        val topSafeMarginPx = with(density) { 64.dp.roundToPx() }
+        val bottomSafeMarginPx = with(density) { 64.dp.roundToPx() }
+        val nexusPillHeightPx = with(density) { 50.dp.roundToPx() }
+        val categoriesPillHeightPx = with(density) { 50.dp.roundToPx() }
+        val minGapPx = with(density) { 12.dp.roundToPx() }
+
+        val resolvedEdgeTabs = com.example.ui.components.RightEdgeDraggableTabsResolver.resolveVerticalOffsetsPx(
+            containerHeightPx = usableContainerHeightPx,
+            nexusTabHeightPx = nexusPillHeightPx,
+            categoriesTabHeightPx = categoriesPillHeightPx,
+            nexusNormY = if (isDraggingNexusTab) liveNexusNormY else persistedNexusNormY,
+            categoriesNormY = persistedCategoriesNormY,
+            topSafeMarginPx = topSafeMarginPx,
+            bottomSafeMarginPx = bottomSafeMarginPx,
+            minSeparationGapPx = minGapPx,
+            isNexusVisible = true,
+            isCategoriesVisible = true,
+            activeDraggedTab = if (isDraggingNexusTab) com.example.ui.components.RightEdgeTabId.NEXUS else null
+        )
+
+        val handleResetNexusEdgeY = {
+            com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                context = context,
+                constantKind = com.example.haptics.HapticConstantKind.CONFIRM,
+                triggerLabel = "Reset Nexus Edge Tab Y",
+                view = view
+            )
+            AppSettingsManager.resetNexusEdgeTabNormY(context)
+            liveNexusNormY = AppSettingsManager.DEFAULT_NEXUS_EDGE_TAB_NORM_Y
+        }
+
+        val handleNexusVerticalDrag: (Float) -> Unit = { dragDeltaPx ->
+            if (dragDeltaPx.isFinite()) {
+                val nextPx = resolvedEdgeTabs.nexusOffsetYPx.toFloat() + dragDeltaPx
+                val candidateNorm = com.example.ui.components.RightEdgeDraggableTabsResolver.pixelYToNormalized(
+                    pixelY = nextPx,
+                    containerHeightPx = usableContainerHeightPx,
+                    tabHeightPx = nexusPillHeightPx,
+                    topSafeMarginPx = topSafeMarginPx,
+                    bottomSafeMarginPx = bottomSafeMarginPx
+                )
+                liveNexusNormY = candidateNorm
+                val stepLayout = com.example.ui.components.RightEdgeDraggableTabsResolver.resolveVerticalOffsetsPx(
+                    containerHeightPx = usableContainerHeightPx,
+                    nexusTabHeightPx = nexusPillHeightPx,
+                    categoriesTabHeightPx = categoriesPillHeightPx,
+                    nexusNormY = candidateNorm,
+                    categoriesNormY = AppSettingsManager.categoriesEdgeTabNormY.value,
+                    topSafeMarginPx = topSafeMarginPx,
+                    bottomSafeMarginPx = bottomSafeMarginPx,
+                    minSeparationGapPx = minGapPx,
+                    isNexusVisible = true,
+                    isCategoriesVisible = true,
+                    activeDraggedTab = com.example.ui.components.RightEdgeTabId.NEXUS
+                )
+                AppSettingsManager.setNexusEdgeTabNormY(context, stepLayout.nexusNormalizedY)
+                if (kotlin.math.abs(stepLayout.categoriesNormalizedY - AppSettingsManager.categoriesEdgeTabNormY.value) > 0.002f) {
+                    AppSettingsManager.setCategoriesEdgeTabNormY(context, stepLayout.categoriesNormalizedY)
+                }
+            }
+        }
+
         if (!isTabVisible) {
             NexusHiddenEdgeSliver(
                 pendingSyncCount = pendingSyncCount,
-                onRestore = { nexusViewModel.restoreTabFromSliver() },
+                onRestore = {
+                    com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                        context = context,
+                        constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                        triggerLabel = "Restore Nexus Edge Tab",
+                        view = view
+                    )
+                    nexusViewModel.restoreTabFromSliver()
+                },
+                onDoubleTapReset = handleResetNexusEdgeY,
+                onDragStart = {
+                    isDraggingNexusTab = true
+                    com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                        context = context,
+                        constantKind = com.example.haptics.HapticConstantKind.GESTURE_START,
+                        triggerLabel = "Drag Nexus Sliver",
+                        view = view
+                    )
+                },
+                onVerticalDragDelta = handleNexusVerticalDrag,
+                onDragEnd = { isDraggingNexusTab = false },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 68.dp.coerceAtMost((maxHeight - 48.dp).coerceAtLeast(0.dp)))
+                    .offset { IntOffset(0, resolvedEdgeTabs.nexusOffsetYPx) }
             )
         } else {
         when (posture) {
@@ -372,15 +463,41 @@ fun NexusWorkspaceOverlay(
                 FloatingMinimizedPill(
                     pendingSyncCount = pendingSyncCount,
                     activeAcousticSlot = activeAcousticVault.activeSlot,
-                    onExpandSheet = { nexusViewModel.setPosture(NexusOverlayPosture.SWIPE_SHEET_HALF) },
+                    onExpandSheet = {
+                        com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                            context = context,
+                            constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                            triggerLabel = "Expand Nexus Edge Tab",
+                            view = view
+                        )
+                        nexusViewModel.setPosture(NexusOverlayPosture.SWIPE_SHEET_HALF)
+                    },
                     onExpandFloatingWindow = { nexusViewModel.setPosture(NexusOverlayPosture.FLOATING_WINDOW) },
-                    onHideToSliver = { nexusViewModel.hideTabToSliver() },
+                    onHideToSliver = {
+                        com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                            context = context,
+                            constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                            triggerLabel = "Hide Nexus Edge Tab",
+                            view = view
+                        )
+                        nexusViewModel.hideTabToSliver()
+                    },
+                    onDoubleTapReset = handleResetNexusEdgeY,
+                    onDragStart = {
+                        isDraggingNexusTab = true
+                        com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                            context = context,
+                            constantKind = com.example.haptics.HapticConstantKind.GESTURE_START,
+                            triggerLabel = "Drag Nexus Edge Tab",
+                            view = view
+                        )
+                    },
+                    onVerticalDragDelta = handleNexusVerticalDrag,
+                    onDragEnd = { isDraggingNexusTab = false },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(
-                            top = 64.dp.coerceAtMost((maxHeight - 48.dp).coerceAtLeast(0.dp)),
-                            end = 2.dp
-                        )
+                        .offset { IntOffset(0, resolvedEdgeTabs.nexusOffsetYPx) }
+                        .padding(end = 2.dp)
                 )
             }
 
@@ -809,10 +926,15 @@ fun NexusWorkspaceOverlay(
  * Maintains a full `48.dp x 52.dp` accessibility touch target aligned to the right edge while
  * visually rendering only a subtle `6.dp` translucent accent strip so it never crowds the chat view.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NexusHiddenEdgeSliver(
     pendingSyncCount: Int,
     onRestore: () -> Unit,
+    onDoubleTapReset: () -> Unit = {},
+    onDragStart: () -> Unit = {},
+    onVerticalDragDelta: (Float) -> Unit = {},
+    onDragEnd: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val restoreDesc = stringResource(R.string.nexus_restore_sliver_desc)
@@ -824,7 +946,22 @@ private fun NexusHiddenEdgeSliver(
                 contentDescription = restoreDesc
                 role = Role.Button
             }
-            .clickable(onClickLabel = restoreDesc, onClick = onRestore)
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onRestore,
+                onLongClick = onDoubleTapReset
+            )
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragStart = { onDragStart() },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        onVerticalDragDelta(dragAmount)
+                    },
+                    onDragEnd = { onDragEnd() },
+                    onDragCancel = { onDragEnd() }
+                )
+            }
             .testTag("nexus_hidden_restore_sliver"),
         contentAlignment = Alignment.CenterEnd
     ) {
@@ -835,9 +972,9 @@ private fun NexusHiddenEdgeSliver(
                 .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp))
                 .background(
                     if (pendingSyncCount > 0) {
-                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.72f)
+                        androidx.compose.ui.graphics.Color(0xFF10B981)
                     } else {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        androidx.compose.ui.graphics.Color(0xFF00E5FF).copy(alpha = 0.72f)
                     }
                 )
         )
@@ -845,8 +982,9 @@ private fun NexusHiddenEdgeSliver(
 }
 
 /**
- * Compact upper-right Nexus pill with reduced footprint and one-tap Hide-to-Sliver action.
+ * Compact right-edge Nexus pill with vertical drag positioning, double-tap reset, and one-tap Hide-to-Sliver action.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FloatingMinimizedPill(
     pendingSyncCount: Int,
@@ -854,6 +992,10 @@ private fun FloatingMinimizedPill(
     onExpandSheet: () -> Unit,
     onExpandFloatingWindow: () -> Unit,
     onHideToSliver: () -> Unit,
+    onDoubleTapReset: () -> Unit = {},
+    onDragStart: () -> Unit = {},
+    onVerticalDragDelta: (Float) -> Unit = {},
+    onDragEnd: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val hideDesc = stringResource(R.string.nexus_hide_tab_desc)
@@ -867,12 +1009,23 @@ private fun FloatingMinimizedPill(
         Surface(
             modifier = Modifier
                 .defaultMinSize(minHeight = 48.dp)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { onDragStart() },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            onVerticalDragDelta(dragAmount)
+                        },
+                        onDragEnd = { onDragEnd() },
+                        onDragCancel = { onDragEnd() }
+                    )
+                }
                 .testTag("nexus_minimized_pill_container"),
             shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 8.dp, bottomEnd = 8.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+            color = androidx.compose.ui.graphics.Color(0xFF0A0D12).copy(alpha = 0.95f),
             tonalElevation = 6.dp,
             shadowElevation = 4.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+            border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0xFF00E5FF).copy(alpha = 0.65f))
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -883,10 +1036,14 @@ private fun FloatingMinimizedPill(
                         .defaultMinSize(minWidth = 54.dp, minHeight = 48.dp)
                         .minimumInteractiveComponentSize()
                         .semantics {
-                            contentDescription = "Open Nexus Workspace"
+                            contentDescription = "Open Nexus Workspace. Tap to open, drag vertically to move, long-press to reset"
                             role = Role.Button
                         }
-                        .clickable(onClickLabel = "Open Nexus Workspace", onClick = onExpandSheet)
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClick = onExpandSheet,
+                            onLongClick = onDoubleTapReset
+                        )
                         .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
                         .testTag("nexus_minimized_pill"),
                     verticalAlignment = Alignment.CenterVertically,
@@ -895,7 +1052,7 @@ private fun FloatingMinimizedPill(
                     Icon(
                         imageVector = Icons.Default.Workspaces,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = androidx.compose.ui.graphics.Color(0xFF00E5FF),
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
@@ -904,12 +1061,12 @@ private fun FloatingMinimizedPill(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = androidx.compose.ui.graphics.Color(0xFFE2E8F0),
                         maxLines = 1
                     )
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                        color = androidx.compose.ui.graphics.Color(0xFF00E5FF).copy(alpha = 0.18f),
                         modifier = Modifier
                             .semantics { contentDescription = modeBadgeCd }
                             .testTag("nexus_active_acoustic_mode_badge")
@@ -920,13 +1077,13 @@ private fun FloatingMinimizedPill(
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            color = androidx.compose.ui.graphics.Color(0xFF00E5FF),
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                         )
                     }
                     if (syncCount > 0) {
-                        Badge(containerColor = MaterialTheme.colorScheme.tertiary) {
-                            Text(syncCount.toString(), fontSize = 10.sp)
+                        Badge(containerColor = androidx.compose.ui.graphics.Color(0xFF10B981)) {
+                            Text(syncCount.toString(), fontSize = 10.sp, color = androidx.compose.ui.graphics.Color(0xFF0A0D12))
                         }
                     }
                 }
@@ -940,7 +1097,7 @@ private fun FloatingMinimizedPill(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = hideDesc,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                        tint = androidx.compose.ui.graphics.Color(0xFF94A3B8),
                         modifier = Modifier.size(16.dp)
                     )
                 }

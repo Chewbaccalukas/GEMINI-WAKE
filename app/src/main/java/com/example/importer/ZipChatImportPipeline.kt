@@ -82,6 +82,16 @@ data class CloudFirestoreUploadStreamState(
     val canRetry: Boolean = false
 )
 
+@Immutable
+data class CompletedArchiveImportNotice(
+    val noticeId: String,
+    val chatId: Long,
+    val chatTitle: String,
+    val importedMessages: Int,
+    val archiveFileName: String = "",
+    val completedAtMs: Long = System.currentTimeMillis()
+)
+
 /**
  * Dedicated offline-first compressed `.zip` chat archive ingestion & optional background Cloud Firestore
  * chunked upload pipeline.
@@ -122,6 +132,9 @@ object ZipChatImportPipeline {
     private val _activeCloudStreams = MutableStateFlow<List<CloudFirestoreUploadStreamState>>(emptyList())
     val activeCloudStreams: StateFlow<List<CloudFirestoreUploadStreamState>> = _activeCloudStreams.asStateFlow()
 
+    private val _lastCompletedImportNotice = MutableStateFlow<CompletedArchiveImportNotice?>(null)
+    val lastCompletedImportNotice: StateFlow<CompletedArchiveImportNotice?> = _lastCompletedImportNotice.asStateFlow()
+
     private val uploadedMessageIdsByChat = ConcurrentHashMap<Long, MutableSet<Long>>()
 
     @Volatile
@@ -138,6 +151,33 @@ object ZipChatImportPipeline {
         uploadedMessageIdsByChat.clear()
         _activeLocalStreams.value = emptyList()
         _activeCloudStreams.value = emptyList()
+        _lastCompletedImportNotice.value = null
+    }
+
+    fun publishCompletedImportNotice(
+        chatId: Long,
+        chatTitle: String,
+        importedMessages: Int,
+        archiveFileName: String = ""
+    ) {
+        if (chatId <= 0L) return
+        val now = System.currentTimeMillis()
+        _lastCompletedImportNotice.value = CompletedArchiveImportNotice(
+            noticeId = "import_done_${chatId}_$now",
+            chatId = chatId,
+            chatTitle = chatTitle.ifBlank { "Imported Chat" },
+            importedMessages = importedMessages.coerceAtLeast(1),
+            archiveFileName = archiveFileName,
+            completedAtMs = now
+        )
+    }
+
+    fun dismissCompletedImportNotice(noticeId: String? = null) {
+        _lastCompletedImportNotice.update { current ->
+            if (current == null) null
+            else if (noticeId == null || current.noticeId == noticeId) null
+            else current
+        }
     }
 
     fun dismissCompletedStreams() {
@@ -377,6 +417,17 @@ object ZipChatImportPipeline {
 
             if (resolvedChatId == null || totalImportedMessages == 0) {
                 errorText = "No readable chat transcripts (.json, .md, .txt, .html, .csv) found inside $archiveFileName."
+            } else {
+                val nowCompletionMs = System.currentTimeMillis()
+                runCatching {
+                    chatDao.updateChatTimestamp(resolvedChatId!!, nowCompletionMs)
+                }
+                publishCompletedImportNotice(
+                    chatId = resolvedChatId!!,
+                    chatTitle = resolvedChatTitle,
+                    importedMessages = totalImportedMessages,
+                    archiveFileName = archiveFileName
+                )
             }
         } catch (ce: CancellationException) {
             throw ce
