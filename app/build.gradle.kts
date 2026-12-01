@@ -71,6 +71,10 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    aidl = false
+    renderScript = false
+    resValues = false
+    shaders = false
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   lint {
@@ -157,14 +161,14 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
-  implementation(libs.androidx.compose.ui.tooling.preview)
+  // implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
   implementation(project(":database"))
-  implementation(libs.androidx.navigation.compose)
+  // implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.common)
   // implementation(libs.androidx.media3.ui)
@@ -199,7 +203,7 @@ dependencies {
     exclude(group = "io.grpc")
   }
   implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
+  debugImplementation(libs.firebase.appcheck.debug)
   implementation(libs.firebase.crashlytics)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
@@ -230,6 +234,13 @@ dependencies {
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
   compilerOptions {
     freeCompilerArgs.add("-Xbackend-threads=0")
+    if (name.contains("Release", ignoreCase = true)) {
+      freeCompilerArgs.addAll(
+        "-Xno-param-assertions",
+        "-Xno-call-assertions",
+        "-Xno-receiver-assertions",
+      )
+    }
   }
 }
 

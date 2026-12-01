@@ -15,6 +15,12 @@ android {
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
   }
+
+  buildFeatures {
+    buildConfig = false
+    resValues = false
+    androidResources = false
+  }
 }
 
 dependencies {
@@ -27,6 +33,10 @@ dependencies {
   compileOnly(libs.firebase.firestore)
   "kspDebug"(libs.androidx.room.compiler)
   "kspRelease"(libs.androidx.room.compiler)
+}
+
+ksp {
+  arg("room.generateKotlin", "false")
 }
 
 object KspAwtSafeExceptionFilter : Thread.UncaughtExceptionHandler, java.io.Serializable {
@@ -60,6 +70,12 @@ tasks.matching { it.name.startsWith("ksp") }.configureEach {
     enabled = false
   }
   doFirst { KspAwtSafeExceptionFilter.install() }
+}
+
+tasks.configureEach {
+  if (name.contains("ArtProfile", ignoreCase = true)) {
+    enabled = false
+  }
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
