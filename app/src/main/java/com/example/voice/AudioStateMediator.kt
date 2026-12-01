@@ -739,6 +739,15 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
             source = "manual_resync:$reason",
             isDictating = _voiceActivityState.value == VoiceActivityState.DICTATING
         )
+        runCatching {
+            com.example.data.firebase.VoiceSessionSnapshotStore.captureFromLiveRuntime(
+                markPending = true,
+                nowMs = nowMs
+            )
+            com.example.sync.BackgroundChargingFlushWorker.notifyLocalPendingDataChanged(
+                reason = "voice_session_resync:$reason"
+            )
+        }
         val summary = buildString {
             append("Voice Session synchronized (${previous.displayLabel} -> ${resolvedState.displayLabel})")
             if (forceLowPowerOverride) {
@@ -999,6 +1008,15 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
                 com.example.haptics.HapticFeedbackManager.onVoiceActivityTransition(
                     oldState = previousState,
                     newState = newState
+                )
+            }
+            runCatching {
+                com.example.data.firebase.VoiceSessionSnapshotStore.captureFromLiveRuntime(
+                    markPending = true,
+                    nowMs = nowMs
+                )
+                com.example.sync.BackgroundChargingFlushWorker.notifyLocalPendingDataChanged(
+                    reason = "voice_session_transition:${newState.name}"
                 )
             }
         }

@@ -64,8 +64,18 @@ object GoogleAuthManager {
     const val SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
     const val SCOPE_DOCS = "https://www.googleapis.com/auth/documents"
     const val SCOPE_TASKS = "https://www.googleapis.com/auth/tasks"
+    const val SCOPE_CALENDAR_READONLY = "https://www.googleapis.com/auth/calendar.readonly"
     const val SCOPE_CALENDAR_EVENTS = "https://www.googleapis.com/auth/calendar.events"
+    const val SCOPE_GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
+    const val SCOPE_GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
     const val SCOPE_DRIVE_APPDATA = "https://www.googleapis.com/auth/drive.appdata"
+
+    val BRIEFING_SCOPES = listOf(
+        SCOPE_CALENDAR_READONLY,
+        SCOPE_CALENDAR_EVENTS,
+        SCOPE_GMAIL_READONLY,
+        SCOPE_GMAIL_COMPOSE
+    )
 
     val WORKSPACE_READONLY_SCOPES = listOf(
         SCOPE_DRIVE_READONLY,
@@ -82,8 +92,47 @@ object GoogleAuthManager {
     private val _workspaceAccessToken = MutableStateFlow<String?>(null)
     val workspaceAccessToken: StateFlow<String?> = _workspaceAccessToken.asStateFlow()
 
+    private val _briefingAccessToken = MutableStateFlow<String?>(null)
+    val briefingAccessToken: StateFlow<String?> = _briefingAccessToken.asStateFlow()
+
     fun setWorkspaceAccessToken(token: String?) {
         _workspaceAccessToken.value = token?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun setBriefingAccessToken(token: String?) {
+        _briefingAccessToken.value = token?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Requests OAuth 2.0 incremental authorization for Google Calendar (`calendar.readonly`,
+     * `calendar.events`) and Gmail (`gmail.readonly`, `gmail.compose`) to power Spoken Workbench Briefings.
+     */
+    suspend fun requestBriefingAuthorization(
+        context: Context
+    ): com.google.android.gms.auth.api.identity.AuthorizationResult? {
+        val res = requestScopesInternal(context, BRIEFING_SCOPES)
+        if (res != null && !res.hasResolution() && !res.accessToken.isNullOrBlank()) {
+            _briefingAccessToken.value = res.accessToken
+        }
+        return res
+    }
+
+    suspend fun refreshBriefingAccessTokenSilently(
+        context: Context
+    ): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val stale = _briefingAccessToken.value?.trim()
+        if (!stale.isNullOrBlank()) {
+            runCatching {
+                com.google.android.gms.auth.GoogleAuthUtil.clearToken(context.applicationContext, stale)
+            }
+            _briefingAccessToken.value = null
+        }
+        val result = requestScopesInternal(context.applicationContext, BRIEFING_SCOPES)
+        if (result != null && !result.hasResolution() && !result.accessToken.isNullOrBlank()) {
+            _briefingAccessToken.value = result.accessToken
+            return@withContext result.accessToken
+        }
+        null
     }
 
     /**
@@ -529,6 +578,7 @@ object GoogleAuthManager {
      */
     fun resetInMemorySessionState() {
         _workspaceAccessToken.value = null
+        _briefingAccessToken.value = null
         _authUiState.update {
             AuthUiState(
                 currentUser = null,

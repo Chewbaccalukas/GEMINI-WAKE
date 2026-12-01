@@ -852,5 +852,198 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId) && isValidId(userId) && isValidId(ruleId);
     }
+
+    // Validation Blueprint 14: VoiceSessionSnapshotDoc (/users/{userId}/voice_session_snapshots/{hardwareKey})
+    function isValidVoiceSessionSnapshotDoc(data, userId, hardwareKey) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.hardwareKey is string &&
+             data.hardwareKey == hardwareKey &&
+             (data.hardwareKey == 'LENOVO_TB336FU' || data.hardwareKey == 'SAMSUNG_SM_N981U' || data.hardwareKey == 'GENERAL_ANDROID') &&
+             data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 80 &&
+             data.voiceSessionState is string &&
+             (data.voiceSessionState == 'IDLE' || data.voiceSessionState == 'LISTENING' || data.voiceSessionState == 'PROCESSING_TTS') &&
+             data.voiceActivityState is string &&
+             (data.voiceActivityState == 'IDLE' || data.voiceActivityState == 'LISTENING' || data.voiceActivityState == 'DICTATING' || data.voiceActivityState == 'PROCESSING' || data.voiceActivityState == 'RECONNECTING') &&
+             data.recoveryPhase is string &&
+             (data.recoveryPhase == 'HEALTHY' || data.recoveryPhase == 'RECOVERING' || data.recoveryPhase == 'SETTLED_IDLE') &&
+             data.totalAutoResets is int && data.totalAutoResets >= 0 && data.totalAutoResets <= 100000 &&
+             data.activeWakeTargetChatId is int && data.activeWakeTargetChatId >= 0 &&
+             data.activeWakePhrase is string && data.activeWakePhrase.size() <= 120 &&
+             data.activeAcousticSlot is string &&
+             (data.activeAcousticSlot == 'GENERAL' || data.activeAcousticSlot == 'AUTO_QUIET' || data.activeAcousticSlot == 'AUTO_NOISY' || data.activeAcousticSlot == 'DEVELOPER') &&
+             data.batteryPercent is int && data.batteryPercent >= 0 && data.batteryPercent <= 100 &&
+             data.charging is bool &&
+             data.capturedAtMs is int && data.capturedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 13. Per-Device Voice Session Snapshots (Background Charging Flush)
+    match /users/{userId}/voice_session_snapshots/{hardwareKey} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(hardwareKey);
+      allow list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(hardwareKey) &&
+                       incoming().keys().hasAll([
+                         'userId', 'hardwareKey', 'deviceLabel', 'voiceSessionState', 'voiceActivityState',
+                         'recoveryPhase', 'totalAutoResets', 'activeWakeTargetChatId', 'activeWakePhrase',
+                         'activeAcousticSlot', 'batteryPercent', 'charging', 'capturedAtMs', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'hardwareKey', 'deviceLabel', 'voiceSessionState', 'voiceActivityState',
+                         'recoveryPhase', 'totalAutoResets', 'activeWakeTargetChatId', 'activeWakePhrase',
+                         'activeAcousticSlot', 'batteryPercent', 'charging', 'capturedAtMs', 'updatedAt'
+                       ]) &&
+                       isValidVoiceSessionSnapshotDoc(incoming(), userId, hardwareKey);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(hardwareKey) &&
+                       incoming().keys().hasAll([
+                         'userId', 'hardwareKey', 'deviceLabel', 'voiceSessionState', 'voiceActivityState',
+                         'recoveryPhase', 'totalAutoResets', 'activeWakeTargetChatId', 'activeWakePhrase',
+                         'activeAcousticSlot', 'batteryPercent', 'charging', 'capturedAtMs', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'hardwareKey', 'deviceLabel', 'voiceSessionState', 'voiceActivityState',
+                         'recoveryPhase', 'totalAutoResets', 'activeWakeTargetChatId', 'activeWakePhrase',
+                         'activeAcousticSlot', 'batteryPercent', 'charging', 'capturedAtMs', 'updatedAt'
+                       ]) &&
+                       isValidVoiceSessionSnapshotDoc(incoming(), userId, hardwareKey) &&
+                       incoming().userId == existing().userId &&
+                       incoming().hardwareKey == existing().hardwareKey &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'deviceLabel', 'voiceSessionState', 'voiceActivityState',
+                         'recoveryPhase', 'totalAutoResets', 'activeWakeTargetChatId', 'activeWakePhrase',
+                         'activeAcousticSlot', 'batteryPercent', 'charging', 'capturedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(hardwareKey);
+    }
+
+    // Validation Blueprint 15: HandoffSessionDoc (/users/{userId}/handoff_sessions/{hardwareKey})
+    function isValidHandoffSessionDoc(data, userId, hardwareKey) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.hardwareKey is string &&
+             data.hardwareKey == hardwareKey &&
+             (data.hardwareKey == 'LENOVO_TB336FU' || data.hardwareKey == 'SAMSUNG_SM_N981U' || data.hardwareKey == 'GENERAL_ANDROID') &&
+             data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 80 &&
+             data.activeChatId is int && data.activeChatId >= 0 &&
+             data.activeChatTitle is string && data.activeChatTitle.size() <= 200 &&
+             data.scrollMessageIndex is int && data.scrollMessageIndex >= 0 &&
+             data.activeAcousticSlot is string &&
+             (data.activeAcousticSlot == 'GENERAL' || data.activeAcousticSlot == 'AUTO_QUIET' || data.activeAcousticSlot == 'AUTO_NOISY' || data.activeAcousticSlot == 'DEVELOPER') &&
+             data.encryptedDraftB64 is string && data.encryptedDraftB64.size() <= 32768 &&
+             data.draftIvB64 is string && data.draftIvB64.size() <= 64 &&
+             data.stagedChipCount is int && data.stagedChipCount >= 0 && data.stagedChipCount <= 50 &&
+             data.capturedAtMs is int && data.capturedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 14. Cross-Device Live Session Handoff (/users/{userId}/handoff_sessions/{hardwareKey})
+    match /users/{userId}/handoff_sessions/{hardwareKey} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(hardwareKey);
+      allow list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(hardwareKey) &&
+                       incoming().keys().hasAll([
+                         'userId', 'hardwareKey', 'deviceLabel', 'activeChatId', 'activeChatTitle',
+                         'scrollMessageIndex', 'activeAcousticSlot', 'encryptedDraftB64', 'draftIvB64',
+                         'stagedChipCount', 'capturedAtMs', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'hardwareKey', 'deviceLabel', 'activeChatId', 'activeChatTitle',
+                         'scrollMessageIndex', 'activeAcousticSlot', 'encryptedDraftB64', 'draftIvB64',
+                         'stagedChipCount', 'capturedAtMs', 'updatedAt'
+                       ]) &&
+                       isValidHandoffSessionDoc(incoming(), userId, hardwareKey);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(hardwareKey) &&
+                       isValidHandoffSessionDoc(incoming(), userId, hardwareKey) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'hardwareKey', 'deviceLabel', 'activeChatId', 'activeChatTitle',
+                         'scrollMessageIndex', 'activeAcousticSlot', 'encryptedDraftB64', 'draftIvB64',
+                         'stagedChipCount', 'capturedAtMs', 'updatedAt'
+                       ]) &&
+                       incoming().userId == existing().userId &&
+                       incoming().hardwareKey == existing().hardwareKey &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'deviceLabel', 'activeChatId', 'activeChatTitle', 'scrollMessageIndex',
+                         'activeAcousticSlot', 'encryptedDraftB64', 'draftIvB64',
+                         'stagedChipCount', 'capturedAtMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(hardwareKey);
+    }
+
+    // Validation Blueprint 16: E2eeClipboardDoc (/users/{userId}/e2ee_clipboard/{clipId})
+    function isValidE2eeClipboardDoc(data, userId, clipId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.clipId is string &&
+             data.clipId == clipId &&
+             data.clipId.size() >= 1 && data.clipId.size() <= 128 &&
+             data.sourceHardwareKey is string &&
+             (data.sourceHardwareKey == 'LENOVO_TB336FU' || data.sourceHardwareKey == 'SAMSUNG_SM_N981U' || data.sourceHardwareKey == 'GENERAL_ANDROID') &&
+             data.clipKind is string &&
+             (data.clipKind == 'TEXT' || data.clipKind == 'STAGED_CHIP' || data.clipKind == 'DICTATION_DRAFT' || data.clipKind == 'CODE_SNIPPET') &&
+             data.previewLabel is string && data.previewLabel.size() >= 1 && data.previewLabel.size() <= 160 &&
+             data.ivB64 is string && data.ivB64.size() >= 1 && data.ivB64.size() <= 64 &&
+             data.cipherB64 is string && data.cipherB64.size() >= 1 && data.cipherB64.size() <= 65536 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 15. Cross-Device E2EE Universal Clipboard (/users/{userId}/e2ee_clipboard/{clipId})
+    match /users/{userId}/e2ee_clipboard/{clipId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(clipId);
+      allow list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(clipId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'clipId', 'sourceHardwareKey', 'clipKind', 'previewLabel',
+                         'ivB64', 'cipherB64', 'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'clipId', 'sourceHardwareKey', 'clipKind', 'previewLabel',
+                         'ivB64', 'cipherB64', 'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidE2eeClipboardDoc(incoming(), userId, clipId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(clipId) &&
+                       isValidE2eeClipboardDoc(incoming(), userId, clipId) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'clipId', 'sourceHardwareKey', 'clipKind', 'previewLabel',
+                         'ivB64', 'cipherB64', 'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().userId == existing().userId &&
+                       incoming().clipId == existing().clipId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().createdAtMs == existing().createdAtMs &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'sourceHardwareKey', 'clipKind', 'previewLabel',
+                         'ivB64', 'cipherB64', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(clipId);
+    }
   }
 }

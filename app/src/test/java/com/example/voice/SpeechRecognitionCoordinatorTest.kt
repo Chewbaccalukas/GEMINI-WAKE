@@ -4036,8 +4036,8 @@ class SpeechRecognitionCoordinatorTest {
         )
 
         try {
-            assertEquals(70, com.example.BuildConfig.VERSION_CODE)
-            assertEquals("70.0", com.example.BuildConfig.VERSION_NAME)
+            assertEquals(71, com.example.BuildConfig.VERSION_CODE)
+            assertEquals("71.0", com.example.BuildConfig.VERSION_NAME)
 
             // 1. Queue both SCHEDULE_RESTART_QUEUED and WAKE_TO_DICTATION_HANDOFF_DEFERRED
             com.example.util.AppSettingsManager.setVoiceResponseDelayMs(context, 220L)
@@ -4263,8 +4263,8 @@ class SpeechRecognitionCoordinatorTest {
     @Test
     @org.robolectric.annotation.Config(qualifiers = "w800dp-h1280dp-xhdpi")
     fun v50_wakeWordSettingsScreenAndSettingsDeduplication_preservesDeterministicRoutingAndVersion50() = runTest {
-        assertEquals(70, com.example.BuildConfig.VERSION_CODE)
-        assertEquals("70.0", com.example.BuildConfig.VERSION_NAME)
+        assertEquals(71, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("71.0", com.example.BuildConfig.VERSION_NAME)
 
         // 1. Single-source AppRoutes & UiRoutingDiagnosticScanner validation for Screen.WakeWordSettings
         assertEquals("settings/wake_word", com.example.AppRoutes.WAKE_WORD_SETTINGS)
@@ -4469,8 +4469,8 @@ class SpeechRecognitionCoordinatorTest {
     @Test
     @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp-xxhdpi")
     fun v56_silenceThresholdReanchoring_continuationCapAutoFinalize_andSrTraceRingBuffer() = runTest {
-        assertEquals(70, com.example.BuildConfig.VERSION_CODE)
-        assertEquals("70.0", com.example.BuildConfig.VERSION_NAME)
+        assertEquals(71, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("71.0", com.example.BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.geminiwake.vztrkq", com.example.BuildConfig.APPLICATION_ID)
 
         val testDispatcher = StandardTestDispatcher(testScheduler)
@@ -4708,8 +4708,8 @@ class SpeechRecognitionCoordinatorTest {
     @Test
     @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp-xxhdpi")
     fun v67_internalDialogWindowFocusLossWhileResumed_neverPausesDictation_andLogsIgnoredTrace() {
-        assertEquals(70, com.example.BuildConfig.VERSION_CODE)
-        assertEquals("70.0", com.example.BuildConfig.VERSION_NAME)
+        assertEquals(71, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("71.0", com.example.BuildConfig.VERSION_NAME)
 
         val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
         val fakeSrService = android.content.ComponentName(context.packageName, "com.example.voice.FakeV68DialogFocusRecognitionService")

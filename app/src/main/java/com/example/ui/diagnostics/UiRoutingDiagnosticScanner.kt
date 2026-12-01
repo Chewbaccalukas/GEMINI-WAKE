@@ -162,6 +162,18 @@ object SettingsSearchMatcher {
             keywords = "adaptive sync battery pill green 50% orange 33% red 20% 15% low power reminder pause room firestore flush sync override reset auto error correction battery saver"
         ),
         SettingsCardMetadata(
+            id = "background_charging_flush",
+            title = "Background Charging Flush",
+            categories = setOf(SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.NOTIFICATIONS, SettingsFilterCategory.VOICE_AUDIO),
+            keywords = "background charging flush workmanager charger plugged in wifi unmetered network periodic sweep immediate room firestore voice session snapshot offline mode"
+        ),
+        SettingsCardMetadata(
+            id = "workbench_five_pillar_hub",
+            title = "Next-Gen Workbench Suite (Note 20 5G & IdeaTab Gen 2)",
+            categories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.UI_DISPLAY, SettingsFilterCategory.STORAGE_LOGS),
+            keywords = "workbench live vision camera spen stylus ink command palette ctrl k calendar gmail briefing semantic rag e2ee clipboard handoff voice macros sync conflict dual pane"
+        ),
+        SettingsCardMetadata(
             id = "background_sync_battery_throttle",
             title = "Battery-Aware Background Sync Throttling",
             categories = setOf(SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.NOTIFICATIONS),

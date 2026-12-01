@@ -113,8 +113,8 @@ class BuildConfigVersionValidationTest {
     @Test
     fun buildConfigConstants_reportVersion37_0_packageId_andRoomSchema29() {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(70, BuildConfig.VERSION_CODE)
-        assertEquals("70.0", BuildConfig.VERSION_NAME)
+        assertEquals(71, BuildConfig.VERSION_CODE)
+        assertEquals("71.0", BuildConfig.VERSION_NAME)
         assertTrue(BuildConfig.BUILD_TYPE.isNotBlank())
 
         val memDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
@@ -159,7 +159,7 @@ class BuildConfigVersionValidationTest {
                 .performScrollToKey("diagnostics_play_store_readiness_card")
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("diagnostics_play_store_version_text")
-                .assertTextContains("Version: 70.0 (versionCode 70)", substring = true)
+                .assertTextContains("Version: 71.0 (versionCode 71)", substring = true)
 
             // 2. Scroll LazyColumn to the Session & SpeechRecognizer Diagnostic Logs card
             composeTestRule.onNodeWithTag("settings_diagnostics_tab_content")
@@ -176,7 +176,7 @@ class BuildConfigVersionValidationTest {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
             assertTrue("Clipboard must contain unified report header", clipText.contains("=== GEMI UNIFIED DIAGNOSTIC LOG REPORT ==="))
-            assertTrue("Clipboard must contain version 70.0 (versionCode 70)", clipText.contains("Version: 70.0 (versionCode 70)"))
+            assertTrue("Clipboard must contain version 71.0 (versionCode 71)", clipText.contains("Version: 71.0 (versionCode 71)"))
             assertTrue("Clipboard must contain session section", clipText.contains("Active Chats: 3"))
             assertTrue("Clipboard must contain SR trace breadcrumb", clipText.contains("CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP"))
 
@@ -197,7 +197,7 @@ class BuildConfigVersionValidationTest {
             assertTrue("Saved diagnostic snapshot file must exist", savedFile.exists())
             val savedText = savedFile.readText()
             assertTrue(savedText.contains("Application ID: com.aistudio.geminiwake.vztrkq"))
-            assertTrue(savedText.contains("Version: 70.0 (versionCode 70)"))
+            assertTrue(savedText.contains("Version: 71.0 (versionCode 71)"))
             assertTrue(savedText.contains("CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP"))
 
             // 4. Share Log button dispatches ACTION_CHOOSER wrapping ACTION_SEND with plain-text & FileProvider stream
@@ -215,7 +215,7 @@ class BuildConfigVersionValidationTest {
             assertNotNull("Chooser must wrap ACTION_SEND intent", wrappedSend)
             assertEquals(Intent.ACTION_SEND, wrappedSend?.action)
             val sharedBody = wrappedSend?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-            assertTrue(sharedBody.contains("Version: 70.0 (versionCode 70)"))
+            assertTrue(sharedBody.contains("Version: 71.0 (versionCode 71)"))
             assertTrue(sharedBody.contains("CB_ON_ERROR_CLIENT_TRANSIENT_FOCUS_SKIP"))
         } finally {
             activityController.pause().stop().destroy()

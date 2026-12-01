@@ -289,6 +289,10 @@ object AppSettingsManager {
     const val KEY_TTS_VOLUME_BOOST_ENABLED = "tts_volume_boost_3db_enabled_v70"
     const val DEFAULT_TTS_VOLUME_BOOST_ENABLED = false
     const val TTS_VOLUME_BOOST_MILLIBELS = 300 // +3.0 dB amplification
+    const val KEY_BACKGROUND_CHARGING_FLUSH_ENABLED = "background_charging_flush_enabled_v70"
+    const val DEFAULT_BACKGROUND_CHARGING_FLUSH_ENABLED = true
+    const val KEY_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY = "background_charging_flush_wifi_only_v70"
+    const val DEFAULT_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY = false
 
     const val DEFAULT_BATTERY_CAPACITY_MAH = 4300f
     const val BASE_IDLE_APP_DRAIN_MA = 145f
@@ -740,6 +744,8 @@ object AppSettingsManager {
     private val ADAPTIVE_SYNC_AUTO_RESET_ERROR_PREF = booleanPreferencesKey(KEY_ADAPTIVE_SYNC_AUTO_RESET_ERROR)
     private val AUTO_RESET_OVERRIDE_ON_LOW_BATTERY_PREF = booleanPreferencesKey(KEY_AUTO_RESET_OVERRIDE_ON_LOW_BATTERY)
     private val TTS_VOLUME_BOOST_ENABLED_PREF = booleanPreferencesKey(KEY_TTS_VOLUME_BOOST_ENABLED)
+    private val BACKGROUND_CHARGING_FLUSH_ENABLED_PREF = booleanPreferencesKey(KEY_BACKGROUND_CHARGING_FLUSH_ENABLED)
+    private val BACKGROUND_CHARGING_FLUSH_WIFI_ONLY_PREF = booleanPreferencesKey(KEY_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY)
 
     private val _adaptiveSyncEnabled = MutableStateFlow(DEFAULT_ADAPTIVE_SYNC_ENABLED)
     val adaptiveSyncEnabled: StateFlow<Boolean> = _adaptiveSyncEnabled.asStateFlow()
@@ -752,6 +758,12 @@ object AppSettingsManager {
 
     private val _ttsVolumeBoostEnabled = MutableStateFlow(DEFAULT_TTS_VOLUME_BOOST_ENABLED)
     val ttsVolumeBoostEnabled: StateFlow<Boolean> = _ttsVolumeBoostEnabled.asStateFlow()
+
+    private val _backgroundChargingFlushEnabled = MutableStateFlow(DEFAULT_BACKGROUND_CHARGING_FLUSH_ENABLED)
+    val backgroundChargingFlushEnabled: StateFlow<Boolean> = _backgroundChargingFlushEnabled.asStateFlow()
+
+    private val _backgroundChargingFlushWifiOnly = MutableStateFlow(DEFAULT_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY)
+    val backgroundChargingFlushWifiOnly: StateFlow<Boolean> = _backgroundChargingFlushWifiOnly.asStateFlow()
 
     private val settingsIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -2310,6 +2322,14 @@ object AppSettingsManager {
                 KEY_TTS_VOLUME_BOOST_ENABLED,
                 DEFAULT_TTS_VOLUME_BOOST_ENABLED
             )
+            _backgroundChargingFlushEnabled.value = sp.getBoolean(
+                KEY_BACKGROUND_CHARGING_FLUSH_ENABLED,
+                DEFAULT_BACKGROUND_CHARGING_FLUSH_ENABLED
+            )
+            _backgroundChargingFlushWifiOnly.value = sp.getBoolean(
+                KEY_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY,
+                DEFAULT_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY
+            )
             com.example.voice.AudioStateMediator.setTtsVolumeBoostEnabled(
                 enabled = _ttsVolumeBoostEnabled.value,
                 source = "settings_init"
@@ -3227,6 +3247,44 @@ object AppSettingsManager {
             runCatching {
                 appCtx.studioSettingsDataStore.edit { preferences ->
                     preferences[ADAPTIVE_SYNC_AUTO_RESET_ERROR_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun isBackgroundChargingFlushEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        return _backgroundChargingFlushEnabled.value
+    }
+
+    fun setBackgroundChargingFlushEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _backgroundChargingFlushEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_BACKGROUND_CHARGING_FLUSH_ENABLED, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[BACKGROUND_CHARGING_FLUSH_ENABLED_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun isBackgroundChargingFlushWifiOnly(context: Context): Boolean {
+        ensureInitialized(context)
+        return _backgroundChargingFlushWifiOnly.value
+    }
+
+    fun setBackgroundChargingFlushWifiOnly(context: Context, wifiOnly: Boolean) {
+        ensureInitialized(context)
+        _backgroundChargingFlushWifiOnly.value = wifiOnly
+        prefs(context).edit().putBoolean(KEY_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY, wifiOnly).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[BACKGROUND_CHARGING_FLUSH_WIFI_ONLY_PREF] = wifiOnly
                 }
             }
         }

@@ -5,7 +5,9 @@ import com.example.R
 import com.example.data.firebase.FirestoreChatDoc
 import com.example.data.firebase.FirestoreKeywordDictionaryRuleDoc
 import com.example.data.firebase.FirestoreMessageDoc
+import com.example.data.firebase.FirestoreVoiceSessionSnapshotDoc
 import com.example.data.firebase.FirestoreWakeWordDoc
+import com.example.data.firebase.LocalVoiceSessionSnapshot
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
 import com.example.voice.KeywordDictionaryRule
@@ -51,6 +53,7 @@ class FirebaseSyncRepository(
     private fun messagesPath(userId: String) = "users/$userId/messages"
     private fun wakeWordsPath(userId: String) = "users/$userId/wake_words"
     private fun keywordDictionaryPath(userId: String) = "users/$userId/keyword_dictionary"
+    private fun voiceSessionSnapshotsPath(userId: String) = "users/$userId/voice_session_snapshots"
 
     private suspend inline fun <T> trackFirestoreOp(
         operation: String,
@@ -559,6 +562,60 @@ class FirebaseSyncRepository(
             throw e
         } catch (e: Exception) {
             throw handleFirestoreError(e, OperationType.DELETE, path)
+        }
+    }
+
+    // =========================================================================
+    // Per-Device Voice Session Snapshots (/users/{userId}/voice_session_snapshots/{hardwareKey})
+    // =========================================================================
+
+    suspend fun upsertVoiceSessionSnapshot(
+        userId: String,
+        snapshot: LocalVoiceSessionSnapshot
+    ): Result<String> {
+        if (userId.isBlank()) {
+            return Result.failure(IllegalStateException("Authenticated userId is required to flush voice session snapshot"))
+        }
+        val doc = FirestoreVoiceSessionSnapshotDoc.fromLocalSnapshot(userId, snapshot)
+        val docId = doc.hardwareKey
+        val path = "${voiceSessionSnapshotsPath(userId)}/$docId"
+        return try {
+            val writeMap = doc.toWriteMap(userId)
+            trackFirestoreOp("UPSERT_VOICE_SESSION_SNAPSHOT", path) {
+                firestore.document(path).set(writeMap).await()
+            }
+            Result.success(docId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val handled = handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(handled)
+        }
+    }
+
+    suspend fun getVoiceSessionSnapshot(
+        userId: String,
+        hardwareKey: String
+    ): FirestoreVoiceSessionSnapshotDoc? {
+        if (userId.isBlank()) return null
+        val safeKey = FirestoreVoiceSessionSnapshotDoc.normalizeHardwareKey(hardwareKey)
+        val path = "${voiceSessionSnapshotsPath(userId)}/$safeKey"
+        return try {
+            trackFirestoreOp("GET_VOICE_SESSION_SNAPSHOT", path, PacketFlowDirection.FIRESTORE_TO_BRIDGE) {
+                val snap = firestore.document(path).get().await()
+                if (snap.exists()) {
+                    snap.toObject(
+                        FirestoreVoiceSessionSnapshotDoc::class.java,
+                        com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                } else {
+                    null
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw handleFirestoreError(e, OperationType.GET, path)
         }
     }
 

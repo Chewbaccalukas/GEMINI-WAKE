@@ -530,6 +530,77 @@
         "lastTriggeredAtMs", "createdAtMs", "updatedAtMs", "isDeleted",
         "createdAt", "updatedAt"
       ]
+    },
+    "VoiceSessionSnapshotDoc": {
+      "title": "VoiceSessionSnapshotDoc",
+      "description": "Per-device voice session state and acoustic telemetry snapshot flushed automatically while charging.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Google user UID owning this voice session snapshot." },
+        "hardwareKey": { "type": "string", "enum": ["SAMSUNG_SM_N981U", "LENOVO_TB336FU", "GENERAL_ANDROID"] },
+        "deviceLabel": { "type": "string" },
+        "voiceSessionState": { "type": "string", "enum": ["IDLE", "LISTENING", "PROCESSING_TTS"] },
+        "voiceActivityState": { "type": "string", "enum": ["IDLE", "LISTENING", "DICTATING", "PROCESSING", "RECONNECTING"] },
+        "recoveryPhase": { "type": "string", "enum": ["HEALTHY", "RECOVERING", "SETTLED_IDLE"] },
+        "totalAutoResets": { "type": "integer" },
+        "activeWakeTargetChatId": { "type": "integer" },
+        "activeWakePhrase": { "type": "string" },
+        "activeAcousticSlot": { "type": "string", "enum": ["GENERAL", "AUTO_QUIET", "AUTO_NOISY", "DEVELOPER"] },
+        "batteryPercent": { "type": "integer" },
+        "charging": { "type": "boolean" },
+        "capturedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "hardwareKey", "deviceLabel", "voiceSessionState", "voiceActivityState",
+        "recoveryPhase", "totalAutoResets", "activeWakeTargetChatId", "activeWakePhrase",
+        "activeAcousticSlot", "batteryPercent", "charging", "capturedAtMs", "updatedAt"
+      ]
+    },
+    "HandoffSessionDoc": {
+      "title": "HandoffSessionDoc",
+      "description": "Per-device cross-screen session handoff state with AES-256-GCM encrypted draft for Note 20 5G and Lenovo IdeaTab Gen 2 continuity.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Google user UID owning this handoff session." },
+        "hardwareKey": { "type": "string", "enum": ["SAMSUNG_SM_N981U", "LENOVO_TB336FU", "GENERAL_ANDROID"] },
+        "deviceLabel": { "type": "string" },
+        "activeChatId": { "type": "integer" },
+        "activeChatTitle": { "type": "string" },
+        "scrollMessageIndex": { "type": "integer" },
+        "activeAcousticSlot": { "type": "string", "enum": ["GENERAL", "AUTO_QUIET", "AUTO_NOISY", "DEVELOPER"] },
+        "encryptedDraftB64": { "type": "string", "description": "AES-256-GCM encrypted composer draft (empty string when no draft)." },
+        "draftIvB64": { "type": "string", "description": "12-byte GCM IV in Base64 (empty string when no draft)." },
+        "stagedChipCount": { "type": "integer" },
+        "capturedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "userId", "hardwareKey", "deviceLabel", "activeChatId", "activeChatTitle",
+        "scrollMessageIndex", "activeAcousticSlot", "encryptedDraftB64", "draftIvB64",
+        "stagedChipCount", "capturedAtMs", "updatedAt"
+      ]
+    },
+    "E2eeClipboardDoc": {
+      "title": "E2eeClipboardDoc",
+      "description": "End-to-end encrypted Universal Clipboard item synced across Samsung Galaxy Note 20 5G and Lenovo IdeaTab Gen 2.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Google user UID owning this clipboard item." },
+        "clipId": { "type": "string" },
+        "sourceHardwareKey": { "type": "string", "enum": ["SAMSUNG_SM_N981U", "LENOVO_TB336FU", "GENERAL_ANDROID"] },
+        "clipKind": { "type": "string", "enum": ["TEXT", "STAGED_CHIP", "DICTATION_DRAFT", "CODE_SNIPPET"] },
+        "previewLabel": { "type": "string", "description": "Non-sensitive type and length label." },
+        "ivB64": { "type": "string" },
+        "cipherB64": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "userId", "clipId", "sourceHardwareKey", "clipKind", "previewLabel",
+        "ivB64", "cipherB64", "createdAtMs", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -622,6 +693,24 @@
         "$ref": "#/entities/KeywordDictionaryRuleDoc"
       },
       "description": "Per-user synchronized spoken keyword dictionary trigger rules with timestamp conflict resolution."
+    },
+    "/users/{userId}/voice_session_snapshots/{hardwareKey}": {
+      "schema": {
+        "$ref": "#/entities/VoiceSessionSnapshotDoc"
+      },
+      "description": "Per-user, per-device Voice Session telemetry snapshots flushed by Background Charging Flush WorkManager."
+    },
+    "/users/{userId}/handoff_sessions/{hardwareKey}": {
+      "schema": {
+        "$ref": "#/entities/HandoffSessionDoc"
+      },
+      "description": "Per-user, per-device live session handoff documents with E2EE drafts."
+    },
+    "/users/{userId}/e2ee_clipboard/{clipId}": {
+      "schema": {
+        "$ref": "#/entities/E2eeClipboardDoc"
+      },
+      "description": "Per-user E2EE Universal Clipboard items shared across Note 20 5G and IdeaTab Gen 2."
     }
   }
 }

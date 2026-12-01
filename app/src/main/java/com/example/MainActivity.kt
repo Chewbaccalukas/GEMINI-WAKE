@@ -89,6 +89,8 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Workspaces
+import androidx.compose.material3.minimumInteractiveComponentSize
 import kotlinx.coroutines.launch
 import com.example.importer.FileProcessingService
 import com.example.ui.components.AudioPermissionRationaleDialog
@@ -414,6 +416,17 @@ class MainActivity : FragmentActivity() {
                                 this@MainActivity.applicationContext
                             )
                         }
+                        runCatching {
+                            com.example.stylus.StylusAndCommandPaletteEngine.ensureInitialized(
+                                this@MainActivity.applicationContext
+                            )
+                            com.example.workbench.VoiceMacroEngine.loadMacros(
+                                this@MainActivity.applicationContext
+                            )
+                            com.example.workbench.SyncConflictResolverEngine.loadConflicts(
+                                this@MainActivity.applicationContext
+                            )
+                        }
                     }
                     if (currentUser == null) {
                         runCatching { GoogleAuthManager.attemptAutoSignIn(this@MainActivity) }
@@ -437,6 +450,12 @@ class MainActivity : FragmentActivity() {
                         runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull() == null
                     ) {
                         viewModel.onAuthStateChanged(null)
+                    }
+                    runCatching {
+                        com.example.continuity.ContinuityAndClipboardManager.startRealtimeObservers(
+                            context = this@MainActivity.applicationContext,
+                            userId = verifiedUser?.uid
+                        )
                     }
                     runCatching {
                         com.example.profile.HardwareProfileOptimizerAndSyncManager.runInstallOrLoginSyncCheckup(
@@ -652,6 +671,26 @@ class MainActivity : FragmentActivity() {
                                                     }
                                                 )
                                                 com.example.ui.components.GlobalAdaptiveSyncLowPowerBanner()
+                                                val remoteHandoffDoc by com.example.continuity.ContinuityAndClipboardManager
+                                                    .remoteHandoffSession
+                                                    .collectAsStateWithLifecycle()
+                                                if (remoteHandoffDoc != null) {
+                                                    com.example.ui.workbench.CrossDeviceContinuityBanner(
+                                                        handoffDoc = remoteHandoffDoc,
+                                                        onResumeHandoff = { doc, decryptedDraft ->
+                                                            if (doc.activeChatId > 0L) {
+                                                                viewModel.openChat(doc.activeChatId)
+                                                            }
+                                                            if (decryptedDraft.isNotBlank()) {
+                                                                viewModel.setPendingComposerPrefillText(decryptedDraft)
+                                                            }
+                                                            com.example.continuity.ContinuityAndClipboardManager.dismissRemoteHandoffBanner()
+                                                        },
+                                                        onDismiss = {
+                                                            com.example.continuity.ContinuityAndClipboardManager.dismissRemoteHandoffBanner()
+                                                        }
+                                                    )
+                                                }
                                                 if (currentScreen is Screen.Home) {
                                                     val authUiAtRoot by GoogleAuthManager.authUiState.collectAsStateWithLifecycle()
                                                     val isPermGateOpenAtRoot by viewModel.isPermissionGateDialogVisible.collectAsStateWithLifecycle()
@@ -690,56 +729,98 @@ class MainActivity : FragmentActivity() {
                                                     )
                                                 }
                                             }
-                                            androidx.compose.foundation.layout.Box(
+                                            val isDualPaneSplitEnabled by com.example.stylus.StylusAndCommandPaletteEngine
+                                                .isIdeaTabDualPaneEnabled
+                                                .collectAsStateWithLifecycle()
+                                            val showIdeaTabSplitPane = useTabletNavigationRail &&
+                                                isDualPaneSplitEnabled &&
+                                                (currentScreen is Screen.Home || currentScreen is Screen.Chat)
+                                            androidx.compose.foundation.layout.Row(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .fillMaxSize()
                                             ) {
-                                                MainApp(
-                                                    viewModel = viewModel,
-                                                    authViewModel = authViewModel,
-                                                    wakeWordViewModelProvider = { wakeWordViewModel },
-                                                    sessionStatisticsViewModel = if (isFirstFrameRendered) sessionStatisticsViewModel else null,
-                                                    nexusWorkspaceViewModel = nexusWorkspaceViewModel,
-                                                    isFirstFrameRendered = isFirstFrameRendered,
-                                                    currentScreen = currentScreen,
-                                                    onNavigate = { target ->
-                                                        viewModel.navigateToScreen(target)
-                                                    },
-                                                    incomingSharedText = incomingSharedText.value,
-                                                    incomingExternalWebUrl = incomingExternalWebUrl.value,
-                                                    incomingOpenBackupExport = incomingOpenBackupExport.value,
-                                                    onClearIncomingSharedText = { incomingSharedText.value = null },
-                                                    onClearIncomingExternalWebUrl = { incomingExternalWebUrl.value = null },
-                                                    onClearIncomingOpenBackupExport = { incomingOpenBackupExport.value = false },
-                                                    renderGlobalOverlaysInMainApp = false,
-                                                    externalPowerExitRequest = requestPowerExitFromSidePanel,
-                                                    onConsumeExternalPowerExitRequest = { requestPowerExitFromSidePanel = false }
-                                                )
-
-                                                if (isFirstFrameRendered && (currentScreen is Screen.Home || currentScreen is Screen.Chat)) {
-                                                    com.example.nexus.ui.NexusQuickAccessBarHost(
-                                                        mainViewModel = viewModel,
-                                                        nexusViewModel = nexusWorkspaceViewModel,
+                                                androidx.compose.foundation.layout.Box(
+                                                    modifier = Modifier
+                                                        .weight(if (showIdeaTabSplitPane) 0.58f else 1f)
+                                                        .fillMaxSize()
+                                                ) {
+                                                    MainApp(
+                                                        viewModel = viewModel,
+                                                        authViewModel = authViewModel,
+                                                        wakeWordViewModelProvider = { wakeWordViewModel },
+                                                        sessionStatisticsViewModel = if (isFirstFrameRendered) sessionStatisticsViewModel else null,
+                                                        nexusWorkspaceViewModel = nexusWorkspaceViewModel,
+                                                        isFirstFrameRendered = isFirstFrameRendered,
                                                         currentScreen = currentScreen,
-                                                        effectiveTheme = effectiveTheme
-                                                    )
-                                                    com.example.nexus.ui.NexusWorkspaceOverlay(
-                                                        nexusViewModel = nexusWorkspaceViewModel,
-                                                        speechCoordinator = viewModel.speechRecognitionCoordinator,
-                                                        mainViewModel = viewModel
-                                                    )
-                                                }
-                                                if (isFirstFrameRendered) {
-                                                    val timedWakeCueState by viewModel.timedWakeCueCardState.collectAsStateWithLifecycle()
-                                                    com.example.ui.components.TimedWakeUpCueCardHost(
-                                                        cueState = timedWakeCueState,
-                                                        onSelectQuickAction = { action ->
-                                                            viewModel.executeTimedWakeCueQuickAction(action)
+                                                        onNavigate = { target ->
+                                                            viewModel.navigateToScreen(target)
                                                         },
-                                                        onDismiss = {
-                                                            com.example.profile.AcousticProfileVaultManager.dismissTimedWakeCueCard()
+                                                        incomingSharedText = incomingSharedText.value,
+                                                        incomingExternalWebUrl = incomingExternalWebUrl.value,
+                                                        incomingOpenBackupExport = incomingOpenBackupExport.value,
+                                                        onClearIncomingSharedText = { incomingSharedText.value = null },
+                                                        onClearIncomingExternalWebUrl = { incomingExternalWebUrl.value = null },
+                                                        onClearIncomingOpenBackupExport = { incomingOpenBackupExport.value = false },
+                                                        renderGlobalOverlaysInMainApp = false,
+                                                        externalPowerExitRequest = requestPowerExitFromSidePanel,
+                                                        onConsumeExternalPowerExitRequest = { requestPowerExitFromSidePanel = false }
+                                                    )
+
+                                                    if (isFirstFrameRendered && (currentScreen is Screen.Home || currentScreen is Screen.Chat)) {
+                                                        com.example.nexus.ui.NexusQuickAccessBarHost(
+                                                            mainViewModel = viewModel,
+                                                            nexusViewModel = nexusWorkspaceViewModel,
+                                                            currentScreen = currentScreen,
+                                                            effectiveTheme = effectiveTheme
+                                                        )
+                                                        if (!showIdeaTabSplitPane) {
+                                                            com.example.nexus.ui.NexusWorkspaceOverlay(
+                                                                nexusViewModel = nexusWorkspaceViewModel,
+                                                                speechCoordinator = viewModel.speechRecognitionCoordinator,
+                                                                mainViewModel = viewModel
+                                                            )
                                                         }
+                                                        androidx.compose.material3.SmallFloatingActionButton(
+                                                            onClick = { com.example.ui.workbench.WorkbenchOverlayController.openHubSheet() },
+                                                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier
+                                                                .align(Alignment.BottomEnd)
+                                                                .navigationBarsPadding()
+                                                                .padding(end = 14.dp, bottom = 92.dp)
+                                                                .minimumInteractiveComponentSize()
+                                                                .testTag("workbench_hub_fab_pill")
+                                                        ) {
+                                                            androidx.compose.material3.Icon(
+                                                                imageVector = Icons.Default.Workspaces,
+                                                                contentDescription = "Open Workbench 5-Pillar Hub"
+                                                            )
+                                                        }
+                                                    }
+                                                    if (isFirstFrameRendered) {
+                                                        val timedWakeCueState by viewModel.timedWakeCueCardState.collectAsStateWithLifecycle()
+                                                        com.example.ui.components.TimedWakeUpCueCardHost(
+                                                            cueState = timedWakeCueState,
+                                                            onSelectQuickAction = { action ->
+                                                                viewModel.executeTimedWakeCueQuickAction(action)
+                                                            },
+                                                            onDismiss = {
+                                                                com.example.profile.AcousticProfileVaultManager.dismissTimedWakeCueCard()
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                                if (showIdeaTabSplitPane) {
+                                                    com.example.ui.workbench.IdeaTabDualPaneNexusPane(
+                                                        nexusViewModel = nexusWorkspaceViewModel,
+                                                        onCloseSplit = {
+                                                            com.example.stylus.StylusAndCommandPaletteEngine.setIdeaTabDualPaneEnabled(
+                                                                this@MainActivity.applicationContext,
+                                                                false
+                                                            )
+                                                        },
+                                                        modifier = Modifier.weight(0.42f)
                                                     )
                                                 }
                                             }
@@ -775,8 +856,13 @@ class MainActivity : FragmentActivity() {
                                             )
                                     )
                                     LaunchedEffect(Unit) {
-                                        com.example.util.RoomFirestoreSyncStatusMonitor.ensureStarted(
-                                            this@MainActivity.applicationContext
+                                        val appCtx = this@MainActivity.applicationContext
+                                        com.example.data.firebase.VoiceSessionSnapshotStore.bindContext(appCtx)
+                                        com.example.util.RoomFirestoreSyncStatusMonitor.ensureStarted(appCtx)
+                                        com.example.sync.BackgroundChargingFlushWorker.ensureScheduled(
+                                            context = appCtx,
+                                            triggerImmediateWhenPending = true,
+                                            reason = "app_launch"
                                         )
                                     }
                                     LaunchedEffect(
@@ -826,6 +912,188 @@ class MainActivity : FragmentActivity() {
                                             },
                                             onDismissClose = {
                                                 com.example.voice.SensitivityCalibrationWizardEngine.cancelAndClose()
+                                            }
+                                        )
+
+                                        val isHubOpen by com.example.ui.workbench.WorkbenchOverlayController.isHubSheetOpen.collectAsStateWithLifecycle()
+                                        val isLiveVisionOpen by com.example.ui.workbench.WorkbenchOverlayController.isLiveVisionOpen.collectAsStateWithLifecycle()
+                                        val isBriefingOpen by com.example.ui.workbench.WorkbenchOverlayController.isBriefingOpen.collectAsStateWithLifecycle()
+                                        val isClipboardOpen by com.example.ui.workbench.WorkbenchOverlayController.isClipboardOpen.collectAsStateWithLifecycle()
+                                        val isMacrosOpen by com.example.ui.workbench.WorkbenchOverlayController.isMacrosAndConflictsOpen.collectAsStateWithLifecycle()
+                                        val isInkOpen by com.example.stylus.StylusAndCommandPaletteEngine.isInkCanvasOpen.collectAsStateWithLifecycle()
+                                        val isPaletteOpen by com.example.stylus.StylusAndCommandPaletteEngine.isCommandPaletteOpen.collectAsStateWithLifecycle()
+                                        val paletteRagDefault by com.example.ui.workbench.WorkbenchOverlayController.commandPaletteRagDefault.collectAsStateWithLifecycle()
+                                        val pendingSharePayload by com.example.ui.workbench.WorkbenchOverlayController.pendingSharePayload.collectAsStateWithLifecycle()
+                                        val allWorkbenchChats by viewModel.allChats.collectAsStateWithLifecycle()
+                                        val allNexusFiles by nexusWorkspaceViewModel.workspaceFiles.collectAsStateWithLifecycle()
+                                        val allWorkbenchMacros by com.example.workbench.VoiceMacroEngine.macros.collectAsStateWithLifecycle()
+                                        val dualPaneActive by com.example.stylus.StylusAndCommandPaletteEngine.isIdeaTabDualPaneEnabled.collectAsStateWithLifecycle()
+
+                                        com.example.ui.workbench.WorkbenchHubLauncherSheet(
+                                            isOpen = isHubOpen,
+                                            onOpenSpotlight = { rag ->
+                                                com.example.ui.workbench.WorkbenchOverlayController.setCommandPaletteRagDefault(rag)
+                                                com.example.stylus.StylusAndCommandPaletteEngine.openCommandPalette()
+                                            },
+                                            onOpenInkCanvas = {
+                                                com.example.stylus.StylusAndCommandPaletteEngine.openInkCanvas()
+                                            },
+                                            onToggleDualPane = {
+                                                com.example.stylus.StylusAndCommandPaletteEngine.toggleIdeaTabDualPane(
+                                                    this@MainActivity.applicationContext
+                                                )
+                                            },
+                                            onDismiss = {
+                                                com.example.ui.workbench.WorkbenchOverlayController.closeHubSheet()
+                                            }
+                                        )
+
+                                        if (isClipboardOpen) {
+                                            com.example.ui.workbench.E2eeUniversalClipboardSheet(
+                                                activeChatId = currentChat?.id,
+                                                activeChatTitle = currentChat?.title.orEmpty(),
+                                                onInsertIntoComposer = { plain ->
+                                                    viewModel.setPendingComposerPrefillText(plain)
+                                                },
+                                                onDismiss = {
+                                                    com.example.ui.workbench.WorkbenchOverlayController.closeClipboard()
+                                                }
+                                            )
+                                        }
+
+                                        com.example.ui.workbench.WorkspaceBriefingModalSheet(
+                                            isOpen = isBriefingOpen,
+                                            onDismiss = {
+                                                com.example.ui.workbench.WorkbenchOverlayController.closeBriefing()
+                                            }
+                                        )
+
+                                        com.example.ui.workbench.VoiceMacrosAndConflictSheet(
+                                            isOpen = isMacrosOpen,
+                                            onDismiss = {
+                                                com.example.ui.workbench.WorkbenchOverlayController.closeMacrosAndConflicts()
+                                            }
+                                        )
+
+                                        com.example.ui.workbench.ShareToGemiRoutingSheet(
+                                            payload = pendingSharePayload,
+                                            chats = allWorkbenchChats,
+                                            onRouteToChat = { targetId, share ->
+                                                if (targetId != null && targetId > 0L) {
+                                                    viewModel.openChat(targetId)
+                                                }
+                                                if (share.textOrUrl.isNotBlank()) {
+                                                    viewModel.setPendingComposerPrefillText(share.textOrUrl)
+                                                }
+                                                share.streamUris.forEach { uri ->
+                                                    if (share.mimeType.startsWith("image/")) {
+                                                        viewModel.stageImage(uri)
+                                                    } else {
+                                                        handlePickedFileUri(
+                                                            uri = uri,
+                                                            targetChatId = targetId ?: viewModel.currentChatId.value,
+                                                            action = FileProcessingService.ACTION_PROCESS_FILE_IMPORT
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onDismiss = {
+                                                com.example.ui.workbench.WorkbenchOverlayController.stageIncomingShare(null)
+                                            }
+                                        )
+
+                                        com.example.ui.workbench.CommandPaletteAndRagDialog(
+                                            isOpen = isPaletteOpen,
+                                            initialRagMode = paletteRagDefault,
+                                            chats = allWorkbenchChats,
+                                            nexusFiles = allNexusFiles,
+                                            macroTitlesAndIds = allWorkbenchMacros.map { it.id to it.title },
+                                            isDualPaneActive = dualPaneActive,
+                                            onExecuteEntry = { entry ->
+                                                com.example.stylus.StylusAndCommandPaletteEngine.closeCommandPalette()
+                                                when (entry.kind) {
+                                                    com.example.stylus.CommandPaletteActionKind.OPEN_CHAT -> {
+                                                        entry.targetChatId?.let { viewModel.openChat(it) }
+                                                    }
+                                                    com.example.stylus.CommandPaletteActionKind.OPEN_NEXUS_FILE -> {
+                                                        allNexusFiles.firstOrNull { it.id == entry.targetNexusFileId }?.let { file ->
+                                                            nexusWorkspaceViewModel.selectFile(file)
+                                                            nexusWorkspaceViewModel.setPosture(
+                                                                com.example.nexus.ui.NexusOverlayPosture.SWIPE_SHEET_HALF
+                                                            )
+                                                        }
+                                                    }
+                                                    com.example.stylus.CommandPaletteActionKind.RUN_MACRO -> {
+                                                        entry.targetMacroId?.let { macroId ->
+                                                            com.example.workbench.VoiceMacroEngine.runMacroAsync(
+                                                                this@MainActivity.applicationContext,
+                                                                macroId,
+                                                                speakCompletion = true
+                                                            )
+                                                            com.example.ui.workbench.WorkbenchOverlayController.openMacrosAndConflicts()
+                                                        }
+                                                    }
+                                                    com.example.stylus.CommandPaletteActionKind.WORKBENCH_TOOL,
+                                                    com.example.stylus.CommandPaletteActionKind.NAVIGATION -> {
+                                                        when (entry.toolKey) {
+                                                            "LIVE_STUDIO" -> com.example.ui.workbench.WorkbenchOverlayController.openLiveVision()
+                                                            "WORKSPACE_BRIEFING" -> com.example.ui.workbench.WorkbenchOverlayController.openBriefing()
+                                                            "SEMANTIC_RAG" -> {
+                                                                com.example.ui.workbench.WorkbenchOverlayController.setCommandPaletteRagDefault(true)
+                                                                com.example.stylus.StylusAndCommandPaletteEngine.openCommandPalette()
+                                                            }
+                                                            "INK_CANVAS" -> com.example.stylus.StylusAndCommandPaletteEngine.openInkCanvas()
+                                                            "E2EE_CLIPBOARD" -> com.example.ui.workbench.WorkbenchOverlayController.openClipboard()
+                                                            "VOICE_MACROS", "CONFLICT_RESOLVER" ->
+                                                                com.example.ui.workbench.WorkbenchOverlayController.openMacrosAndConflicts()
+                                                            "TOGGLE_DUAL_PANE" ->
+                                                                com.example.stylus.StylusAndCommandPaletteEngine.toggleIdeaTabDualPane(
+                                                                    this@MainActivity.applicationContext
+                                                                )
+                                                            "NAV_SETTINGS" -> viewModel.navigateToScreen(Screen.Settings)
+                                                            "NAV_WAKE" -> viewModel.navigateToScreen(Screen.WakeWordSettings)
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            onOpenCitationHit = { hit ->
+                                                com.example.stylus.StylusAndCommandPaletteEngine.closeCommandPalette()
+                                                if (hit.chatId != null && hit.chatId > 0L) {
+                                                    viewModel.openChat(hit.chatId)
+                                                } else if (!hit.nexusFileId.isNullOrBlank()) {
+                                                    allNexusFiles.firstOrNull { it.id == hit.nexusFileId }?.let { file ->
+                                                        nexusWorkspaceViewModel.selectFile(file)
+                                                        nexusWorkspaceViewModel.setPosture(
+                                                            com.example.nexus.ui.NexusOverlayPosture.SWIPE_SHEET_HALF
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onDismiss = {
+                                                com.example.stylus.StylusAndCommandPaletteEngine.closeCommandPalette()
+                                            }
+                                        )
+
+                                        com.example.ui.workbench.StylusInkToPromptModal(
+                                            isOpen = isInkOpen,
+                                            onAttachSketchUri = { uri, caption ->
+                                                viewModel.stageImage(uri)
+                                                if (caption.isNotBlank()) {
+                                                    viewModel.setPendingComposerPrefillText(caption)
+                                                }
+                                            },
+                                            onClose = {
+                                                com.example.stylus.StylusAndCommandPaletteEngine.closeInkCanvas()
+                                            }
+                                        )
+
+                                        com.example.ui.workbench.GeminiLiveVisionStudioModal(
+                                            isOpen = isLiveVisionOpen,
+                                            onRequestSpeechDictation = { onSpoken ->
+                                                viewModel.startVoiceToTextInput(onSpoken)
+                                            },
+                                            onClose = {
+                                                com.example.ui.workbench.WorkbenchOverlayController.closeLiveVision()
                                             }
                                         )
                                     }
@@ -952,6 +1220,15 @@ class MainActivity : FragmentActivity() {
             return true
         }
         when (keyCode) {
+            android.view.KeyEvent.KEYCODE_K -> {
+                if (event?.isCtrlPressed == true || event?.isMetaPressed == true) {
+                    com.example.ui.workbench.WorkbenchOverlayController.setCommandPaletteRagDefault(
+                        event.isShiftPressed
+                    )
+                    com.example.stylus.StylusAndCommandPaletteEngine.toggleCommandPalette()
+                    return true
+                }
+            }
             android.view.KeyEvent.KEYCODE_MEDIA_PLAY,
             android.view.KeyEvent.KEYCODE_MEDIA_PAUSE,
             android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
@@ -1018,6 +1295,7 @@ class MainActivity : FragmentActivity() {
         if (intent.getBooleanExtra("com.example.extra.INCOMING_INTENT_CONSUMED", false)) return false
         val action = intent.action
         if (action == android.content.Intent.ACTION_SEND ||
+            action == android.content.Intent.ACTION_SEND_MULTIPLE ||
             action == android.content.Intent.ACTION_PROCESS_TEXT ||
             action == android.content.Intent.ACTION_ASSIST ||
             action == android.content.Intent.ACTION_VOICE_COMMAND ||
@@ -1030,6 +1308,7 @@ class MainActivity : FragmentActivity() {
             extras.getBoolean(com.example.util.ReplyNotificationHelper.EXTRA_VOICE_HEALTH_RETRY_LISTENING, false) ||
             extras.getBoolean(com.example.util.ReplyNotificationHelper.EXTRA_OPEN_VOICE_DIAGNOSTICS, false) ||
             extras.getBoolean(com.example.voice.HardwareShortcutManager.EXTRA_HARDWARE_SHORTCUT_CAPTURE, false) ||
+            !extras.getString(com.example.widget.QuickVoiceWidgetProvider.EXTRA_QUICK_WIDGET_MODE).isNullOrBlank() ||
             extras.getLong(com.example.heartbeat.HeartbeatAlarmReceiver.EXTRA_TARGET_CHAT_ID, -1L) != -1L ||
             extras.getLong(com.example.reminder.ContextualReminderManager.EXTRA_REMINDER_CHAT_ID, -1L) != -1L ||
             extras.getLong(WakeWordVoiceService.EXTRA_WAKE_TARGET_CHAT_ID, -1L) != -1L ||
@@ -1067,6 +1346,9 @@ class MainActivity : FragmentActivity() {
             com.example.voice.HardwareShortcutManager.EXTRA_HARDWARE_SHORTCUT_CAPTURE,
             false
         )
+        val quickWidgetMode = intent.getStringExtra(
+            com.example.widget.QuickVoiceWidgetProvider.EXTRA_QUICK_WIDGET_MODE
+        )
         val isAssistOrVoiceIntent =
             intent.action == android.content.Intent.ACTION_ASSIST ||
                 intent.action == android.content.Intent.ACTION_VOICE_COMMAND
@@ -1080,6 +1362,7 @@ class MainActivity : FragmentActivity() {
             retryVoiceHealthListening ||
             openVoiceHealthDiagnostics ||
             hardwareShortcutCapture ||
+            !quickWidgetMode.isNullOrBlank() ||
             isAssistOrVoiceIntent ||
             targetChatId != -1L ||
             reminderChatId != -1L ||
@@ -1087,11 +1370,27 @@ class MainActivity : FragmentActivity() {
             !wakeMatchedPhrase.isNullOrBlank() ||
             !wakeInitialQuery.isNullOrBlank() ||
             intent.action == android.content.Intent.ACTION_SEND ||
+            intent.action == android.content.Intent.ACTION_SEND_MULTIPLE ||
             intent.action == android.content.Intent.ACTION_PROCESS_TEXT ||
             intent.action == com.example.coupler.GeminiCouplerBridge.TELLINOR_ACTION_PROJECT_COUPLER ||
             (intent.action == android.content.Intent.ACTION_VIEW && intent.data != null)
         if (isOneShotPayload) {
             intent.putExtra("com.example.extra.INCOMING_INTENT_CONSUMED", true)
+        }
+        if (!quickWidgetMode.isNullOrBlank()) {
+            when (quickWidgetMode) {
+                com.example.widget.QuickVoiceWidgetProvider.MODE_LIVE_VISION -> {
+                    com.example.ui.workbench.WorkbenchOverlayController.openLiveVision()
+                }
+                com.example.widget.QuickVoiceWidgetProvider.MODE_HANDS_FREE -> {
+                    viewModel.toggleHandsFreeVoice(true)
+                }
+                com.example.widget.QuickVoiceWidgetProvider.MODE_INSTANT_DICTATE -> {
+                    WakeWordVoiceService.startServiceSafely(this, WakeWordVoiceService.ACTION_START_VOICE_SERVICE)
+                    viewModel.onUserTappedInChatMicButton()
+                }
+            }
+            return
         }
         if (hardwareShortcutCapture || (isAssistOrVoiceIntent && com.example.voice.HardwareShortcutManager.getConfig(this).assistIntentEnabled)) {
             val sourceLabel = if (hardwareShortcutCapture) {
@@ -1169,7 +1468,22 @@ class MainActivity : FragmentActivity() {
             restorePersistedChatNavigationIfNeeded()
         }
 
-        if (intent.action == android.content.Intent.ACTION_SEND ||
+        if (intent.action == android.content.Intent.ACTION_SEND_MULTIPLE) {
+            @Suppress("DEPRECATION")
+            val multiUris = intent.getParcelableArrayListExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM)
+                ?.filterNotNull()
+                .orEmpty()
+            val textExtra = intent.getStringExtra(android.content.Intent.EXTRA_TEXT).orEmpty()
+            if (multiUris.isNotEmpty() || textExtra.isNotBlank()) {
+                com.example.ui.workbench.WorkbenchOverlayController.stageIncomingShare(
+                    com.example.ui.workbench.IncomingWorkbenchSharePayload(
+                        textOrUrl = textExtra,
+                        streamUris = multiUris,
+                        mimeType = intent.type ?: "image/*"
+                    )
+                )
+            }
+        } else if (intent.action == android.content.Intent.ACTION_SEND ||
             intent.action == android.content.Intent.ACTION_PROCESS_TEXT ||
             intent.action == com.example.coupler.GeminiCouplerBridge.TELLINOR_ACTION_PROJECT_COUPLER
         ) {
@@ -1200,6 +1514,7 @@ class MainActivity : FragmentActivity() {
                 return
             }
             if (intent.type?.startsWith("text/") == true || !sharedTextPayload.isNullOrBlank()) {
+                @Suppress("DEPRECATION")
                 val sharedUri = intent.getParcelableExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM)
                 if (sharedUri != null) {
                     handlePickedFileUri(
@@ -1218,12 +1533,26 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             } else if (intent.type?.startsWith("image/") == true) {
+                @Suppress("DEPRECATION")
                 val imageUri = intent.getParcelableExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM)
                 if (imageUri != null) {
                     viewModel.stageImage(imageUri)
                     Toast.makeText(this, "Incoming screenshot staged for Coupler!", Toast.LENGTH_SHORT).show()
                 }
+            } else if (intent.type == "application/pdf") {
+                @Suppress("DEPRECATION")
+                val pdfUri = intent.getParcelableExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM)
+                if (pdfUri != null) {
+                    com.example.ui.workbench.WorkbenchOverlayController.stageIncomingShare(
+                        com.example.ui.workbench.IncomingWorkbenchSharePayload(
+                            textOrUrl = sharedTextPayload.orEmpty(),
+                            streamUris = listOf(pdfUri),
+                            mimeType = "application/pdf"
+                        )
+                    )
+                }
             } else {
+                @Suppress("DEPRECATION")
                 val streamUri = intent.getParcelableExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM)
                 if (streamUri != null) {
                     handlePickedFileUri(
@@ -1264,6 +1593,12 @@ class MainActivity : FragmentActivity() {
             return com.example.voice.VoiceFsmActionResult.NoOp
         }
         lastStylusFsmGestureAtMs = now
+        if (com.example.stylus.StylusAndCommandPaletteEngine.primaryStylusAction.value ==
+            com.example.stylus.StylusQuickAction.OPEN_INK_CANVAS
+        ) {
+            com.example.stylus.StylusAndCommandPaletteEngine.openInkCanvas()
+            return com.example.voice.VoiceFsmActionResult.NoOp
+        }
         return viewModel.handleVoiceHudGesture(
             gesture = com.example.voice.VoiceFsmGesture.SPEN_BUTTON_OR_STYLUS_HUD,
             onOpenDiagnostics = {

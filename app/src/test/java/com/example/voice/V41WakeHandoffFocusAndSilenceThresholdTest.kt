@@ -103,8 +103,8 @@ class V41WakeHandoffFocusAndSilenceThresholdTest {
     @Test
     fun version41_packageId_andRoomSchema29_areIntact() {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(70, BuildConfig.VERSION_CODE)
-        assertEquals("70.0", BuildConfig.VERSION_NAME)
+        assertEquals(71, BuildConfig.VERSION_CODE)
+        assertEquals("71.0", BuildConfig.VERSION_NAME)
 
         val memDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()

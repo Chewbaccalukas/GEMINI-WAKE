@@ -40,6 +40,7 @@ data class RoomFirestoreSyncStatusSnapshot(
     val isBatteryCharging: Boolean = false,
     val isLowBatterySyncPaused: Boolean = false,
     val isManualLowBatterySyncOverride: Boolean = false,
+    val hasPendingVoiceSnapshot: Boolean = false,
     val statusSummary: String = "Room & Cloud Firestore synchronized"
 )
 
@@ -116,9 +117,10 @@ object RoomFirestoreSyncStatusMonitor {
 
             val powerAndOverrideFlow = combine(
                 com.example.voice.BatterySaverMonitorWorker.batterySaverUiState,
-                AppSettingsManager.manualLowBatterySyncOverride
-            ) { batteryUi, manualOverride ->
-                batteryUi to manualOverride
+                AppSettingsManager.manualLowBatterySyncOverride,
+                com.example.data.firebase.VoiceSessionSnapshotStore.latestSnapshot
+            ) { batteryUi, manualOverride, voiceSnap ->
+                Triple(batteryUi, manualOverride, voiceSnap?.pendingCloudFlush == true)
             }
 
             combine(
@@ -137,9 +139,10 @@ object RoomFirestoreSyncStatusMonitor {
                 val telemetry = args[4] as BridgeAndSyncTelemetrySnapshot
                 val manualFlushing = args[5] as Boolean
                 @Suppress("UNCHECKED_CAST")
-                val powerPair = args[6] as Pair<com.example.voice.WakeBatterySaverUiState, Boolean>
-                val batteryUi = powerPair.first
-                val manualOverride = powerPair.second
+                val powerTriple = args[6] as Triple<com.example.voice.WakeBatterySaverUiState, Boolean, Boolean>
+                val batteryUi = powerTriple.first
+                val manualOverride = powerTriple.second
+                val pendingVoiceSnapshot = powerTriple.third
 
                 val networkConnected = networkState != NetworkConnectionState.OFFLINE
                 val totalPending = counts.total
@@ -147,7 +150,7 @@ object RoomFirestoreSyncStatusMonitor {
                     !wakeSync.lastError.isNullOrBlank()
                 val lowBatteryConstrained = batteryUi.isBelowThresholdUnplugged || batteryUi.isSystemPowerSaveMode
                 val lowBatterySyncPaused = lowBatteryConstrained && !manualOverride
-                val outOfSync = offlineMode || lowBatterySyncPaused || totalPending > 0 || syncError
+                val outOfSync = offlineMode || lowBatterySyncPaused || totalPending > 0 || pendingVoiceSnapshot || syncError
                 val resolvedState = if (outOfSync) {
                     RoomFirestoreSyncState.OUT_OF_SYNC
                 } else {
@@ -159,6 +162,7 @@ object RoomFirestoreSyncStatusMonitor {
                     lowBatteryConstrained && manualOverride -> "Manual low-battery sync override active (${batteryUi.batteryPercent}%)"
                     offlineMode -> "Offline Cache active ($totalPending pending Room changes)"
                     totalPending > 0 -> "$totalPending local Room record(s) awaiting Cloud Firestore sync"
+                    pendingVoiceSnapshot -> "Voice Session snapshot awaiting charging flush to Cloud Firestore"
                     syncError -> wakeSync.lastError ?: "Last Firestore sync encountered an error"
                     !networkConnected -> "Offline • All local changes already synced"
                     else -> "Room & Cloud Firestore synchronized"
@@ -182,11 +186,18 @@ object RoomFirestoreSyncStatusMonitor {
                     isBatteryCharging = batteryUi.isCharging,
                     isLowBatterySyncPaused = lowBatterySyncPaused,
                     isManualLowBatterySyncOverride = manualOverride,
+                    hasPendingVoiceSnapshot = pendingVoiceSnapshot,
                     statusSummary = summary
                 )
             }.collect { snap ->
                 if (!_isTestOverridden.value) {
                     _syncSnapshot.value = snap
+                    if (!snap.isOfflineCacheMode && (snap.totalPendingCount > 0 || snap.hasPendingVoiceSnapshot)) {
+                        com.example.sync.BackgroundChargingFlushWorker.notifyLocalPendingDataChanged(
+                            context = appCtx,
+                            reason = "pending_room_or_voice_queue"
+                        )
+                    }
                     com.example.widget.BatteryAndSyncWidgetProvider.updateAllWidgetsIfBound(appCtx)
                 }
             }

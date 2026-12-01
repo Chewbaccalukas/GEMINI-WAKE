@@ -1,11 +1,11 @@
 {
-  "projectId": "gemi-wake-up-x1",
-  "appId": "1:149575362831:web:23f56282f7bdbe797eb67a",
-  "apiKey": "AIzaSyAIT5ltCbnW8jhgeIgfTv_yLe_CjyZNXnA",
-  "authDomain": "gemi-wake-up-x1.firebaseapp.com",
-  "storageBucket": "gemi-wake-up-x1.firebasestorage.app",
-  "messagingSenderId": "149575362831",
+  "projectId": "gemini-wake-up",
+  "appId": "1:52633051245:web:6752f3e67506e3942b5f64",
+  "apiKey": "AIzaSyBPgFc00rVE4fA9XTDegzgtcNT9QJqGfak",
+  "authDomain": "gemini-wake-up.firebaseapp.com",
+  "storageBucket": "gemini-wake-up.firebasestorage.app",
+  "messagingSenderId": "52633051245",
   "measurementId": "",
-  "oAuthClientId": "149575362831-c3vedn7iggbqchqmf2a1tggj6gqantrd.apps.googleusercontent.com",
+  "oAuthClientId": "52633051245-0ll21busvu8i4vuqs9rh64bit93obk8g.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

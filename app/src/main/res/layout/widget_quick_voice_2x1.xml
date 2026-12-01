@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_quick_voice_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg_rounded"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:padding="8dp">
+
+    <Button
+        android:id="@+id/widget_qv_handsfree_btn"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="6dp"
+        android:layout_weight="1"
+        android:background="@drawable/widget_pill_bg"
+        android:contentDescription="@string/widget_quick_voice_handsfree_cd"
+        android:minHeight="48dp"
+        android:text="@string/widget_quick_voice_handsfree"
+        android:textAllCaps="false"
+        android:textColor="#38BDF8"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <Button
+        android:id="@+id/widget_qv_dictate_btn"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="6dp"
+        android:layout_weight="1"
+        android:background="@drawable/widget_button_bg"
+        android:contentDescription="@string/widget_quick_voice_dictate_cd"
+        android:minHeight="48dp"
+        android:text="@string/widget_quick_voice_dictate"
+        android:textAllCaps="false"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <Button
+        android:id="@+id/widget_qv_live_vision_btn"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:background="@drawable/widget_pill_bg"
+        android:contentDescription="@string/widget_quick_voice_live_cd"
+        android:minHeight="48dp"
+        android:text="@string/widget_quick_voice_live"
+        android:textAllCaps="false"
+        android:textColor="#10B981"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+</LinearLayout>

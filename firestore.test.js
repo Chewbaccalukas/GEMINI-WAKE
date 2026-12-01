@@ -679,5 +679,248 @@ test("KeywordDictionaryRuleDoc: enforces owner isolation, enum checks, immutable
   await assertSucceeds(ruleRef.delete());
 });
 
+function buildValidVoiceSessionSnapshotPayload(
+  userId = ALICE_UID,
+  hardwareKey = "SAMSUNG_SM_N981U",
+  updatedTime = new Date(Date.now() - 1000)
+) {
+  return {
+    userId,
+    hardwareKey,
+    deviceLabel: "Samsung Galaxy Note 20 5G",
+    voiceSessionState: "IDLE",
+    voiceActivityState: "IDLE",
+    recoveryPhase: "HEALTHY",
+    totalAutoResets: 1,
+    activeWakeTargetChatId: 42,
+    activeWakePhrase: "Hey Gemi",
+    activeAcousticSlot: "AUTO_QUIET",
+    batteryPercent: 88,
+    charging: true,
+    capturedAtMs: 1730000000000,
+    updatedAt: updatedTime,
+  };
+}
+
+test("VoiceSessionSnapshotDoc: enforces owner isolation, hardwareKey/enum validation, shadow-field & future timestamp rejection", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const updatedTime = new Date(Date.now() - 1500);
+
+  const noteRef = aliceDb.collection("users").doc(ALICE_UID).collection("voice_session_snapshots").doc("SAMSUNG_SM_N981U");
+  const tabRef = aliceDb.collection("users").doc(ALICE_UID).collection("voice_session_snapshots").doc("LENOVO_TB336FU");
+
+  // 1. Owner create, get, list, and update for both Note 20 5G and IdeaTab Gen 2
+  await assertSucceeds(noteRef.set(buildValidVoiceSessionSnapshotPayload(ALICE_UID, "SAMSUNG_SM_N981U", updatedTime)));
+  await assertSucceeds(tabRef.set({
+    ...buildValidVoiceSessionSnapshotPayload(ALICE_UID, "LENOVO_TB336FU", updatedTime),
+    deviceLabel: "Lenovo IdeaTab Gen 2",
+    voiceSessionState: "LISTENING",
+    voiceActivityState: "LISTENING",
+    activeAcousticSlot: "AUTO_NOISY",
+  }));
+  await assertSucceeds(noteRef.get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("voice_session_snapshots").get());
+
+  await assertSucceeds(
+    noteRef.update({
+      voiceSessionState: "PROCESSING_TTS",
+      voiceActivityState: "PROCESSING",
+      recoveryPhase: "SETTLED_IDLE",
+      batteryPercent: 95,
+      charging: true,
+      capturedAtMs: 1730000050000,
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+
+  // 2. Unauthenticated & cross-user isolation
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("voice_session_snapshots").doc("SAMSUNG_SM_N981U").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("voice_session_snapshots").doc("SAMSUNG_SM_N981U").set(buildValidVoiceSessionSnapshotPayload()));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("voice_session_snapshots").doc("SAMSUNG_SM_N981U").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("voice_session_snapshots").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("voice_session_snapshots").doc("SAMSUNG_SM_N981U").delete());
+
+  // 3. Invalid hardwareKey, invalid enum, shadow field, spoofed userId, and future timestamp rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("voice_session_snapshots").doc("UNKNOWN_DEVICE").set(
+      buildValidVoiceSessionSnapshotPayload(ALICE_UID, "UNKNOWN_DEVICE", updatedTime)
+    )
+  );
+  await assertFails(
+    noteRef.update({
+      voiceSessionState: "SPEAKING_INVALID",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("voice_session_snapshots").doc("GENERAL_ANDROID").set({
+      ...buildValidVoiceSessionSnapshotPayload(ALICE_UID, "GENERAL_ANDROID", updatedTime),
+      isAdmin: true,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("voice_session_snapshots").doc("GENERAL_ANDROID").set(
+      buildValidVoiceSessionSnapshotPayload(BOB_UID, "GENERAL_ANDROID", updatedTime)
+    )
+  );
+  await assertFails(
+    noteRef.update({
+      batteryPercent: 100,
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+
+  await assertSucceeds(noteRef.delete());
+  await assertSucceeds(tabRef.delete());
+});
+
+function buildValidHandoffPayload(
+  userId = ALICE_UID,
+  hardwareKey = "SAMSUNG_SM_N981U",
+  updatedTime = new Date(Date.now() - 1000)
+) {
+  return {
+    userId,
+    hardwareKey,
+    deviceLabel: "Samsung Galaxy Note 20 5G",
+    activeChatId: 42,
+    activeChatTitle: "Workbench Architecture",
+    scrollMessageIndex: 14,
+    activeAcousticSlot: "AUTO_QUIET",
+    encryptedDraftB64: "ZGVjcnlwdGVkRHJhZnRDaXBoZXJUZXh0",
+    draftIvB64: "YWVzR2NtSXYxMkI=",
+    stagedChipCount: 2,
+    capturedAtMs: 1730000100000,
+    updatedAt: updatedTime,
+  };
+}
+
+function buildValidClipboardPayload(
+  userId = ALICE_UID,
+  clipId = "clip_note20_01",
+  createdTime = new Date(Date.now() - 2000),
+  updatedTime = new Date(Date.now() - 1000)
+) {
+  return {
+    userId,
+    clipId,
+    sourceHardwareKey: "SAMSUNG_SM_N981U",
+    clipKind: "STAGED_CHIP",
+    previewLabel: "Staged Snippet • 184 chars",
+    ivB64: "Y2xpcEl2MTJCeXRl",
+    cipherB64: "ZW5jcnlwdGVkQ2xpcGJvYXJkUGF5bG9hZEI2NA==",
+    createdAtMs: 1730000090000,
+    createdAt: createdTime,
+    updatedAt: updatedTime,
+  };
+}
+
+test("HandoffSessionDoc & E2eeClipboardDoc: enforces Note 20 5G <-> IdeaTab Gen 2 owner CRUD, query parity, immutable fields, and Red Team rejections", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const createdTime = new Date(Date.now() - 2500);
+  const updatedTime = new Date(Date.now() - 1000);
+
+  // 1. HandoffSessionDoc lifecycle (Note 20 5G + Lenovo IdeaTab Gen 2)
+  const noteHandoffRef = aliceDb.collection("users").doc(ALICE_UID).collection("handoff_sessions").doc("SAMSUNG_SM_N981U");
+  const tabHandoffRef = aliceDb.collection("users").doc(ALICE_UID).collection("handoff_sessions").doc("LENOVO_TB336FU");
+
+  await assertSucceeds(noteHandoffRef.set(buildValidHandoffPayload(ALICE_UID, "SAMSUNG_SM_N981U", updatedTime)));
+  await assertSucceeds(tabHandoffRef.set({
+    ...buildValidHandoffPayload(ALICE_UID, "LENOVO_TB336FU", updatedTime),
+    deviceLabel: "Lenovo IdeaTab Gen 2",
+    activeAcousticSlot: "AUTO_NOISY",
+    encryptedDraftB64: "",
+    draftIvB64: "",
+    stagedChipCount: 0,
+  }));
+  await assertSucceeds(noteHandoffRef.get());
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("handoff_sessions").orderBy("updatedAt", "desc").get()
+  );
+  await assertSucceeds(
+    noteHandoffRef.update({
+      scrollMessageIndex: 18,
+      stagedChipCount: 3,
+      capturedAtMs: 1730000120000,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Cross-user, unauthenticated, shadow field, invalid hardwareKey, future timestamp rejected
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("handoff_sessions").doc("SAMSUNG_SM_N981U").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("handoff_sessions").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("handoff_sessions").doc("SAMSUNG_SM_N981U").get());
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("handoff_sessions").doc("GENERAL_ANDROID").set({
+      ...buildValidHandoffPayload(ALICE_UID, "GENERAL_ANDROID", updatedTime),
+      isAdmin: true,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("handoff_sessions").doc("ROGUE_HW").set(
+      buildValidHandoffPayload(ALICE_UID, "ROGUE_HW", updatedTime)
+    )
+  );
+  await assertFails(
+    noteHandoffRef.update({
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+
+  // 2. E2eeClipboardDoc lifecycle
+  const clipRef = aliceDb.collection("users").doc(ALICE_UID).collection("e2ee_clipboard").doc("clip_note20_01");
+  await assertSucceeds(clipRef.set(buildValidClipboardPayload(ALICE_UID, "clip_note20_01", createdTime, updatedTime)));
+  await assertSucceeds(clipRef.get());
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("e2ee_clipboard").orderBy("createdAtMs", "desc").limit(25).get()
+  );
+  await assertSucceeds(
+    clipRef.update({
+      previewLabel: "Pinned Code • 184 chars",
+      clipKind: "CODE_SNIPPET",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Reject immutable createdAt/createdAtMs mutation, shadow keys, invalid enum, cross-user & unauth access
+  await assertFails(
+    clipRef.update({
+      createdAtMs: 999999,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    clipRef.update({
+      createdAt: new Date(Date.now() - 100),
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    clipRef.update({
+      clipKind: "EXECUTABLE_BIN",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("e2ee_clipboard").doc("clip_shadow").set({
+      ...buildValidClipboardPayload(ALICE_UID, "clip_shadow", createdTime, updatedTime),
+      id: "clip_shadow",
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("e2ee_clipboard").doc("clip_note20_01").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("e2ee_clipboard").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("e2ee_clipboard").doc("clip_note20_01").get());
+
+  await assertSucceeds(clipRef.delete());
+  await assertSucceeds(tabHandoffRef.delete());
+  await assertSucceeds(noteHandoffRef.delete());
+});
+
+
+
 
 

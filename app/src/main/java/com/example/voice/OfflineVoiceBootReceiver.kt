@@ -19,6 +19,11 @@ class OfflineVoiceBootReceiver : BroadcastReceiver() {
             action == "com.htc.intent.action.QUICKBOOT_POWERON"
         ) {
             OfflineVoicePreCacheWorker.enqueuePreCacheOnBootOrStart(ctx)
+            com.example.sync.BackgroundChargingFlushWorker.ensureScheduled(
+                context = ctx,
+                triggerImmediateWhenPending = true,
+                reason = "device_boot"
+            )
         }
     }
 }

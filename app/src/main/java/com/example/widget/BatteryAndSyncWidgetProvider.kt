@@ -146,6 +146,21 @@ class BatteryAndSyncWidgetProvider : AppWidgetProvider() {
                 else -> Color.parseColor("#38BDF8")
             }
 
+            val chargingFlushStatus = com.example.sync.BackgroundChargingFlushWorker.hydrateStatus(appCtx)
+            val chargingFlushTag = when {
+                !chargingFlushStatus.isEnabled -> null
+                snapshot.isOfflineCacheMode ||
+                    chargingFlushStatus.lastOutcome == com.example.sync.ChargingFlushOutcome.DEFERRED_OFFLINE_MODE ->
+                    "Charging flush deferred (Offline Mode)"
+                chargingFlushStatus.lastOutcome == com.example.sync.ChargingFlushOutcome.FLUSHED &&
+                    chargingFlushStatus.lastTotalFlushedCount > 0 ->
+                    "Auto-flushed ${chargingFlushStatus.lastTotalFlushedCount} item(s) on charge"
+                chargingFlushStatus.wifiOnly ->
+                    "Charging flush armed (Wi-Fi)"
+                else ->
+                    "Charging flush armed"
+            }
+
             val syncHeadline: String
             val syncHeadlineColor: Int
             val syncDetail: String
@@ -153,7 +168,8 @@ class BatteryAndSyncWidgetProvider : AppWidgetProvider() {
                 isLowPowerSyncPaused -> {
                     syncHeadline = "Bridge: Paused (Low Battery)"
                     syncHeadlineColor = Color.parseColor("#F59E0B")
-                    syncDetail = "${snapshot.totalPendingCount} queued • Auto-sync paused below ${BatterySaverMonitorWorker.LOW_BATTERY_PAUSE_THRESHOLD_PCT}% or Saver"
+                    val suffix = chargingFlushTag?.let { " • $it" }.orEmpty()
+                    syncDetail = "${snapshot.totalPendingCount} queued • Auto-sync paused below ${BatterySaverMonitorWorker.LOW_BATTERY_PAUSE_THRESHOLD_PCT}%$suffix"
                 }
                 isConstrainedPower && manualOverride -> {
                     syncHeadline = if (snapshot.totalPendingCount > 0) {
@@ -167,17 +183,18 @@ class BatteryAndSyncWidgetProvider : AppWidgetProvider() {
                 snapshot.isOfflineCacheMode -> {
                     syncHeadline = "Bridge: Offline Cache (${snapshot.totalPendingCount} queued)"
                     syncHeadlineColor = Color.parseColor("#EF4444")
-                    syncDetail = snapshot.statusSummary
+                    syncDetail = chargingFlushTag ?: snapshot.statusSummary
                 }
                 snapshot.syncState == RoomFirestoreSyncState.OUT_OF_SYNC || snapshot.hasRecentSyncError -> {
                     syncHeadline = "Bridge: Out of Sync (${snapshot.totalPendingCount} pending)"
                     syncHeadlineColor = Color.parseColor("#EF4444")
-                    syncDetail = snapshot.statusSummary
+                    val suffix = chargingFlushTag?.let { " • $it" }.orEmpty()
+                    syncDetail = "${snapshot.statusSummary}$suffix"
                 }
                 else -> {
                     syncHeadline = "Bridge: Synced"
                     syncHeadlineColor = Color.parseColor("#10B981")
-                    syncDetail = snapshot.statusSummary
+                    syncDetail = chargingFlushTag ?: snapshot.statusSummary
                 }
             }
 

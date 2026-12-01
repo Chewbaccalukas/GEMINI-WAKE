@@ -913,4 +913,24 @@
     <string name="tasks_listener_stats_format">%1$d converted • %2$d queued</string>
     <string name="tasks_listener_last_converted_format">Last: %1$s</string>
     <string name="tasks_empty_list_guidance">No tasks found in this list.\nTap Add Task, use voice assistant, or pin/mark a chat High or Critical priority to auto-capture tasks here.</string>
+
+    <!-- Background Charging Flush (WorkManager) -->
+    <string name="settings_charging_flush_title">Background Charging Flush</string>
+    <string name="settings_charging_flush_subtitle">Automatically flush pending Room records &amp; Voice Session snapshots to Firestore while plugged in — even when Gemi is closed</string>
+    <string name="settings_charging_flush_wifi_only_title">Wi-Fi / Unmetered Only</string>
+    <string name="settings_charging_flush_wifi_only_subtitle">Wait for an unmetered Wi-Fi connection before flushing on charge (saves mobile data on Note 20 5G)</string>
+    <string name="settings_charging_flush_queue_button">Queue Charging Flush</string>
+    <string name="settings_charging_flush_offline_hint">Respects manual Offline Cache Mode — charging flushes automatically defer until Offline Mode is turned off.</string>
+    <string name="settings_charging_flush_enable_cd">Toggle automatic Background Charging Flush</string>
+    <string name="settings_charging_flush_wifi_only_cd">Toggle Wi-Fi only network constraint for Background Charging Flush</string>
+
+    <!-- 2x1 Quick-Voice & Live Vision Home Screen Widget -->
+    <string name="widget_quick_voice_title">Gemi Quick Voice</string>
+    <string name="widget_quick_voice_description">One-tap Hands-Free listening, instant dictation, and Gemini Live Vision Studio</string>
+    <string name="widget_quick_voice_handsfree">Hands-Free</string>
+    <string name="widget_quick_voice_handsfree_cd">Toggle Gemi Hands-Free voice listening</string>
+    <string name="widget_quick_voice_dictate">Dictate</string>
+    <string name="widget_quick_voice_dictate_cd">Open Gemi and start instant voice dictation</string>
+    <string name="widget_quick_voice_live">Live Vision</string>
+    <string name="widget_quick_voice_live_cd">Launch Gemini Live Voice and Camera Studio</string>
 </resources>

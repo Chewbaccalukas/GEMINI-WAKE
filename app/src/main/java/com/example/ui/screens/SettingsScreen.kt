@@ -2298,6 +2298,29 @@ fun SettingsScreen(
                             }
                         }
 
+                        if (matchesGeneral("background_charging_flush", "")) {
+                            item(key = "settings_background_charging_flush_item") {
+                                com.example.ui.components.BackgroundChargingFlushSettingsCard()
+                            }
+                        }
+
+                        if (matchesGeneral("workbench_five_pillar_hub", "")) {
+                            item(key = "settings_workbench_five_pillar_item") {
+                                com.example.ui.workbench.WorkbenchFivePillarSettingsCard(
+                                    onOpenSpotlight = { rag ->
+                                        com.example.ui.workbench.WorkbenchOverlayController.setCommandPaletteRagDefault(rag)
+                                        com.example.stylus.StylusAndCommandPaletteEngine.openCommandPalette()
+                                    },
+                                    onOpenInkCanvas = {
+                                        com.example.stylus.StylusAndCommandPaletteEngine.openInkCanvas()
+                                    },
+                                    onToggleDualPane = {
+                                        com.example.stylus.StylusAndCommandPaletteEngine.toggleIdeaTabDualPane(context)
+                                    }
+                                )
+                            }
+                        }
+
                         // User-Configurable Battery Observer Threshold for Background Sync Throttling (10% - 50%)
                         if (matchesGeneral("background_sync_battery_throttle", "")) item(key = "settings_background_sync_battery_throttle_item") {
                             val batteryUiState by com.example.voice.BatterySaverMonitorWorker.batterySaverUiState.collectAsStateWithLifecycle()

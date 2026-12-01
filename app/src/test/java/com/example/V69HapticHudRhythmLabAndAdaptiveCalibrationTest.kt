@@ -99,8 +99,8 @@ class V69HapticHudRhythmLabAndAdaptiveCalibrationTest {
     @Test
     @Config(qualifiers = "w412dp-h915dp-xxhdpi")
     fun note20_persistentHudOverlay_visualizesIntensityConfidence_andDebugModeRawSensorTimestamps() {
-        assertEquals(70, BuildConfig.VERSION_CODE)
-        assertEquals("70.0", BuildConfig.VERSION_NAME)
+        assertEquals(71, BuildConfig.VERSION_CODE)
+        assertEquals("71.0", BuildConfig.VERSION_NAME)
 
         var fakeMs = 80_000L
         var fakeNanos = 80_000_000_000L
