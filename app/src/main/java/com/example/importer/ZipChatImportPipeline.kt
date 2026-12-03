@@ -33,10 +33,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import com.example.media.DocumentTextExtractor
 import java.io.BufferedInputStream
-import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.io.InputStreamReader
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -119,8 +119,10 @@ object ZipChatImportPipeline {
     private const val PLAIN_TEXT_TURN_CHUNK_CHARS = 3_000
     private const val FIRESTORE_MAX_CONTENT_CHARS = 60_000
 
+    private const val MAX_PDF_ZIP_ENTRY_BYTES = 8 * 1024 * 1024 // 8 MB PDF inside zip safety cap
+
     private val SUPPORTED_ARCHIVE_ENTRY_EXTENSIONS = setOf(
-        "json", "md", "markdown", "txt", "html", "htm", "csv", "tsv", "log"
+        "json", "md", "markdown", "txt", "html", "htm", "csv", "tsv", "log", "pdf"
     )
 
     private val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -326,9 +328,36 @@ object ZipChatImportPipeline {
                             )
                         }
 
-                        val entryText = readBoundedUtf8FromCurrentZipEntry(zis)
-                        if (entryText.isNotBlank() && !entryText.trimStart().startsWith("%PDF-")) {
-                            val parsed = parser.parseGeminiInput(entryText)
+                        val cleanEntryName = entryName.substringAfterLast('/')
+                        val isPdfEntry = cleanEntryName.lowercase(Locale.US).endsWith(".pdf")
+                        val rawBytes = readBoundedBytesFromCurrentZipEntry(
+                            zis = zis,
+                            maxBytes = if (isPdfEntry) MAX_PDF_ZIP_ENTRY_BYTES else MAX_ENTRY_CHARS
+                        )
+                        val startsWithPdfMagic = rawBytes.size >= 5 &&
+                            rawBytes[0] == '%'.code.toByte() &&
+                            rawBytes[1] == 'P'.code.toByte() &&
+                            rawBytes[2] == 'D'.code.toByte() &&
+                            rawBytes[3] == 'F'.code.toByte() &&
+                            rawBytes[4] == '-'.code.toByte()
+                        val entryText = if (isPdfEntry || startsWithPdfMagic) {
+                            val extractedPdf = runCatching {
+                                DocumentTextExtractor.extractPdfReadableText(
+                                    file = null,
+                                    bytes = rawBytes,
+                                    maxChars = DocumentTextExtractor.OFFLINE_ATTACHMENT_MAX_CHARS
+                                )
+                            }.getOrDefault("").trim()
+                            if (extractedPdf.isNotBlank()) {
+                                "[PDF Entry: $cleanEntryName]\n\n$extractedPdf"
+                            } else {
+                                ""
+                            }
+                        } else {
+                            String(rawBytes, Charsets.UTF_8)
+                        }
+                        if (entryText.isNotBlank()) {
+                            val parsed = if (isPdfEntry || startsWithPdfMagic) null else parser.parseGeminiInput(entryText)
                             val entryMessages: List<ChatMessage> = if (parsed != null && parsed.messages.isNotEmpty()) {
                                 if (processedEntries == 1 && parsed.title.isNotBlank()) {
                                     resolvedChatTitle = parsed.title
@@ -416,7 +445,7 @@ object ZipChatImportPipeline {
             }
 
             if (resolvedChatId == null || totalImportedMessages == 0) {
-                errorText = "No readable chat transcripts (.json, .md, .txt, .html, .csv) found inside $archiveFileName."
+                errorText = "No readable chat transcripts or documents (.json, .md, .txt, .html, .csv, .pdf) found inside $archiveFileName."
             } else {
                 val nowCompletionMs = System.currentTimeMillis()
                 runCatching {
@@ -731,16 +760,21 @@ object ZipChatImportPipeline {
         )
     }
 
-    private fun readBoundedUtf8FromCurrentZipEntry(zis: ZipInputStream): String {
-        val sb = StringBuilder()
-        val reader = BufferedReader(InputStreamReader(zis, Charsets.UTF_8), 8192)
-        val buffer = CharArray(8192)
-        var readCount: Int
-        while (reader.read(buffer).also { readCount = it } != -1) {
-            sb.append(buffer, 0, readCount)
-            if (sb.length >= MAX_ENTRY_CHARS) break
+    private fun readBoundedBytesFromCurrentZipEntry(
+        zis: ZipInputStream,
+        maxBytes: Int = MAX_ENTRY_CHARS
+    ): ByteArray {
+        val baos = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        var total = 0
+        while (total < maxBytes) {
+            val toRead = minOf(buffer.size, maxBytes - total)
+            val count = zis.read(buffer, 0, toRead)
+            if (count <= 0) break
+            baos.write(buffer, 0, count)
+            total += count
         }
-        return sb.toString()
+        return baos.toByteArray()
     }
 
     private fun resolveArchiveDisplayName(context: Context, uri: Uri): String {

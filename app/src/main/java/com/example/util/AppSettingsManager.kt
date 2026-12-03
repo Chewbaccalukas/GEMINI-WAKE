@@ -1411,6 +1411,11 @@ object AppSettingsManager {
             com.example.voice.PredictiveNeuralTtsPreloader.invalidateCache(context, "engine_changed:$sanitized")
         }
         val appCtx = context.applicationContext ?: context
+        if (changed) {
+            LocalSettingsAndVoiceStore.updateAndPersist(appCtx) { state ->
+                state.copy(selectedTtsEngine = sanitized)
+            }
+        }
         settingsIoScope.launch {
             runCatching {
                 appCtx.studioSettingsDataStore.edit { preferences ->
@@ -1486,6 +1491,11 @@ object AppSettingsManager {
             com.example.voice.PredictiveNeuralTtsPreloader.invalidateCache(context, "voice_changed:$sanitized")
         }
         val appCtx = context.applicationContext ?: context
+        if (changed) {
+            LocalSettingsAndVoiceStore.updateAndPersist(appCtx) { state ->
+                state.copy(selectedTtsVoiceName = sanitized)
+            }
+        }
         settingsIoScope.launch {
             runCatching {
                 appCtx.studioSettingsDataStore.edit { preferences ->
@@ -1513,6 +1523,11 @@ object AppSettingsManager {
             com.example.voice.PredictiveNeuralTtsPreloader.invalidateCache(context, "rate_changed:$clamped")
         }
         val appCtx = context.applicationContext ?: context
+        if (changed) {
+            LocalSettingsAndVoiceStore.updateAndPersist(appCtx) { state ->
+                state.copy(ttsSpeechRate = clamped)
+            }
+        }
         settingsIoScope.launch {
             runCatching {
                 appCtx.studioSettingsDataStore.edit { preferences ->
@@ -1540,6 +1555,11 @@ object AppSettingsManager {
             com.example.voice.PredictiveNeuralTtsPreloader.invalidateCache(context, "pitch_changed:$clamped")
         }
         val appCtx = context.applicationContext ?: context
+        if (changed) {
+            LocalSettingsAndVoiceStore.updateAndPersist(appCtx) { state ->
+                state.copy(ttsSpeechPitch = clamped)
+            }
+        }
         settingsIoScope.launch {
             runCatching {
                 appCtx.studioSettingsDataStore.edit { preferences ->
@@ -1703,9 +1723,15 @@ object AppSettingsManager {
     fun setSelectedOrionVoicePersona(context: Context, persona: String) {
         ensureInitialized(context)
         val sanitized = persona.trim().ifBlank { DEFAULT_SELECTED_ORION_VOICE_PERSONA }
+        val changed = _selectedOrionVoicePersona.value != sanitized
         _selectedOrionVoicePersona.value = sanitized
         prefs(context).edit().putString(KEY_SELECTED_ORION_VOICE_PERSONA, sanitized).apply()
         val appCtx = context.applicationContext ?: context
+        if (changed) {
+            LocalSettingsAndVoiceStore.updateAndPersist(appCtx) { state ->
+                state.copy(selectedNeuralVoiceProfile = sanitized)
+            }
+        }
         settingsIoScope.launch {
             runCatching {
                 appCtx.studioSettingsDataStore.edit { preferences ->
@@ -3434,8 +3460,17 @@ object AppSettingsManager {
 
     fun setAssistantVoiceEnabled(context: Context, enabled: Boolean) {
         ensureInitialized(context)
+        val changed = _assistantVoiceEnabled.value != enabled
         _assistantVoiceEnabled.value = enabled
-        prefs(context).edit().putBoolean(KEY_ASSISTANT_VOICE_ENABLED, enabled).apply()
+        prefs(context).edit()
+            .putBoolean(KEY_ASSISTANT_VOICE_ENABLED, enabled)
+            .putBoolean("auto_speak_enabled", enabled)
+            .apply()
+        if (changed) {
+            LocalSettingsAndVoiceStore.updateAndPersist(context.applicationContext ?: context) { state ->
+                state.copy(isTtsEnabled = enabled)
+            }
+        }
     }
 
     fun setAssistantVoiceVolume(context: Context, volume: Float) {
@@ -3595,6 +3630,25 @@ object AppSettingsManager {
             runCatching {
                 ds.edit { preferences ->
                     preferences.remove(PINNED_MESSAGE_IDS_PREF)
+                }
+            }
+        }
+    }
+
+    internal fun replacePinnedMessageIdsFromStore(context: Context, activeIds: Set<Long>) {
+        val normalized = activeIds.filter { it > 0L }.toSet()
+        _pinnedMessageIds.value = normalized
+        val csv = normalized.sorted().joinToString(",")
+        prefs(context).edit().putString(KEY_PINNED_MESSAGE_IDS, csv).apply()
+        val ds = bindStudioDataStore(context)
+        settingsIoScope.launch {
+            runCatching {
+                ds.edit { preferences ->
+                    if (csv.isBlank()) {
+                        preferences.remove(PINNED_MESSAGE_IDS_PREF)
+                    } else {
+                        preferences[PINNED_MESSAGE_IDS_PREF] = csv
+                    }
                 }
             }
         }
@@ -4977,6 +5031,13 @@ object AppSettingsManager {
         val targetCtx = context?.applicationContext ?: context ?: appContextRef
         if (targetCtx != null) {
             ensureInitialized(targetCtx)
+            LocalSettingsAndVoiceStore.updateAndPersist(targetCtx, mirrorToCloud = false) { state ->
+                state.copy(
+                    autoCalibration = state.autoCalibration.copy(
+                        wakeSensitivityThreshold = coerced
+                    )
+                )
+            }
             prefs(targetCtx).edit()
                 .putFloat(KEY_WAKE_WORD_SENSITIVITY_THRESHOLD, coerced)
                 .apply()
@@ -5217,6 +5278,13 @@ object AppSettingsManager {
         val shouldEnableManual = if (clamped > 0f) true else _manualVadOffsetEnabledState.value
         _manualVadOffsetEnabledState.value = shouldEnableManual
         if (targetCtx != null) {
+            LocalSettingsAndVoiceStore.updateAndPersist(targetCtx) { state ->
+                state.copy(
+                    autoCalibration = state.autoCalibration.copy(
+                        ambientNoiseFloorOffsetDb = clamped
+                    )
+                )
+            }
             prefs(targetCtx).edit()
                 .putFloat(KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB, clamped)
                 .apply {
@@ -5604,6 +5672,316 @@ object AppSettingsManager {
             prefs(context).edit().putInt(KEY_BACKUP_RETENTION_DAYS, clamped).apply()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to set backup retention days: ${e.message}")
+        }
+    }
+
+    /**
+     * Resets application settings, voice/audio preferences, theme/haptics, acoustic calibration,
+     * and saved Google/Firebase auth tokens back to factory defaults while strictly preserving
+     * Room SQLite chats (`AppDatabase` v29), `pinned_turns.json`, `KEY_PINNED_MESSAGE_IDS`,
+     * chat categories/favorites/pins, and on-device `filesDir` workspace/attachment/export files.
+     */
+    suspend fun resetSettingsToDefaultsPreservingChatsAndPins(context: Context) {
+        val appCtx = context.applicationContext ?: context
+        ensureInitialized(appCtx)
+        val dataStore = bindStudioDataStore(appCtx)
+
+        val settingsKeysToRemove = listOf(
+            KEY_CONTEXTUAL_ROUTING_ENABLED,
+            KEY_PROMPT_FAVORITES_ON_GENERAL_WAKE,
+            KEY_LOW_POWER_MODE_ENABLED,
+            KEY_SCREEN_OFF_BATTERY_SAVER_ENABLED,
+            KEY_OFFLINE_QUEST_QUEUEING_ENABLED,
+            KEY_CUSTOM_WAKE_WORD_PHRASE,
+            KEY_CUSTOM_WAKE_WORD_SENSITIVITY,
+            KEY_ACTIVE_LOCATION_PROFILE,
+            KEY_QUIET_MODE_ENABLED,
+            KEY_CONTEXT_TRIGGER_RULES,
+            KEY_ADVENTURE_STEALTH_MODE,
+            KEY_GEMINI_MODEL_TIER,
+            KEY_GEMINI_PROCESSING_MODE,
+            KEY_USE_GOOGLE_SEARCH,
+            KEY_USE_GOOGLE_MAPS,
+            KEY_ASSISTANT_VOICE_ENABLED,
+            KEY_ASSISTANT_VOICE_VOLUME,
+            KEY_USER_TURN_BUFFER_LIMIT,
+            KEY_MAX_BUFFER_TURNS,
+            KEY_REQUIRE_STARTUP_LOCK,
+            KEY_REQUIRE_VAULT_LOCK,
+            KEY_NEXUS_OVERLAY_MODE,
+            KEY_NEXUS_WINDOW_NORM_X,
+            KEY_NEXUS_WINDOW_NORM_Y,
+            KEY_NEXUS_TAB_VISIBLE,
+            KEY_NEXUS_QUICK_BAR_VISIBLE,
+            KEY_NEXUS_QUICK_BAR_COLLAPSED,
+            KEY_NEXUS_EDGE_TAB_NORM_Y,
+            KEY_CATEGORIES_EDGE_TAB_NORM_Y,
+            KEY_CHAT_TEXT_SIZE_MODE,
+            KEY_CHAT_PROFILE_TAB_VISIBLE,
+            KEY_CHAT_PROFILE_TAB_PINNED,
+            KEY_CHAT_PROFILE_AUTO_HIDE_ENABLED,
+            KEY_NOTIFICATION_DELIVERY_MODE,
+            KEY_ADAPTIVE_SAMPLING_MODE,
+            KEY_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD,
+            KEY_SMART_BATTERY_SAVER_ENABLED,
+            KEY_AGGRESSIVE_BACKGROUND_SAMPLING_ENABLED,
+            KEY_ADAPTIVE_BACKGROUND_SAMPLING_PAUSED,
+            KEY_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT,
+            KEY_DAILY_BATTERY_DRAIN_THRESHOLD_PCT,
+            KEY_SOFT_POWER_THRESHOLD_NOTIFICATION_ENABLED,
+            KEY_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT,
+            KEY_LISTENING_WAVEFORM_THEME,
+            KEY_POST_WAKE_LISTENING_TIMEOUT_SEC,
+            KEY_PROXIMITY_GESTURE_MUTE_ENABLED,
+            KEY_LOCAL_STUDIO_STORAGE_LIMIT_MB,
+            KEY_STUDIO_DRIVE_UPLOAD_WIFI_ONLY,
+            KEY_STUDIO_LIFECYCLE_LOGGING_ENABLED,
+            KEY_CRASHLYTICS_COLLECTION_ENABLED,
+            KEY_CRASHLYTICS_VERBOSE_VOICE_LOGS_ENABLED,
+            KEY_WAKE_WORD_SENSITIVITY_THRESHOLD,
+            KEY_WAKE_WORD_ENVIRONMENT_PRESET,
+            KEY_AMBIENT_NOISE_FLOOR_OFFSET_DB,
+            KEY_MANUAL_VAD_OFFSET_ENABLED,
+            KEY_MANUAL_VAD_OFFSET_TARGET_DB,
+            KEY_DICTATION_SILENCE_THRESHOLD_SEC,
+            KEY_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION,
+            KEY_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED,
+            KEY_CHAT_RESPONSE_DAZZLER_ENABLED,
+            KEY_CHAT_RESPONSE_DAZZLER_INTENSITY,
+            KEY_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED,
+            KEY_VOICE_RESPONSE_DELAY_MS,
+            KEY_SILENT_DEBUG_OVERLAY_ENABLED,
+            KEY_SILENT_DEBUG_HUD_NORM_X,
+            KEY_SILENT_DEBUG_HUD_NORM_Y,
+            KEY_APP_COLOR_PALETTE,
+            KEY_APP_THEME_MODE,
+            KEY_HANDS_FREE_PILL_NORM_X,
+            KEY_HANDS_FREE_PILL_NORM_Y,
+            KEY_SYNC_STATUS_PILL_NORM_X,
+            KEY_SYNC_STATUS_PILL_NORM_Y,
+            KEY_WS_BRIDGE_PILL_NORM_X,
+            KEY_WS_BRIDGE_PILL_NORM_Y,
+            KEY_PREFER_BUILT_IN_MIC,
+            KEY_SELECTED_TTS_ENGINE,
+            KEY_SELECTED_TTS_VOICE_NAME,
+            KEY_WAKE_WORD_DETECTED_HAPTIC_ENABLED,
+            KEY_SYSTEM_ERROR_HAPTIC_ENABLED,
+            KEY_ZIP_IMPORT_CLOUD_UPLOAD_ENABLED,
+            KEY_TTS_ENGINE_SWITCH_HAPTIC_ENABLED,
+            KEY_SELECTED_ORION_VOICE_PERSONA,
+            KEY_TTS_SENTIMENT_HAPTIC_ENABLED,
+            KEY_TTS_SENTIMENT_HAPTIC_SCALE,
+            KEY_TTS_SPEECH_RATE,
+            KEY_TTS_SPEECH_PITCH,
+            KEY_OFFLINE_VOICE_SYNTHESIS_MODE,
+            KEY_BACKUP_RETENTION_DAYS,
+            KEY_ASSISTANT_SPEAKING_HAPTIC_ENABLED,
+            KEY_BACKGROUND_SYNC_THROTTLE_ENABLED,
+            KEY_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT,
+            KEY_MANUAL_LOW_BATTERY_SYNC_OVERRIDE,
+            KEY_GEMINI_NANO_VOICE_LANGUAGE_TAG,
+            KEY_ADAPTIVE_SYNC_ENABLED,
+            KEY_ADAPTIVE_SYNC_AUTO_RESET_ERROR,
+            KEY_AUTO_RESET_OVERRIDE_ON_LOW_BATTERY,
+            KEY_TTS_VOLUME_BOOST_ENABLED,
+            KEY_BACKGROUND_CHARGING_FLUSH_ENABLED,
+            KEY_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY,
+            "voice_engine_mode",
+            "selected_voice",
+            "app_theme"
+        )
+
+        synchronized(this) {
+            prefs(appCtx).edit().apply {
+                settingsKeysToRemove.forEach { remove(it) }
+            }.apply()
+
+            appCtx.getSharedPreferences("gemini_wake_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .remove("app_theme")
+                .apply()
+
+            _contextualRoutingEnabled.value = true
+            _promptFavoritesOnWake.value = false
+            _lowPowerModeEnabled.value = false
+            _screenOffBatterySaverEnabled.value = false
+            _offlineQuestQueueingEnabled.value = false
+            _customWakeWordPhrase.value = DEFAULT_CUSTOM_WAKE_WORD_PHRASE
+            _customWakeWordSensitivity.value = DEFAULT_CUSTOM_WAKE_WORD_SENSITIVITY
+            _activeLocationProfile.value = ContextLocationProfile.AUTO_DETECT
+            _quietModeEnabled.value = false
+            _contextTriggerRules.value = emptyMap()
+            _isStealthMode.value = false
+            _geminiModelTier.value = GeminiModelTier.STANDARD
+            _geminiProcessingMode.value = GeminiProcessingMode.ONLINE
+            _useGoogleSearch.value = false
+            _useGoogleMaps.value = false
+            _assistantVoiceEnabled.value = true
+            _assistantVoiceVolume.value = 1.0f
+            _userTurnBufferLimit.value = DEFAULT_USER_TURN_BUFFER_LIMIT
+            _maxBufferTurnsState.value = DEFAULT_MAX_BUFFER_TURNS
+            _requireStartupLock.value = false
+            _requireVaultLock.value = false
+            _nexusOverlayMode.value = DEFAULT_NEXUS_OVERLAY_MODE
+            _nexusWindowNormX.value = 0.04f
+            _nexusWindowNormY.value = 0.14f
+            _nexusTabVisible.value = DEFAULT_NEXUS_TAB_VISIBLE
+            _nexusEdgeTabNormY.value = DEFAULT_NEXUS_EDGE_TAB_NORM_Y
+            _categoriesEdgeTabNormY.value = DEFAULT_CATEGORIES_EDGE_TAB_NORM_Y
+            _nexusQuickBarVisible.value = DEFAULT_NEXUS_QUICK_BAR_VISIBLE
+            _nexusQuickBarCollapsed.value = DEFAULT_NEXUS_QUICK_BAR_COLLAPSED
+            _chatTextSizeMode.value = ChatTextSizeMode.COMPACT
+            _chatProfileTabVisible.value = DEFAULT_CHAT_PROFILE_TAB_VISIBLE
+            _chatProfileTabPinned.value = DEFAULT_CHAT_PROFILE_TAB_PINNED
+            _chatProfileAutoHideEnabled.value = DEFAULT_CHAT_PROFILE_AUTO_HIDE_ENABLED
+            _notificationDeliveryMode.value = NotificationDeliveryMode.AUDIBLE
+            _crashlyticsCollectionEnabled.value = DEFAULT_CRASHLYTICS_COLLECTION_ENABLED
+            _crashlyticsVerboseVoiceLogsEnabled.value = DEFAULT_CRASHLYTICS_VERBOSE_VOICE_LOGS_ENABLED
+            _localStudioStorageLimitMbState.value = DEFAULT_LOCAL_STUDIO_STORAGE_LIMIT_MB
+            _studioDriveUploadWifiOnlyState.value = DEFAULT_STUDIO_DRIVE_UPLOAD_WIFI_ONLY
+            _studioLifecycleLoggingEnabledState.value = DEFAULT_STUDIO_LIFECYCLE_LOGGING_ENABLED
+            _wakeWordSensitivityThresholdState.value = DEFAULT_WAKE_WORD_SENSITIVITY_THRESHOLD
+            _wakeWordEnvironmentPresetState.value = WakeWordEnvironmentPreset.RELAXED_FAR_FIELD
+            _ambientNoiseFloorOffsetDbState.value = DEFAULT_AMBIENT_NOISE_FLOOR_OFFSET_DB
+            _manualVadOffsetEnabledState.value = DEFAULT_MANUAL_VAD_OFFSET_ENABLED
+            _manualVadOffsetTargetDbState.value = DEFAULT_MANUAL_VAD_OFFSET_TARGET_DB
+            _dictationSilenceThresholdSecState.value = DEFAULT_DICTATION_SILENCE_THRESHOLD_SEC
+            _autoSendAfterManualMicDictationState.value = DEFAULT_AUTO_SEND_AFTER_MANUAL_MIC_DICTATION
+            _customDictationPatternAdaptationState.value = DEFAULT_CUSTOM_DICTATION_PATTERN_ADAPTATION_ENABLED
+            _chatResponseDazzlerEnabled.value = DEFAULT_CHAT_RESPONSE_DAZZLER_ENABLED
+            _chatResponseDazzlerIntensity.value = DazzlerWaveIntensity.SUBTLE
+            _chatResponseDazzlerHapticEnabled.value = DEFAULT_CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED
+            _voiceResponseDelayMs.value = DEFAULT_VOICE_RESPONSE_DELAY_MS
+            _silentDebugOverlayEnabled.value = DEFAULT_SILENT_DEBUG_OVERLAY_ENABLED
+            _silentDebugHudNormX.value = DEFAULT_SILENT_DEBUG_HUD_NORM_X
+            _silentDebugHudNormY.value = DEFAULT_SILENT_DEBUG_HUD_NORM_Y
+            _appColorPaletteState.value = com.example.ui.theme.AppColorPalette.HUNTER_GREEN_YELLOW_BLUE
+            _globalAppThemeState.value = com.example.ui.theme.AppTheme.SYSTEM
+            _handsFreePillNormX.value = DEFAULT_HANDS_FREE_PILL_NORM_X
+            _handsFreePillNormY.value = DEFAULT_HANDS_FREE_PILL_NORM_Y
+            _syncStatusPillNormX.value = DEFAULT_SYNC_STATUS_PILL_NORM_X
+            _syncStatusPillNormY.value = DEFAULT_SYNC_STATUS_PILL_NORM_Y
+            _wsBridgePillNormX.value = DEFAULT_WS_BRIDGE_PILL_NORM_X
+            _wsBridgePillNormY.value = DEFAULT_WS_BRIDGE_PILL_NORM_Y
+            _preferBuiltInMic.value = DEFAULT_PREFER_BUILT_IN_MIC
+            _selectedTtsEngine.value = DEFAULT_SELECTED_TTS_ENGINE
+            _selectedTtsVoiceName.value = DEFAULT_SELECTED_TTS_VOICE_NAME
+            _wakeWordDetectedHapticEnabled.value = DEFAULT_WAKE_WORD_DETECTED_HAPTIC_ENABLED
+            _systemErrorHapticEnabled.value = DEFAULT_SYSTEM_ERROR_HAPTIC_ENABLED
+            _zipImportCloudUploadEnabled.value = false
+            _ttsEngineSwitchHapticEnabled.value = DEFAULT_TTS_ENGINE_SWITCH_HAPTIC_ENABLED
+            _selectedOrionVoicePersona.value = DEFAULT_SELECTED_ORION_VOICE_PERSONA
+            _ttsSentimentHapticEnabled.value = DEFAULT_TTS_SENTIMENT_HAPTIC_ENABLED
+            _ttsSentimentHapticScale.value = DEFAULT_TTS_SENTIMENT_HAPTIC_SCALE
+            _ttsSpeechRate.value = DEFAULT_TTS_SPEECH_RATE
+            _ttsSpeechPitch.value = DEFAULT_TTS_SPEECH_PITCH
+            _offlineVoiceSynthesisModeEnabled.value = DEFAULT_OFFLINE_VOICE_SYNTHESIS_MODE
+            _assistantSpeakingHapticEnabled.value = DEFAULT_ASSISTANT_SPEAKING_HAPTIC_ENABLED
+            _backgroundSyncThrottleEnabled.value = DEFAULT_BACKGROUND_SYNC_THROTTLE_ENABLED
+            _backgroundSyncBatteryThresholdPct.value = DEFAULT_BACKGROUND_SYNC_BATTERY_THRESHOLD_PCT
+            _manualLowBatterySyncOverride.value = DEFAULT_MANUAL_LOW_BATTERY_SYNC_OVERRIDE
+            _geminiNanoVoiceLanguageTag.value = DEFAULT_GEMINI_NANO_VOICE_LANGUAGE_TAG
+            _adaptiveSyncEnabled.value = DEFAULT_ADAPTIVE_SYNC_ENABLED
+            _adaptiveSyncAutoResetErrorEnabled.value = DEFAULT_ADAPTIVE_SYNC_AUTO_RESET_ERROR
+            _autoResetOverrideOnLowBatteryEnabled.value = DEFAULT_AUTO_RESET_OVERRIDE_ON_LOW_BATTERY
+            _ttsVolumeBoostEnabled.value = DEFAULT_TTS_VOLUME_BOOST_ENABLED
+            _backgroundChargingFlushEnabled.value = DEFAULT_BACKGROUND_CHARGING_FLUSH_ENABLED
+            _backgroundChargingFlushWifiOnly.value = DEFAULT_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY
+            _adaptiveSamplingModeState.value = AdaptiveSamplingMode.BALANCED_ADAPTIVE
+            _adaptiveBackgroundSensitivityThresholdState.value = DEFAULT_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD
+            _smartBatterySaverEnabledState.value = DEFAULT_SMART_BATTERY_SAVER_ENABLED
+            _aggressiveBackgroundSamplingEnabledState.value = DEFAULT_AGGRESSIVE_BACKGROUND_SAMPLING_ENABLED
+            _adaptiveBackgroundSamplingPausedState.value = DEFAULT_ADAPTIVE_BACKGROUND_SAMPLING_PAUSED
+            _sixHourBatteryAlertThresholdPctState.value = DEFAULT_SIX_HOUR_BATTERY_ALERT_THRESHOLD_PCT
+            _dailyBatteryDrainThresholdPctState.value = DEFAULT_DAILY_BATTERY_DRAIN_THRESHOLD_PCT
+            _softPowerThresholdNotificationEnabledState.value = DEFAULT_SOFT_POWER_THRESHOLD_NOTIFICATION_ENABLED
+            _softPowerNotificationThresholdPctState.value = DEFAULT_SOFT_POWER_NOTIFICATION_THRESHOLD_PCT
+            _listeningWaveformThemeState.value = ListeningWaveformTheme.HARMONIC_BARS
+            _postWakeListeningTimeoutSecState.value = DEFAULT_POST_WAKE_LISTENING_TIMEOUT_SEC
+            _proximityGestureMuteEnabledState.value = DEFAULT_PROXIMITY_GESTURE_MUTE_ENABLED
+        }
+
+        runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(1500L) {
+                dataStore.edit { preferences ->
+                    listOf(
+                        LOCAL_STUDIO_STORAGE_LIMIT_MB,
+                        STUDIO_DRIVE_UPLOAD_WIFI_ONLY,
+                        STUDIO_LIFECYCLE_LOGGING_ENABLED,
+                        MAX_BUFFER_TURNS_PREF,
+                        WAKE_SENSITIVITY_THRESHOLD_PREF,
+                        WAKE_ENV_PRESET_PREF,
+                        AMBIENT_NOISE_FLOOR_OFFSET_DB_PREF,
+                        MANUAL_VAD_OFFSET_ENABLED_PREF,
+                        MANUAL_VAD_OFFSET_TARGET_DB_PREF,
+                        DICTATION_SILENCE_THRESHOLD_SEC_PREF,
+                        AUTO_SEND_AFTER_MANUAL_MIC_DICTATION_PREF,
+                        CUSTOM_DICTATION_PATTERN_ADAPTATION_PREF,
+                        CHAT_RESPONSE_DAZZLER_ENABLED_PREF,
+                        CHAT_RESPONSE_DAZZLER_INTENSITY_PREF,
+                        CHAT_RESPONSE_DAZZLER_HAPTIC_ENABLED_PREF,
+                        VOICE_RESPONSE_DELAY_MS_PREF,
+                        SILENT_DEBUG_OVERLAY_ENABLED_PREF,
+                        HANDS_FREE_PILL_NORM_X_PREF,
+                        HANDS_FREE_PILL_NORM_Y_PREF,
+                        SYNC_STATUS_PILL_NORM_X_PREF,
+                        SYNC_STATUS_PILL_NORM_Y_PREF,
+                        WS_BRIDGE_PILL_NORM_X_PREF,
+                        WS_BRIDGE_PILL_NORM_Y_PREF,
+                        PREFER_BUILT_IN_MIC_PREF,
+                        SELECTED_TTS_ENGINE_PREF,
+                        SELECTED_TTS_VOICE_NAME_PREF,
+                        WAKE_WORD_DETECTED_HAPTIC_ENABLED_PREF,
+                        TTS_ENGINE_SWITCH_HAPTIC_ENABLED_PREF,
+                        SELECTED_ORION_VOICE_PERSONA_PREF,
+                        TTS_SENTIMENT_HAPTIC_ENABLED_PREF,
+                        TTS_SENTIMENT_HAPTIC_SCALE_PREF,
+                        TTS_SPEECH_RATE_PREF,
+                        TTS_SPEECH_PITCH_PREF,
+                        OFFLINE_VOICE_SYNTHESIS_MODE_PREF,
+                        SYSTEM_ERROR_HAPTIC_ENABLED_PREF,
+                        ZIP_IMPORT_CLOUD_UPLOAD_ENABLED_PREF,
+                        BACKUP_RETENTION_DAYS_PREF
+                    ).forEach { preferences.remove(it) }
+                }
+            }
+        }
+
+        runCatching { LocalSettingsAndVoiceStore.resetToDefaults(appCtx) }
+        runCatching { com.example.profile.HardwareProfileOptimizerAndSyncManager.resetCalibrationHistoryAndBlacklist(appCtx) }
+        runCatching { WakeWordDataStoreManager.resetCalibrationAndSensitivitySettingsToDefaults(appCtx) }
+        runCatching { com.example.ui.theme.ThemePreferenceRepository.resetToDefaults(appCtx) }
+        runCatching { com.example.haptics.HapticLightPreferenceRepository.resetToDefaults(appCtx) }
+
+        com.example.voice.AudioStateMediator.setTtsVolumeBoostEnabled(
+            enabled = DEFAULT_TTS_VOLUME_BOOST_ENABLED,
+            source = "factory_settings_reset"
+        )
+        com.example.voice.AudioStateMediator.setBaseTtsOutputVolume(
+            volume = 1.0f,
+            source = "factory_settings_reset"
+        )
+        com.example.ai.GeminiRepository.onModelTierUpdated(GeminiModelTier.STANDARD)
+        com.example.ai.GeminiRepository.onProcessingModeUpdated(GeminiProcessingMode.ONLINE)
+        com.example.security.VaultSessionManager.initializeBootPosture(
+            requireStartupLock = false,
+            requireVaultLock = false
+        )
+        com.example.voice.WakeWordVoiceService.setAdaptiveSamplingMode(AdaptiveSamplingMode.BALANCED_ADAPTIVE, appCtx)
+        com.example.voice.WakeWordVoiceService.setAdaptiveBackgroundSensitivityThreshold(
+            DEFAULT_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD,
+            appCtx
+        )
+        com.example.voice.WakeWordVoiceService.setAggressiveBackgroundSamplingEnabled(
+            DEFAULT_AGGRESSIVE_BACKGROUND_SAMPLING_ENABLED,
+            appCtx
+        )
+        com.example.voice.WakeWordVoiceService.setAdaptiveBackgroundSamplingPaused(
+            DEFAULT_ADAPTIVE_BACKGROUND_SAMPLING_PAUSED,
+            appCtx
+        )
+        runCatching {
+            com.example.ui.auth.AuthRepository.signOut(appCtx, clearCredentialState = true)
         }
     }
 }

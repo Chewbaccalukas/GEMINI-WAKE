@@ -763,9 +763,18 @@ class WakeWordVoiceService : Service() {
         reason: String,
         scoState: Int? = null
     ) {
+        val isUsbRouteEvent = reason.startsWith("usb_", ignoreCase = true)
         val isScoEvent = scoState != null || reason.contains("SCO_AUDIO_STATE", ignoreCase = true)
-        val isScoDisconnected = scoState == AudioManager.SCO_AUDIO_STATE_DISCONNECTED ||
-            (reason.contains("SCO_AUDIO_STATE", ignoreCase = true) && reason.contains("state=0", ignoreCase = true))
+        val isScoDisconnected = !isUsbRouteEvent && (
+            scoState == AudioManager.SCO_AUDIO_STATE_DISCONNECTED ||
+                (reason.contains("SCO_AUDIO_STATE", ignoreCase = true) && reason.contains("state=0", ignoreCase = true)) ||
+                reason.contains("device_removed", ignoreCase = true) ||
+                reason.contains("bluetooth_disconnect", ignoreCase = true) ||
+                reason.contains("bt_disconnect", ignoreCase = true)
+            )
+        if (isUsbRouteEvent) {
+            AudioRouteMonitor.refreshRouteTelemetryAndOutputs(applicationContext)
+        }
 
         if (isScoDisconnected) {
             forceBuiltInMicAfterScoDisconnect = true
@@ -779,17 +788,17 @@ class WakeWordVoiceService : Service() {
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     runCatching {
-                        val commDevice = am.communicationDevice
-                        if (commDevice != null && (
-                                commDevice.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                                    commDevice.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                                )
-                        ) {
-                            am.clearCommunicationDevice()
+                        am.clearCommunicationDevice()
+                        val builtInMic = am.availableCommunicationDevices.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+                        }
+                        if (builtInMic != null) {
+                            am.setCommunicationDevice(builtInMic)
                         }
                     }
                 }
             }
+            com.example.util.LatencyTelemetryTracker.forceAudioInputRoute(com.example.util.LatencyDebugMetrics.ROUTE_BUILTIN)
             AudioRouteMonitor.lockAudioManagerToBuiltInMicIfPreferred(applicationContext, preferBuiltInMic = true)
         }
 
@@ -868,6 +877,9 @@ class WakeWordVoiceService : Service() {
         }
         runCatching {
             BatterySaverMonitorWorker.registerBackgroundBatteryObserver(applicationContext)
+        }
+        runCatching {
+            AudioRouteMonitor.registerAudioDeviceCallback(applicationContext)
         }
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -3293,6 +3305,9 @@ class WakeWordVoiceService : Service() {
         @Volatile
         private var activeInstance: WakeWordVoiceService? = null
 
+        @JvmStatic
+        fun getActiveInstance(): WakeWordVoiceService? = activeInstance
+
         @Volatile
         var synchronousDictationHandoffReleaseCount: Int = 0
             private set
@@ -3430,6 +3445,20 @@ class WakeWordVoiceService : Service() {
                     isPaused = false
                 )
             }
+        }
+
+        fun resetContentionOrPausedErrorBlock() {
+            isIntentionallyPaused = false
+            _isExternalSpeechRecognizerActive.value = false
+            _isInputFocusPaused.value = false
+            updateServiceRecognitionState(
+                phase = if (_isServiceSpeechRecognizerListening.value) ServiceRecognitionPhase.PASSIVE_WAKE else ServiceRecognitionPhase.IDLE,
+                isPaused = false
+            )
+            dispatchDiagnosticTrace(
+                "SERVICE_RESET_CONTENTION_OR_PAUSED_BLOCK",
+                "cleared intentionallyPaused and extSrActive so SR events are unblocked"
+            )
         }
 
         private val idempotentReleaseLock = Any()

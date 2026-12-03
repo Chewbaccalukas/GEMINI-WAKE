@@ -71,7 +71,15 @@ class OfflineVoicePreCacheWorker(
                 }
             )
             if (resultState.status == OfflineVoicePreCacheStatus.ERROR) {
-                Result.retry()
+                if (runAttemptCount < 3) {
+                    Result.retry()
+                } else {
+                    com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed(
+                        workerLabel = "Offline voice cache",
+                        detail = resultState.errorMessage
+                    )
+                    Result.failure()
+                }
             } else {
                 Result.success(
                     workDataOf(
@@ -82,12 +90,22 @@ class OfflineVoicePreCacheWorker(
                 )
             }
         } catch (t: Throwable) {
+            com.example.util.rethrowIfCancellation(t)
             Log.w(TAG, "OfflineVoicePreCacheWorker failed: ${t.message}", t)
+            val errMsg = t.message ?: "Unable to pre-cache offline voice models."
             _preCacheState.value = _preCacheState.value.copy(
                 status = OfflineVoicePreCacheStatus.ERROR,
-                errorMessage = t.message ?: "Unable to pre-cache offline voice models."
+                errorMessage = errMsg
             )
-            Result.retry()
+            if (runAttemptCount < 3) {
+                Result.retry()
+            } else {
+                com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed(
+                    workerLabel = "Offline voice cache",
+                    detail = t.localizedMessage
+                )
+                Result.failure()
+            }
         }
     }
 

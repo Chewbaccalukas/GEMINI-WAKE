@@ -14,15 +14,26 @@ class RedditReplyWatcherWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val pollResult = runCatching {
             RedditReplyWatcherManager.pollAllWatchedPostsNow(applicationContext)
-        }.getOrElse {
-            return@withContext if (runAttemptCount < 3) Result.retry() else Result.failure()
+        }.getOrElse { err ->
+            com.example.util.rethrowIfCancellation(err)
+            return@withContext if (runAttemptCount < 3) {
+                Result.retry()
+            } else {
+                com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed(
+                    workerLabel = "Reddit reply watcher",
+                    detail = err.localizedMessage
+                )
+                Result.failure()
+            }
         }
 
-        if (pollResult.checkedCount > 0 &&
-            pollResult.errors.size >= pollResult.checkedCount &&
-            runAttemptCount < 3
-        ) {
-            Result.retry()
+        if (pollResult.checkedCount > 0 && pollResult.errors.size >= pollResult.checkedCount) {
+            if (runAttemptCount < 3) {
+                Result.retry()
+            } else {
+                com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed("Reddit reply watcher")
+                Result.failure()
+            }
         } else {
             Result.success()
         }

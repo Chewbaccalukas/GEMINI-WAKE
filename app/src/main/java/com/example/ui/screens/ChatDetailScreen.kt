@@ -30,6 +30,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -76,12 +78,16 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import android.graphics.BitmapFactory
 import com.example.voice.HandsFreeVoiceState
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -202,8 +208,11 @@ import com.example.R
 import com.example.ui.components.ChatCustomizableBackgroundLayer
 import com.example.ui.components.ChatOptionsDrawerOverlay
 import com.example.ui.components.ChatSecondaryControlsStrip
+import com.example.ui.components.CompactMiniAudioPlayerBar
 import com.example.ui.components.MarkdownMessageContent
+import com.example.ui.components.MiniAudioPlayerUiState
 import com.example.ui.components.PREDEFINED_CHAT_COLOR_PALETTES
+import com.example.ui.components.PinnedTurnsSheet
 import com.example.ui.components.ProceduralChatWallpaper
 import com.example.ui.components.ThemePickerBottomSheet
 import com.example.ui.components.wakeWordListeningAmbientGlow
@@ -212,6 +221,8 @@ import com.example.ui.theme.GemiThemePalette
 import com.example.ui.theme.LocalChatThemeColors
 import com.example.ui.theme.ThemePreferenceRepository
 import com.example.util.AppSettingsManager
+import com.example.util.LocalPinnedTurnsStore
+import com.example.util.PinnedTurnRecord
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -392,7 +403,19 @@ fun ChatDetailScreen(
     onOpenVoiceDiagnostics: () -> Unit = {},
     isTurnWatchdogPromptVisible: Boolean = false,
     onCancelActiveTurn: () -> Unit = { viewModel?.cancelActiveGenerationTurn() },
-    onShareChatAsText: (() -> Unit)? = null
+    onShareChatAsText: (() -> Unit)? = null,
+    onExportChatAsZip: (() -> Unit)? = null,
+    onOpenImportExportHub: (() -> Unit)? = null,
+    miniAudioState: MiniAudioPlayerUiState = MiniAudioPlayerUiState(),
+    onToggleMiniAudioPlayPause: () -> Unit = { viewModel?.toggleMiniAudioPlayPause() },
+    onStopAndDismissMiniAudio: () -> Unit = { viewModel?.stopAndDismissMiniAudio() },
+    renderCategoryCollapsedEdgePill: Boolean = true,
+    onOpenPdfPreview: ((uriString: String, fileName: String?, fallbackBytes: ByteArray?) -> Unit)? = if (viewModel != null) {
+        { uri, name, bytes -> viewModel.openChatPdfPreviewFromUri(uri, name, bytes) }
+    } else {
+        null
+    },
+    onOpenLocalPdfPickerForSplit: (() -> Unit)? = null
 ) {
 
 
@@ -485,6 +508,7 @@ fun ChatDetailScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     var pendingAutoFocusFloating by remember(chat.id) { mutableStateOf(false) }
     val vmActivateTextInputEvent = viewModel?.activateTextInputEvent?.collectAsState()?.value ?: 0L
+    val vmFocusComposerOnlyEvent = viewModel?.focusComposerOnlyEvent?.collectAsState()?.value ?: 0L
     val effectiveActivateTextInputEvent = activateTextInputEvent + vmActivateTextInputEvent
     val vmStagingAttachment = viewModel?.isStagingAttachment?.collectAsState()?.value ?: false
     val effectiveIsStagingAttachment = isStagingAttachment || vmStagingAttachment
@@ -504,6 +528,16 @@ fun ChatDetailScreen(
             activateComposerInput()
         }
     }
+    LaunchedEffect(vmFocusComposerOnlyEvent) {
+        if (vmFocusComposerOnlyEvent > 0L) {
+            if (isInputFloating && isFloatingCollapsedToDot) {
+                isFloatingCollapsedToDot = false
+                kotlinx.coroutines.yield()
+            }
+            viewModel?.markManualMicFocusRequested(1800L)
+            runCatching { composerFocusRequester.requestFocus() }
+        }
+    }
     LaunchedEffect(isInputFloating, isFloatingCollapsedToDot, pendingAutoFocusFloating) {
         if (pendingAutoFocusFloating && (!isInputFloating || !isFloatingCollapsedToDot)) {
             kotlinx.coroutines.yield()
@@ -521,6 +555,30 @@ fun ChatDetailScreen(
     val isQuietModeEnabled by com.example.util.AppSettingsManager.quietModeEnabled.collectAsState()
     val listState = rememberLazyListState()
     var pulsingJumpMessageId by remember(chat.id) { mutableStateOf<Long?>(null) }
+    val allPinnedTurns by LocalPinnedTurnsStore.pinnedTurns.collectAsStateWithLifecycle()
+    val currentChatPinnedTurns = remember(allPinnedTurns, chat.id) {
+        allPinnedTurns.filter { it.isPinned && it.chatId == chat.id }
+    }
+    var showPinnedTurnsSheet by remember(chat.id) { mutableStateOf(false) }
+    var showHeaderOverflowMenu by remember(chat.id) { mutableStateOf(false) }
+
+    val edgeCategoriesSignal by com.example.ui.components.GlobalDrawerController.toggleCategoriesEdgeEvent.collectAsStateWithLifecycle()
+    var lastHandledEdgeCategoriesSignal by remember { mutableStateOf(edgeCategoriesSignal) }
+    LaunchedEffect(edgeCategoriesSignal) {
+        if (edgeCategoriesSignal > lastHandledEdgeCategoriesSignal) {
+            lastHandledEdgeCategoriesSignal = edgeCategoriesSignal
+            isChatCategoryBarCollapsed = !isChatCategoryBarCollapsed
+        }
+    }
+
+    val edgePinnedTurnsSignal by com.example.ui.components.GlobalDrawerController.openPinnedTurnsEdgeEvent.collectAsStateWithLifecycle()
+    var lastHandledEdgePinnedTurnsSignal by remember { mutableStateOf(edgePinnedTurnsSignal) }
+    LaunchedEffect(edgePinnedTurnsSignal) {
+        if (edgePinnedTurnsSignal > lastHandledEdgePinnedTurnsSignal) {
+            lastHandledEdgePinnedTurnsSignal = edgePinnedTurnsSignal
+            showPinnedTurnsSheet = true
+        }
+    }
 
     // Multimodal Photo & Video Picker (up to 3 items)
     val attachImagePickerLauncher = rememberLauncherForActivityResult(
@@ -573,8 +631,11 @@ fun ChatDetailScreen(
     val vmClipboardSnapshot by (viewModel?.clipboardSnapshot?.collectAsState()
         ?: remember { mutableStateOf<com.example.util.ClipboardSnapshot?>(null) })
 
-    // Helper to inspect system ClipboardManager.primaryClip for image/png or image/jpeg URI
+    // Helper to inspect system ClipboardManager.primaryClipDescription for image/* and copy URI into offline_attachments
     val tryPasteImageFromClipboard: (Boolean) -> Boolean = { showFeedbackToast ->
+        val clipboard = com.example.util.ClipboardHelper.resolveClipboardManager(context)
+        val hasImageMime = clipboard?.primaryClipDescription?.hasMimeType("image/*") == true ||
+            com.example.util.ClipboardHelper.hasClipboardImage(context)
         val handledByViewModel = if (viewModel != null) {
             viewModel.checkAndStageClipboardImage(context, forceFromUserAction = showFeedbackToast)
         } else {
@@ -585,12 +646,23 @@ fun ChatDetailScreen(
                 Toast.makeText(context, "Image pasted from clipboard", Toast.LENGTH_SHORT).show()
             }
             true
-        } else if (viewModel == null) {
-            val foundUri = com.example.util.ClipboardHelper.findReadableImageUri(context)
-            if (foundUri != null) {
-                onStageAttachedImageUri(foundUri)
-                if (showFeedbackToast) {
-                    Toast.makeText(context, "Image pasted from clipboard", Toast.LENGTH_SHORT).show()
+        } else if (viewModel == null && hasImageMime) {
+            val foundPair = com.example.util.ClipboardHelper.findReadableImageWithMime(context)
+            if (foundPair != null) {
+                shareTxtScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val copied = com.example.media.MediaAttachmentManager.copyClipboardImageToOfflineAttachments(
+                        context = context,
+                        uri = foundPair.first,
+                        mimeTypeHint = foundPair.second
+                    )
+                    if (copied is com.example.media.CachedCopyResult.Success) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            onStageAttachedImageUri(copied.uri)
+                            if (showFeedbackToast) {
+                                Toast.makeText(context, "Image pasted from clipboard", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
                 }
                 true
             } else {
@@ -1334,29 +1406,9 @@ fun ChatDetailScreen(
                                     text = chat.title,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                // API Key Status Pill
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            if (activeKeyType == ActiveKeyType.PRIMARY) MaterialTheme.colorScheme.surfaceVariant
-                                            else MaterialTheme.colorScheme.tertiaryContainer
-                                        )
-                                        .clickable(onClick = onToggleActiveKey)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        .testTag("api_key_status_pill")
-                                ) {
-                                    Text(
-                                        text = activeKeyType.shortLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = if (activeKeyType == ActiveKeyType.PRIMARY) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onTertiaryContainer
-                                    )
-                                }
-
                                 if (isPinnedChat) {
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Icon(
@@ -1368,7 +1420,6 @@ fun ChatDetailScreen(
                                             .testTag("chat_detail_pinned_indicator")
                                     )
                                 }
-
                                 if (chat.isDefaultWakeChat) {
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Icon(
@@ -1379,180 +1430,22 @@ fun ChatDetailScreen(
                                     )
                                 }
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = buildString {
-                                        append("Wake: \"${chat.wakeWord}\"")
-                                        if (!chatCategory.isNullOrBlank()) {
-                                            append(" • 📁 $chatCategory")
-                                        }
-                                        if (chatTags.isNotEmpty()) {
-                                            append(" • ${chatTags.take(2).joinToString(" ") { "#$it" }}")
-                                        }
-                                        if (chat.totalVoiceCommands > 0) {
-                                            append(" • ${chat.totalVoiceCommands} cmd${if (chat.totalVoiceCommands == 1) "" else "s"}")
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                            }
+                            Text(
+                                text = buildString {
+                                    append("Wake: \"${chat.wakeWord}\"")
+                                    if (!chatCategory.isNullOrBlank()) {
+                                        append(" • $chatCategory")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 },
                 actions = {
-                    com.example.ui.components.TopBarClockTrackerDrawerButton()
-
-                    // Persistent Category Filter Toggle + Icon in Chat Interface Header (>= 48.dp target)
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (!isChatCategoryBarCollapsed) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                        },
-                        modifier = Modifier
-                            .padding(start = 4.dp, end = 2.dp)
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { isChatCategoryBarCollapsed = !isChatCategoryBarCollapsed }
-                            .testTag("chat_header_category_filter_toggle")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Folder,
-                                contentDescription = "Toggle Category Filter Bar",
-                                tint = if (!isChatCategoryBarCollapsed) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = (chatCategory ?: selectedChatCategoryFilter ?: "All").take(8),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (!isChatCategoryBarCollapsed) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = shareChatAsPlainTextAction,
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .minimumInteractiveComponentSize()
-                            .testTag("chat_header_share_txt_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = stringResource(R.string.chat_share_txt_cd),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    // Header Toggle to Expand / Collapse Conversation Summary & Sync Drawer (collapsed by default)
-                    IconButton(
-                        onClick = {
-                            if (!isSummaryCardVisible) {
-                                isSummaryCardVisible = true
-                                isSummaryCardExpanded = true
-                            } else {
-                                isSummaryCardExpanded = !isSummaryCardExpanded
-                                isSummaryCardVisible = isSummaryCardExpanded
-                            }
-                        },
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .minimumInteractiveComponentSize()
-                            .testTag("chat_header_summary_toggle_button")
-                    ) {
-                        Box(contentAlignment = Alignment.TopEnd) {
-                            Icon(
-                                imageVector = Icons.Default.Description,
-                                contentDescription = if (isSummaryCardVisible && isSummaryCardExpanded) {
-                                    "Collapse Conversation Summary Drawer"
-                                } else {
-                                    "Expand Conversation Summary Drawer"
-                                },
-                                tint = if (isSummaryCardVisible && isSummaryCardExpanded) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                            if (triggerBanner != null || wakeConversationSummary != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF10B981))
-                                )
-                            }
-                        }
-                    }
-
-                    // Header Toggle to Open / Close Infinite Adventure Engine Side Drawer
-                    IconButton(
-                        onClick = {
-                            val nextOpen = !activeAdventureState.isDrawerOpen
-                            if (viewModel != null) {
-                                if (nextOpen) {
-                                    viewModel.openAdventureDrawer()
-                                } else {
-                                    viewModel.closeAdventureDrawer()
-                                }
-                            } else {
-                                fallbackAdventureState = fallbackAdventureState.copy(isDrawerOpen = nextOpen)
-                            }
-                            adventureScope.launch {
-                                if (nextOpen) adventureDrawerState.open() else adventureDrawerState.close()
-                            }
-                        },
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .minimumInteractiveComponentSize()
-                            .testTag("chat_header_adventure_drawer_button")
-                    ) {
-                        Box(contentAlignment = Alignment.TopEnd) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = "Toggle Infinite Adventure Engine Drawer",
-                                tint = if (activeAdventureState.isAdventureModeEnabled || activeAdventureState.isDrawerOpen) {
-                                    accentColor
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                            if (activeAdventureState.isAdventureModeEnabled || activeAdventureState.isSaveSentinelAlertVisible) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (activeAdventureState.isSaveSentinelAlertVisible) Color(0xFFF59E0B)
-                                            else Color(0xFF10B981)
-                                        )
-                                )
-                            }
-                        }
-                    }
-
                     if (isSpeaking) {
                         IconButton(
                             onClick = onStopSpeaking,
@@ -1569,6 +1462,154 @@ fun ChatDetailScreen(
                         }
                     }
 
+                    Box {
+                        IconButton(
+                            onClick = { showHeaderOverflowMenu = true },
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("chat_header_overflow_menu_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "More Chat Actions",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showHeaderOverflowMenu,
+                            onDismissRequest = { showHeaderOverflowMenu = false },
+                            modifier = Modifier.testTag("chat_header_overflow_menu")
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("In-App Web Browser") },
+                                leadingIcon = { Icon(Icons.Default.Public, contentDescription = null) },
+                                onClick = {
+                                    showHeaderOverflowMenu = false
+                                    com.example.util.InAppBrowserLauncher.openUrl(
+                                        context = context,
+                                        rawUrl = "https://www.google.com",
+                                        chatTitle = chat.title
+                                    )
+                                },
+                                modifier = Modifier.testTag("chat_overflow_in_app_browser_item")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Browser Bookmarks") },
+                                leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                                onClick = {
+                                    showHeaderOverflowMenu = false
+                                    com.example.util.InAppBrowserLauncher.openUrl(
+                                        context = context,
+                                        rawUrl = "https://www.google.com",
+                                        chatTitle = chat.title,
+                                        initialBookmarksOpen = true
+                                    )
+                                },
+                                modifier = Modifier.testTag("chat_overflow_browser_bookmarks_item")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text("Category Filter (${chatCategory ?: selectedChatCategoryFilter ?: "All"})")
+                                },
+                                leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                                onClick = {
+                                    showHeaderOverflowMenu = false
+                                    isChatCategoryBarCollapsed = !isChatCategoryBarCollapsed
+                                },
+                                modifier = Modifier.testTag("chat_header_category_filter_toggle")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (isSummaryCardVisible && isSummaryCardExpanded) {
+                                            "Hide Conversation Summary"
+                                        } else {
+                                            "Show Conversation Summary"
+                                        }
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
+                                onClick = {
+                                    showHeaderOverflowMenu = false
+                                    if (!isSummaryCardVisible) {
+                                        isSummaryCardVisible = true
+                                        isSummaryCardExpanded = true
+                                    } else {
+                                        isSummaryCardExpanded = !isSummaryCardExpanded
+                                        isSummaryCardVisible = isSummaryCardExpanded
+                                    }
+                                },
+                                modifier = Modifier.testTag("chat_header_summary_toggle_button")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (activeAdventureState.isDrawerOpen) {
+                                            "Close Adventure Engine"
+                                        } else {
+                                            "Infinite Adventure Engine"
+                                        }
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                                onClick = {
+                                    showHeaderOverflowMenu = false
+                                    val nextOpen = !activeAdventureState.isDrawerOpen
+                                    if (viewModel != null) {
+                                        if (nextOpen) {
+                                            viewModel.openAdventureDrawer()
+                                        } else {
+                                            viewModel.closeAdventureDrawer()
+                                        }
+                                    } else {
+                                        fallbackAdventureState = fallbackAdventureState.copy(isDrawerOpen = nextOpen)
+                                    }
+                                    adventureScope.launch {
+                                        if (nextOpen) adventureDrawerState.open() else adventureDrawerState.close()
+                                    }
+                                },
+                                modifier = Modifier.testTag("chat_header_adventure_drawer_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("API Key Tier: ${activeKeyType.shortLabel}") },
+                                leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null) },
+                                onClick = {
+                                    showHeaderOverflowMenu = false
+                                    onToggleActiveKey()
+                                },
+                                modifier = Modifier.testTag("api_key_status_pill")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share Transcript (TXT)") },
+                                leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                onClick = {
+                                    showHeaderOverflowMenu = false
+                                    shareChatAsPlainTextAction()
+                                },
+                                modifier = Modifier.testTag("chat_header_share_txt_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Import / Export Hub") },
+                                leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                                onClick = {
+                                    showHeaderOverflowMenu = false
+                                    (onOpenImportExportHub ?: onOpenImportDialog).invoke()
+                                },
+                                modifier = Modifier.testTag("chat_overflow_import_export_hub_item")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Clocks & Trackers Drawer") },
+                                leadingIcon = { Icon(Icons.Default.AccessTime, contentDescription = null) },
+                                onClick = {
+                                    showHeaderOverflowMenu = false
+                                    com.example.ui.components.GlobalDrawerController.openRightQuickActionDrawer()
+                                },
+                                modifier = Modifier.testTag("top_bar_clock_tracker_drawer_button")
+                            )
+                        }
+                    }
                 },
                 expandedHeight = if (isCompactLandscape) 52.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -1611,6 +1652,15 @@ fun ChatDetailScreen(
                                         isAutoSpeakEnabled = isAutoSpeakEnabled,
                                         isSleepMode = isSleepMode,
                                         isNexusTabVisible = isNexusTabVisible,
+                                        pinnedTurnsCount = currentChatPinnedTurns.size,
+                                        onOpenPinnedTurns = { showPinnedTurnsSheet = true },
+                                        onOpenInAppBrowser = {
+                                            com.example.util.InAppBrowserLauncher.openUrl(
+                                                context = context,
+                                                rawUrl = "https://www.google.com",
+                                                chatTitle = chat.title
+                                            )
+                                        },
                                         onOpenDrawer = openChatOptionsDrawer
                                     )
                                 }
@@ -1731,6 +1781,15 @@ fun ChatDetailScreen(
                     )
                 }
 
+                // 38.dp Compact Mini Audio / TTS Player directly above the chat composer
+                CompactMiniAudioPlayerBar(
+                    state = miniAudioState,
+                    onTogglePlayPause = onToggleMiniAudioPlayPause,
+                    onStopAndDismiss = onStopAndDismissMiniAudio,
+                    accentColor = accentColor,
+                    tagPrefix = "chat"
+                )
+
                 if (isInputFloating) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -1836,6 +1895,13 @@ fun ChatDetailScreen(
                             attachedImageUri = attachedImageUri,
                             stagedAttachment = stagedAttachment,
                             onClearStagedAttachment = onClearAttachedImage,
+                            onPreviewStagedPdf = stagedAttachment?.takeIf {
+                                com.example.cache.ChatMemoryBufferManager.isPdfAttachment(it.fileName, it.mimeType, it.uri.toString())
+                            }?.let { pdfPayload ->
+                                {
+                                    onOpenPdfPreview?.invoke(pdfPayload.uri.toString(), pdfPayload.fileName, pdfPayload.bytes)
+                                }
+                            },
                             isVoiceRecording = isVoiceRecording,
                             isInChatDictationActive = isInChatDictationActive,
                             audioRmsDb = audioRmsDb,
@@ -1991,6 +2057,13 @@ fun ChatDetailScreen(
                         attachedImageUri = attachedImageUri,
                         stagedAttachment = stagedAttachment,
                         onClearStagedAttachment = onClearAttachedImage,
+                        onPreviewStagedPdf = stagedAttachment?.takeIf {
+                            com.example.cache.ChatMemoryBufferManager.isPdfAttachment(it.fileName, it.mimeType, it.uri.toString())
+                        }?.let { pdfPayload ->
+                            {
+                                onOpenPdfPreview?.invoke(pdfPayload.uri.toString(), pdfPayload.fileName, pdfPayload.bytes)
+                            }
+                        },
                         isVoiceRecording = isVoiceRecording,
                         isInChatDictationActive = isInChatDictationActive,
                         audioRmsDb = audioRmsDb,
@@ -2769,6 +2842,15 @@ fun ChatDetailScreen(
                                 isAutoSpeakEnabled = isAutoSpeakEnabled,
                                 isSleepMode = isSleepMode,
                                 isNexusTabVisible = isNexusTabVisible,
+                                pinnedTurnsCount = currentChatPinnedTurns.size,
+                                onOpenPinnedTurns = { showPinnedTurnsSheet = true },
+                                onOpenInAppBrowser = {
+                                    com.example.util.InAppBrowserLauncher.openUrl(
+                                        context = context,
+                                        rawUrl = "https://www.google.com",
+                                        chatTitle = chat.title
+                                    )
+                                },
                                 onOpenDrawer = openChatOptionsDrawer
                             )
                             com.example.ui.components.CompactAutoHideChatProfileBar(
@@ -2826,10 +2908,36 @@ fun ChatDetailScreen(
                     key = { message -> message.id }
                 ) { message ->
                     val effectiveMessageCategory = messageCategoryMap[message.id] ?: chatCategory
+                    val matchedPinnedTurn = currentChatPinnedTurns.firstOrNull { it.id == message.id }
                     ChatMessageBubble(
                         message = message,
                         messageCategory = effectiveMessageCategory,
                         isJumpHighlighted = pulsingJumpMessageId == message.id,
+                        pinnedRecord = matchedPinnedTurn,
+                        onTogglePin = { targetMsg ->
+                            LocalPinnedTurnsStore.togglePinMessage(context, targetMsg)
+                        },
+                        onSaveEditedPinNote = { pinId, note ->
+                            LocalPinnedTurnsStore.updateEditedText(context, pinId, note)
+                        },
+                        onInsertPinnedIntoDraft = { snippet ->
+                            val clean = snippet.trim()
+                            if (clean.isNotEmpty()) {
+                                val cur = inputText.text
+                                val nextText = if (cur.isBlank()) clean else "${cur.trimEnd()}\n$clean"
+                                inputText = TextFieldValue(
+                                    text = nextText,
+                                    selection = androidx.compose.ui.text.TextRange(nextText.length)
+                                )
+                                activateComposerInput()
+                            }
+                        },
+                        onReSendPinnedTurn = { prompt ->
+                            onSendMessage(prompt)
+                        },
+                        onUnpinTurn = { pinId ->
+                            LocalPinnedTurnsStore.unpinTurn(context, pinId)
+                        },
                         onSpeak = {
                             onSpeakText(message.content)
                         },
@@ -2869,7 +2977,8 @@ fun ChatDetailScreen(
                         equalizerPalette = equalizerPalette,
                         equalizerSensitivity = equalizerSensitivity,
                         onEqualizerSettingsChange = onEqualizerSettingsChange,
-                        accentColor = accentColor
+                        accentColor = accentColor,
+                        onOpenPdfPreview = onOpenPdfPreview
                     )
                 }
 
@@ -3070,6 +3179,7 @@ fun ChatDetailScreen(
                         onReassignChatCategory(newCategory)
                     },
                     testTagPrefix = "chat",
+                    renderCollapsedEdgePill = renderCategoryCollapsedEdgePill,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(end = 2.dp)
@@ -3119,8 +3229,82 @@ fun ChatDetailScreen(
             onUpdateChatTheme = onUpdateChatTheme,
             onShareChatAsText = shareChatAsPlainTextAction,
             isCloudSyncFlushing = isCloudSyncFlushing,
-            onFlushToCloud = onFlushToCloud
+            onFlushToCloud = onFlushToCloud,
+            onRollbackTuning = {
+                com.example.profile.AcousticTuningManager.rollbackTuning(context)
+            },
+            pinnedTurnsCount = currentChatPinnedTurns.size,
+            onOpenPinnedTurns = { showPinnedTurnsSheet = true },
+            onExportChatAsZip = { onExportChatAsZip?.invoke() },
+            onOpenImportExportHub = {
+                if (onOpenImportExportHub != null) {
+                    onOpenImportExportHub()
+                } else {
+                    onOpenImportDialog()
+                }
+            },
+            onOpenLocalPdfSplitter = { onOpenLocalPdfPickerForSplit?.invoke() }
         )
+
+        LaunchedEffect(chat.id, isolatedMessages.size) {
+            LocalPinnedTurnsStore.ensureLoadedSynchronously(context)
+            LocalPinnedTurnsStore.seedMissingLegacyPinsFromMessages(
+                context = context,
+                legacyPinnedIds = AppSettingsManager.pinnedMessageIds.value,
+                messages = isolatedMessages
+            )
+        }
+
+        if (showPinnedTurnsSheet) {
+            val chatsByIdMap = remember(allChats, chat) {
+                (allChats + chat).associateBy { it.id }
+            }
+            PinnedTurnsSheet(
+                isOpen = showPinnedTurnsSheet,
+                currentChatId = chat.id,
+                chatsById = chatsByIdMap,
+                allPins = allPinnedTurns,
+                onDismiss = { showPinnedTurnsSheet = false },
+                onSaveEditedNote = { pinId, editedText ->
+                    LocalPinnedTurnsStore.updateEditedText(context, pinId, editedText)
+                    Toast.makeText(context, "Pinned note saved on-device", Toast.LENGTH_SHORT).show()
+                },
+                onInsertIntoDraft = { snippet ->
+                    val clean = snippet.trim()
+                    if (clean.isNotEmpty()) {
+                        val cur = inputText.text
+                        val nextText = if (cur.isBlank()) clean else "${cur.trimEnd()}\n$clean"
+                        inputText = TextFieldValue(
+                            text = nextText,
+                            selection = androidx.compose.ui.text.TextRange(nextText.length)
+                        )
+                        activateComposerInput()
+                    }
+                },
+                onReSendPin = { prompt ->
+                    onSendMessage(prompt)
+                },
+                onUnpin = { pinId ->
+                    LocalPinnedTurnsStore.unpinTurn(context, pinId)
+                },
+                onJumpToMessage = { targetChatId, targetMsgId ->
+                    if (targetChatId == chat.id) {
+                        val headerOffset = if (hasMoreOlderMessages) 1 else 0
+                        val idx = isolatedMessages.indexOfFirst { it.id == targetMsgId }
+                        if (idx >= 0) {
+                            pulsingJumpMessageId = targetMsgId
+                            shareTxtScope.launch {
+                                listState.animateScrollToItem(headerOffset + idx)
+                            }
+                        }
+                    } else if (viewModel != null) {
+                        viewModel.openChatAtMessage(targetChatId, targetMsgId)
+                    } else {
+                        onSelectChatFromCategoryBar(targetChatId)
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -3155,7 +3339,14 @@ fun ChatMessageBubble(
     equalizerSensitivity: Float = 1.0f,
     onEqualizerSettingsChange: ((com.example.ui.components.EqualizerPalette, Float) -> Unit)? = null,
     accentColor: Color = Color(0xFF38BDF8),
-    isJumpHighlighted: Boolean = false
+    isJumpHighlighted: Boolean = false,
+    pinnedRecord: PinnedTurnRecord? = null,
+    onTogglePin: ((ChatMessage) -> Unit)? = null,
+    onSaveEditedPinNote: ((Long, String) -> Unit)? = null,
+    onInsertPinnedIntoDraft: ((String) -> Unit)? = null,
+    onReSendPinnedTurn: ((String) -> Unit)? = null,
+    onUnpinTurn: ((Long) -> Unit)? = null,
+    onOpenPdfPreview: ((uriString: String, fileName: String?, fallbackBytes: ByteArray?) -> Unit)? = null
 ) {
 
 
@@ -3193,7 +3384,7 @@ fun ChatMessageBubble(
 
     val textSizeMode by AppSettingsManager.chatTextSizeMode.collectAsState()
     val pinnedMessageIds by AppSettingsManager.pinnedMessageIds.collectAsState()
-    val isMessagePinned = message.id > 0L && message.id in pinnedMessageIds
+    val isMessagePinned = message.id > 0L && (pinnedRecord?.isPinned == true || message.id in pinnedMessageIds)
     val extendedColors = com.example.ui.theme.LocalGemiExtendedColors.current
     val chatThemeColors = LocalChatThemeColors.current
     val telegramLinkColor = com.example.ui.theme.resolveTelegramLinkColor(
@@ -3339,7 +3530,13 @@ fun ChatMessageBubble(
                             ) {
                                 if (message.id > 0L) {
                                     IconButton(
-                                        onClick = { AppSettingsManager.togglePinnedMessage(context, message.id) },
+                                        onClick = {
+                                            if (onTogglePin != null) {
+                                                onTogglePin(message)
+                                            } else {
+                                                LocalPinnedTurnsStore.togglePinMessage(context, message)
+                                            }
+                                        },
                                         modifier = Modifier
                                             .testTag("pin_message_button_${message.id}")
                                             .minimumInteractiveComponentSize()
@@ -3531,11 +3728,36 @@ fun ChatMessageBubble(
                                     }
                                 }
                             } else {
+                                val canOpenPdfSplitter = isPdfAttachment &&
+                                    !message.attachmentUri.isNullOrBlank() &&
+                                    onOpenPdfPreview != null
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    border = if (canOpenPdfSplitter) {
+                                        BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
+                                    } else {
+                                        null
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .then(
+                                            if (canOpenPdfSplitter) {
+                                                Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        onOpenPdfPreview?.invoke(
+                                                            message.attachmentUri!!,
+                                                            message.attachmentName,
+                                                            null
+                                                        )
+                                                    }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .padding(top = 2.dp, bottom = if (hasTranscribedText) 4.dp else 2.dp)
                                         .testTag("message_attachment_file_chip")
                                 ) {
@@ -3578,6 +3800,21 @@ fun ChatMessageBubble(
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
                                                 }
+                                            }
+                                        }
+                                        if (canOpenPdfSplitter) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                modifier = Modifier.testTag("message_attachment_pdf_split_badge_${message.id}")
+                                            ) {
+                                                Text(
+                                                    text = "Split / Extract",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
                                             }
                                         }
                                     }
@@ -3626,6 +3863,31 @@ fun ChatMessageBubble(
                                 onEqualizerSettingsChange = onEqualizerSettingsChange,
                                 audioUri = userAudioTrackUri,
                                 accentColor = accentColor
+                            )
+                        }
+                    }
+                    if (isMessagePinned && message.id > 0L) {
+                        DisableSelection {
+                            ChatMessagePinnedActionsBar(
+                                message = message,
+                                pinnedRecord = pinnedRecord,
+                                fallbackText = transcribedText,
+                                onSaveEditedPinNote = { note ->
+                                    if (onSaveEditedPinNote != null) {
+                                        onSaveEditedPinNote(message.id, note)
+                                    } else {
+                                        LocalPinnedTurnsStore.updateEditedText(context, message.id, note)
+                                    }
+                                },
+                                onInsertIntoDraft = { txt -> onInsertPinnedIntoDraft?.invoke(txt) },
+                                onReSend = { txt -> onReSendPinnedTurn?.invoke(txt) },
+                                onUnpin = {
+                                    if (onUnpinTurn != null) {
+                                        onUnpinTurn(message.id)
+                                    } else {
+                                        LocalPinnedTurnsStore.unpinTurn(context, message.id)
+                                    }
+                                }
                             )
                         }
                     }
@@ -3765,7 +4027,13 @@ fun ChatMessageBubble(
                             ) {
                                 if (message.id > 0L) {
                                     IconButton(
-                                        onClick = { AppSettingsManager.togglePinnedMessage(context, message.id) },
+                                        onClick = {
+                                            if (onTogglePin != null) {
+                                                onTogglePin(message)
+                                            } else {
+                                                LocalPinnedTurnsStore.togglePinMessage(context, message)
+                                            }
+                                        },
                                         modifier = Modifier
                                             .testTag("pin_message_button_${message.id}")
                                             .minimumInteractiveComponentSize()
@@ -4095,6 +4363,31 @@ fun ChatMessageBubble(
                             )
                         }
                     }
+                    if (isMessagePinned && message.id > 0L) {
+                        DisableSelection {
+                            ChatMessagePinnedActionsBar(
+                                message = message,
+                                pinnedRecord = pinnedRecord,
+                                fallbackText = resolvedPlainContent,
+                                onSaveEditedPinNote = { note ->
+                                    if (onSaveEditedPinNote != null) {
+                                        onSaveEditedPinNote(message.id, note)
+                                    } else {
+                                        LocalPinnedTurnsStore.updateEditedText(context, message.id, note)
+                                    }
+                                },
+                                onInsertIntoDraft = { txt -> onInsertPinnedIntoDraft?.invoke(txt) },
+                                onReSend = { txt -> onReSendPinnedTurn?.invoke(txt) },
+                                onUnpin = {
+                                    if (onUnpinTurn != null) {
+                                        onUnpinTurn(message.id)
+                                    } else {
+                                        LocalPinnedTurnsStore.unpinTurn(context, message.id)
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -4103,6 +4396,149 @@ fun ChatMessageBubble(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                 modifier = Modifier.testTag("chat_stream_divider_${message.id}")
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatMessagePinnedActionsBar(
+    message: ChatMessage,
+    pinnedRecord: PinnedTurnRecord?,
+    fallbackText: String,
+    onSaveEditedPinNote: (String) -> Unit,
+    onInsertIntoDraft: (String) -> Unit,
+    onReSend: (String) -> Unit,
+    onUnpin: () -> Unit
+) {
+    val activeText = pinnedRecord?.effectiveText?.takeIf { it.isNotBlank() } ?: fallbackText.trim()
+    var isEditingNote by remember(message.id) { mutableStateOf(false) }
+    var draftNote by remember(message.id, pinnedRecord?.editedText, activeText) {
+        mutableStateOf(activeText)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .testTag("chat_message_pinned_actions_${message.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (pinnedRecord?.hasEditedNote == true && !isEditingNote) {
+                Text(
+                    text = "Pinned Note: ${pinnedRecord.effectiveText}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            if (isEditingNote) {
+                OutlinedTextField(
+                    value = draftNote,
+                    onValueChange = { draftNote = it },
+                    label = { Text("Edit Pinned Note") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chat_bubble_pin_edit_input_${message.id}")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = {
+                            draftNote = activeText
+                            isEditingNote = false
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("chat_bubble_pin_edit_cancel_${message.id}")
+                    ) {
+                        Text("Cancel")
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Button(
+                        onClick = {
+                            onSaveEditedPinNote(draftNote)
+                            isEditingNote = false
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("chat_bubble_pin_edit_save_${message.id}")
+                    ) {
+                        Text("Save Note")
+                    }
+                }
+            } else {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            draftNote = activeText
+                            isEditingNote = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("chat_bubble_pin_edit_${message.id}")
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Edit", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = { onInsertIntoDraft(activeText) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("chat_bubble_pin_insert_${message.id}")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("+ Insert into Draft", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Button(
+                        onClick = { onReSend(activeText) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("chat_bubble_pin_resend_${message.id}")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Re-Send", style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(
+                        onClick = onUnpin,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("chat_bubble_pin_unpin_${message.id}")
+                    ) {
+                        Text(
+                            "Unpin",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -4333,6 +4769,7 @@ fun ChatBottomInputBar(
     attachedImageUri: Uri? = null,
     stagedAttachment: com.example.ui.AttachmentPayload? = null,
     onClearStagedAttachment: () -> Unit = {},
+    onPreviewStagedPdf: (() -> Unit)? = null,
     isVoiceRecording: Boolean = false,
     isInChatDictationActive: Boolean = false,
     audioRmsDb: Float = 0f,
@@ -4680,10 +5117,26 @@ fun ChatBottomInputBar(
                             }
                         } else null
                     }
+                    val isStagedPdf = stagedAttachment != null &&
+                        com.example.cache.ChatMemoryBufferManager.isPdfAttachment(
+                            fileName = stagedAttachment.fileName,
+                            mimeType = stagedAttachment.mimeType,
+                            uriString = stagedAttachment.uri.toString()
+                        )
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .then(
+                                if (isStagedPdf && onPreviewStagedPdf != null) {
+                                    Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onPreviewStagedPdf() }
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .testTag("staged_attachment_chip"),
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
@@ -4692,7 +5145,7 @@ fun ChatBottomInputBar(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
                                 .testTag("attached_image_preview_chip"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -4732,7 +5185,7 @@ fun ChatBottomInputBar(
                                 } else {
                                     Icon(
                                         imageVector = Icons.Default.Description,
-                                        contentDescription = "Document attachment",
+                                        contentDescription = if (isStagedPdf) "PDF attachment" else "Document attachment",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(22.dp)
                                     )
@@ -4748,7 +5201,11 @@ fun ChatBottomInputBar(
                                     )
                                     Text(
                                         text = if (stagedAttachment != null) {
-                                            formatFileSize(stagedAttachment.sizeBytes)
+                                            if (isStagedPdf) {
+                                                "${formatFileSize(stagedAttachment.sizeBytes)} • Tap to preview & split"
+                                            } else {
+                                                formatFileSize(stagedAttachment.sizeBytes)
+                                            }
                                         } else {
                                             "Ready to send with message"
                                         },
@@ -4757,10 +5214,27 @@ fun ChatBottomInputBar(
                                     )
                                 }
                             }
+                            if (isStagedPdf && onPreviewStagedPdf != null) {
+                                OutlinedButton(
+                                    onClick = onPreviewStagedPdf,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .padding(end = 4.dp)
+                                        .testTag("staged_pdf_preview_split_button")
+                                ) {
+                                    Text(
+                                        text = "Split",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = onClearStagedAttachment,
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("remove_attachment_button")
                             ) {
                                 Text(
@@ -5335,6 +5809,12 @@ fun ChatBottomInputBar(
                                     .widthIn(min = 120.dp)
                                     .heightIn(min = 48.dp, max = if (isCompactLandscape) 84.dp else 160.dp)
                                     .focusRequester(inputFocusRequester)
+                                    .then(
+                                        com.example.ui.components.rememberOfflineClipboardImagePasteModifier(
+                                            viewModel = viewModel,
+                                            onFallbackLocalImageStaged = { _ -> onPasteClipboardImage() }
+                                        )
+                                    )
                                     .handleEnterToSend(
                                         canSend = { !isSending && !isGenerating },
                                         onSend = onSend
@@ -5366,6 +5846,8 @@ fun ChatBottomInputBar(
                         val dockedExtendedColors = com.example.ui.theme.LocalGemiExtendedColors.current
                         val dockedMicPermController = com.example.ui.components.rememberPrimaryMicPermissionController(
                             onGrantedTap = {
+                                viewModel?.markManualMicFocusRequested(1800L)
+                                runCatching { inputFocusRequester.requestFocus() }
                                 if (viewModel != null) {
                                     viewModel.onUserTappedInChatMicButton(inputText.text)
                                 } else {
@@ -5403,7 +5885,7 @@ fun ChatBottomInputBar(
                                 ) {
                                     if (isGenerating || isSending) return@pointerInput
                                     val canRunHoldDictation = dockedMicPermController.isMicPermissionGranted && viewModel != null
-                                    val holdThresholdMs = if (canRunHoldDictation) 240L else 420L
+                                    val holdThresholdMs = if (canRunHoldDictation) 480L else 520L
                                     awaitEachGesture {
                                         var downSeen = false
                                         while (!downSeen) {

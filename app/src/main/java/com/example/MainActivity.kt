@@ -25,6 +25,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
@@ -412,6 +413,11 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                         runCatching {
+                            com.example.ui.auth.AuthRepository.initialize(
+                                this@MainActivity.applicationContext
+                            )
+                        }
+                        runCatching {
                             com.example.util.RoomFirestoreSyncHistoryManager.initialize(
                                 this@MainActivity.applicationContext
                             )
@@ -424,6 +430,15 @@ class MainActivity : FragmentActivity() {
                                 this@MainActivity.applicationContext
                             )
                             com.example.workbench.SyncConflictResolverEngine.loadConflicts(
+                                this@MainActivity.applicationContext
+                            )
+                            com.example.util.LocalCustomEdgeTabsStore.ensureLoadedSynchronously(
+                                this@MainActivity.applicationContext
+                            )
+                            com.example.util.LocalBrowserBookmarksStore.ensureLoadedSynchronously(
+                                this@MainActivity.applicationContext
+                            )
+                            com.example.util.LocalPinnedTurnsStore.ensureLoadedSynchronously(
                                 this@MainActivity.applicationContext
                             )
                         }
@@ -671,6 +686,60 @@ class MainActivity : FragmentActivity() {
                                                     }
                                                 )
                                                 com.example.ui.components.GlobalAdaptiveSyncLowPowerBanner()
+                                                val reauthBannerState by com.example.ui.auth.AuthRepository.reauthBannerState.collectAsStateWithLifecycle()
+                                                if (reauthBannerState.isVisible) {
+                                                    androidx.compose.material3.Surface(
+                                                        color = androidx.compose.material3.MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                                                        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                                                        tonalElevation = 2.dp,
+                                                        modifier = androidx.compose.ui.Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                                                            .testTag("non_blocking_reauth_banner")
+                                                    ) {
+                                                        androidx.compose.foundation.layout.Row(
+                                                            modifier = androidx.compose.ui.Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                                                        ) {
+                                                            androidx.compose.material3.Text(
+                                                                text = reauthBannerState.message.ifBlank {
+                                                                    "Cloud sync auth expired. Local chats, pins & settings stay active."
+                                                                },
+                                                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                                                color = androidx.compose.material3.MaterialTheme.colorScheme.onSecondaryContainer,
+                                                                modifier = androidx.compose.ui.Modifier.weight(1f)
+                                                            )
+                                                            androidx.compose.material3.TextButton(
+                                                                onClick = { com.example.ui.auth.AuthRepository.dismissReauthBanner() },
+                                                                modifier = androidx.compose.ui.Modifier
+                                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                                    .minimumInteractiveComponentSize()
+                                                                    .testTag("non_blocking_reauth_dismiss_button")
+                                                            ) {
+                                                                androidx.compose.material3.Text("Dismiss")
+                                                            }
+                                                            androidx.compose.material3.Button(
+                                                                onClick = {
+                                                                    bannerScope.launch {
+                                                                        com.example.ui.auth.AuthRepository.reauthenticateInteractive(this@MainActivity)
+                                                                    }
+                                                                },
+                                                                enabled = !reauthBannerState.isRefreshingToken,
+                                                                modifier = androidx.compose.ui.Modifier
+                                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                                    .minimumInteractiveComponentSize()
+                                                                    .testTag("non_blocking_reauth_button")
+                                                            ) {
+                                                                androidx.compose.material3.Text(
+                                                                    if (reauthBannerState.isRefreshingToken) "Refreshing…" else "Re-auth"
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 val remoteHandoffDoc by com.example.continuity.ContinuityAndClipboardManager
                                                     .remoteHandoffSession
                                                     .collectAsStateWithLifecycle()
@@ -768,6 +837,22 @@ class MainActivity : FragmentActivity() {
                                                     )
 
                                                     if (isFirstFrameRendered && (currentScreen is Screen.Home || currentScreen is Screen.Chat)) {
+                                                        val railEdgeScope = rememberCoroutineScope()
+                                                        val nexusPostureNow by nexusWorkspaceViewModel.posture.collectAsStateWithLifecycle()
+                                                        val nexusTabVisNow by nexusWorkspaceViewModel.isTabVisible.collectAsStateWithLifecycle()
+                                                        val nexusPendingSync by nexusWorkspaceViewModel.pendingSyncCount.collectAsStateWithLifecycle()
+                                                        val pinnedTurnsAllNow by com.example.util.LocalPinnedTurnsStore.pinnedTurns.collectAsStateWithLifecycle()
+                                                        val railCategoryFilter by viewModel.selectedCategoryFilter.collectAsStateWithLifecycle()
+                                                        val railAllChats by viewModel.allChats.collectAsStateWithLifecycle()
+                                                        val activeChatScreenId = (currentScreen as? Screen.Chat)?.chatId
+                                                        val railPinnedCount = remember(pinnedTurnsAllNow, activeChatScreenId) {
+                                                            if (activeChatScreenId != null) {
+                                                                pinnedTurnsAllNow.count { it.isPinned && it.chatId == activeChatScreenId }
+                                                            } else {
+                                                                pinnedTurnsAllNow.count { it.isPinned }
+                                                            }
+                                                        }
+
                                                         com.example.nexus.ui.NexusQuickAccessBarHost(
                                                             mainViewModel = viewModel,
                                                             nexusViewModel = nexusWorkspaceViewModel,
@@ -778,7 +863,89 @@ class MainActivity : FragmentActivity() {
                                                             com.example.nexus.ui.NexusWorkspaceOverlay(
                                                                 nexusViewModel = nexusWorkspaceViewModel,
                                                                 speechCoordinator = viewModel.speechRecognitionCoordinator,
-                                                                mainViewModel = viewModel
+                                                                mainViewModel = viewModel,
+                                                                renderCollapsedEdgePill = false
+                                                            )
+                                                            com.example.ui.components.UnifiedDockableEdgeRailHost(
+                                                                pendingSyncCount = nexusPendingSync,
+                                                                pinnedTurnsCount = railPinnedCount,
+                                                                activeCategoryLabel = railCategoryFilter ?: "All",
+                                                                onTriggerTabAction = { edgeTab ->
+                                                                    when (edgeTab.actionType) {
+                                                                        com.example.util.EdgeTabActionType.NEXUS -> {
+                                                                            if (!nexusTabVisNow) {
+                                                                                nexusWorkspaceViewModel.restoreTabFromSliver()
+                                                                                nexusWorkspaceViewModel.setPosture(
+                                                                                    com.example.nexus.ui.NexusOverlayPosture.SWIPE_SHEET_HALF
+                                                                                )
+                                                                            } else if (nexusPostureNow == com.example.nexus.ui.NexusOverlayPosture.MINIMIZED_PILL) {
+                                                                                nexusWorkspaceViewModel.setPosture(
+                                                                                    com.example.nexus.ui.NexusOverlayPosture.SWIPE_SHEET_HALF
+                                                                                )
+                                                                            } else {
+                                                                                nexusWorkspaceViewModel.setPosture(
+                                                                                    com.example.nexus.ui.NexusOverlayPosture.MINIMIZED_PILL
+                                                                                )
+                                                                            }
+                                                                        }
+                                                                        com.example.util.EdgeTabActionType.CATEGORIES -> {
+                                                                            com.example.ui.components.GlobalDrawerController.requestToggleCategoriesPanel()
+                                                                        }
+                                                                        com.example.util.EdgeTabActionType.IN_APP_BROWSER -> {
+                                                                            com.example.util.InAppBrowserLauncher.openUrl(
+                                                                                context = this@MainActivity,
+                                                                                rawUrl = edgeTab.targetValue.ifBlank { "https://www.google.com" },
+                                                                                chatTitle = currentChat?.title
+                                                                            )
+                                                                        }
+                                                                        com.example.util.EdgeTabActionType.BOOKMARKS -> {
+                                                                            com.example.util.InAppBrowserLauncher.openUrl(
+                                                                                context = this@MainActivity,
+                                                                                rawUrl = "https://www.google.com",
+                                                                                chatTitle = currentChat?.title,
+                                                                                initialBookmarksOpen = true
+                                                                            )
+                                                                        }
+                                                                        com.example.util.EdgeTabActionType.PINNED_TURNS -> {
+                                                                            if (currentScreen is Screen.Chat) {
+                                                                                com.example.ui.components.GlobalDrawerController.requestOpenPinnedTurnsSheet()
+                                                                            } else {
+                                                                                val targetChatId = currentChat?.id
+                                                                                    ?: railAllChats.firstOrNull { !it.isDeleted && it.isDefaultWakeChat }?.id
+                                                                                    ?: railAllChats.firstOrNull { !it.isDeleted }?.id
+                                                                                if (targetChatId != null && targetChatId > 0L) {
+                                                                                    viewModel.openChat(targetChatId)
+                                                                                    railEdgeScope.launch {
+                                                                                        kotlinx.coroutines.delay(140L)
+                                                                                        com.example.ui.components.GlobalDrawerController.requestOpenPinnedTurnsSheet()
+                                                                                    }
+                                                                                } else {
+                                                                                    viewModel.navigateToScreen(Screen.History)
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        com.example.util.EdgeTabActionType.VOICE_DIAGNOSTICS -> {
+                                                                            viewModel.navigateToScreen(Screen.DiagnosticLog)
+                                                                        }
+                                                                        com.example.util.EdgeTabActionType.URL -> {
+                                                                            com.example.util.InAppBrowserLauncher.openUrl(
+                                                                                context = this@MainActivity,
+                                                                                rawUrl = edgeTab.targetValue,
+                                                                                title = edgeTab.label,
+                                                                                chatTitle = currentChat?.title
+                                                                            )
+                                                                        }
+                                                                        com.example.util.EdgeTabActionType.PROMPT -> {
+                                                                            viewModel.openChatWithPageVisionContext(edgeTab.targetValue)
+                                                                        }
+                                                                        com.example.util.EdgeTabActionType.CHAT_ROUTE -> {
+                                                                            edgeTab.targetValue.toLongOrNull()
+                                                                                ?.takeIf { it > 0L }
+                                                                                ?.let { targetId -> viewModel.openChat(targetId) }
+                                                                        }
+                                                                    }
+                                                                },
+                                                                testTagPrefix = "global"
                                                             )
                                                         }
                                                         androidx.compose.material3.SmallFloatingActionButton(
@@ -1669,7 +1836,7 @@ class MainActivity : FragmentActivity() {
             if (!FileProcessingService.isSupportedFile(fileName, mimeType)) {
                 Toast.makeText(
                     context,
-                    "Unsupported file type ($fileName). Please select a .md, .txt, .pdf, .doc, .html, or .json file.",
+                    "Unsupported file type ($fileName). Please select a .md, .txt, .pdf, .zip, .doc, .html, or .json file.",
                     Toast.LENGTH_SHORT
                 ).show()
                 return false
@@ -1784,6 +1951,12 @@ fun MainApp(
     var showImageGenDialog by remember { mutableStateOf(false) }
     var showPowerConfirmDialog by remember { mutableStateOf(false) }
     var showBackupExportDialog by remember { mutableStateOf(false) }
+    var showImportExportHub by remember { mutableStateOf(false) }
+    var pendingSafZipBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingSafDocumentBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingChatZipPromptChat by remember { mutableStateOf<ChatSession?>(null) }
+    var pendingChatZipPromptMessages by remember { mutableStateOf<List<com.example.data.model.ChatMessage>>(emptyList()) }
+    val chatPdfPreviewSession by viewModel.chatPdfPreviewSession.collectAsStateWithLifecycle()
 
     LaunchedEffect(externalPowerExitRequest) {
         if (externalPowerExitRequest) {
@@ -1848,6 +2021,140 @@ fun MainApp(
         when (format) {
             com.example.util.BackupExportFormat.JSON -> saveJsonBackupLauncher.launch(suggestedName)
             com.example.util.BackupExportFormat.CSV -> saveCsvBackupLauncher.launch(suggestedName)
+        }
+    }
+
+    val saveChatZipSafLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri: Uri? ->
+        val bytes = pendingSafZipBytes
+        pendingSafZipBytes = null
+        if (uri != null && bytes != null) {
+            authScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val res = runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(bytes)
+                        stream.flush()
+                    } ?: error("Unable to open SAF output stream")
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    res.onSuccess {
+                        Toast.makeText(context, "Saved ZIP export via SAF.", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, "ZIP SAF save failed: ${err.localizedMessage ?: "error"}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    val saveWorkbenchDocumentSafLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri: Uri? ->
+        val bytes = pendingSafDocumentBytes
+        pendingSafDocumentBytes = null
+        if (uri != null && bytes != null) {
+            authScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val res = runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(bytes)
+                        stream.flush()
+                    } ?: error("Unable to open SAF output stream")
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    res.onSuccess {
+                        Toast.makeText(context, "Saved document via SAF.", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, "Document SAF save failed: ${err.localizedMessage ?: "error"}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    val openPdfForSplitLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.openChatPdfPreviewFromUri(uri.toString())
+        }
+    }
+
+    val hubImportFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val activity = context as? MainActivity
+            val started = activity?.handlePickedFileUri(
+                uri = uri,
+                targetChatId = null,
+                action = FileProcessingService.ACTION_PROCESS_IMPORT_HUB_FILE
+            ) ?: run {
+                FileProcessingService.startServiceForUri(
+                    context = context,
+                    uri = uri,
+                    targetChatId = null,
+                    action = FileProcessingService.ACTION_PROCESS_IMPORT_HUB_FILE
+                )
+                true
+            }
+            if (started) {
+                Toast.makeText(context, "Importing selected archive / document offline…", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val executeSingleChatZipExport: (ChatSession?, List<com.example.data.model.ChatMessage>, Boolean, Boolean) -> Unit = { chat, messages, includeLocalAttachments, saveViaSaf ->
+        authScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val exportRes = runCatching {
+                val built = com.example.nexus.engine.SingleChatZipExporter.buildSingleChatZipArchive(
+                    context = context,
+                    chat = chat,
+                    messages = messages,
+                    includeLocalAttachments = includeLocalAttachments
+                )
+                val savedFile = com.example.nexus.engine.SingleChatZipExporter.saveZipAtomicallyToLocalExports(
+                    context = context,
+                    fileName = built.fileName,
+                    zipBytes = built.zipBytes
+                )
+                built to savedFile
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                exportRes.onSuccess { (built, savedFile) ->
+                    Toast.makeText(
+                        context,
+                        "Saved ${savedFile.name} (${built.messageCount} msgs, ${built.pinnedCount} pins, ${built.includedAttachmentFiles.size} file(s))",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    if (saveViaSaf) {
+                        pendingSafZipBytes = built.zipBytes
+                        saveChatZipSafLauncher.launch(built.fileName)
+                    }
+                }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        "Chat ZIP export failed: ${err.localizedMessage ?: "error"}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    val requestExportChatAsZipDirect: (ChatSession, List<com.example.data.model.ChatMessage>) -> Unit = { chat, messages ->
+        val localAttachments = com.example.nexus.engine.SingleChatZipExporter.findLocalAttachmentsForChat(context, messages)
+        if (localAttachments.isNotEmpty()) {
+            pendingChatZipPromptChat = chat
+            pendingChatZipPromptMessages = messages
+        } else {
+            executeSingleChatZipExport(chat, messages, false, true)
         }
     }
 
@@ -2023,7 +2330,7 @@ fun MainApp(
             if (FileProcessingService.isSupportedFile(fileName, mimeType)) {
                 viewModel.stageFile(uri, context)
             } else {
-                val msg = "Unsupported file ($fileName). Allowed: images, videos (.mp4/.mov/.webm), .pdf, .doc/.docx/.rtf, .txt, .md, .csv, .json, code files."
+                val msg = "Unsupported file ($fileName). Allowed: images, videos (.mp4/.mov/.webm), .pdf, .zip, .doc/.docx/.rtf, .txt, .md, .csv, .json, code files."
                 viewModel.reportAttachmentStagingError(msg)
                 Toast.makeText(
                     context,
@@ -2338,6 +2645,8 @@ fun MainApp(
         showBufferBridgeDialog,
         showCouplerDialog,
         showImportDialog,
+        showImportExportHub,
+        pendingChatZipPromptChat,
         showCreateEditDialog,
         showSelectCategoryDialog,
         showVoiceGestureTutorialOverlay
@@ -2350,6 +2659,8 @@ fun MainApp(
                 showBufferBridgeDialog ||
                 showCouplerDialog ||
                 showImportDialog ||
+                showImportExportHub ||
+                pendingChatZipPromptChat != null ||
                 showCreateEditDialog ||
                 showSelectCategoryDialog ||
                 showVoiceGestureTutorialOverlay
@@ -2559,6 +2870,15 @@ fun MainApp(
                             context.startActivity(shareIntent)
                         }
                     }
+                },
+                onExportChatAsZip = {
+                    requestExportChatAsZipDirect(screenChatForRender, viewModel.hotMessages.value)
+                },
+                onOpenImportExportHub = {
+                    showImportExportHub = true
+                },
+                onOpenLocalPdfPickerForSplit = {
+                    openPdfForSplitLauncher.launch(arrayOf("application/pdf"))
                 }
             )
         }
@@ -2614,7 +2934,22 @@ fun MainApp(
                 viewModel.searchHistoryMessages(q, sender)
             },
             chatCategoryMap = historyChatCategoryMap,
-            availableCategories = historyAvailableCategories
+            availableCategories = historyAvailableCategories,
+            onInsertPinnedTextIntoDraft = { targetChatId, text ->
+                if (targetChatId > 0L) {
+                    viewModel.selectChat(targetChatId)
+                    viewModel.setPendingComposerPrefillText(text)
+                    navigateInApp(Screen.Chat(targetChatId))
+                }
+            },
+            onReSendPinnedText = { targetChatId, text ->
+                if (targetChatId > 0L) {
+                    viewModel.selectChat(targetChatId)
+                    navigateInApp(Screen.Chat(targetChatId))
+                    viewModel.sendMessage(targetChatId, text)
+                }
+            },
+            onOpenImportExportHub = { showImportExportHub = true }
         )
     } else if (screen is Screen.VoiceInteractionHistory) {
         MainVoiceInteractionHistorySection(
@@ -2769,6 +3104,10 @@ fun MainApp(
             onReplayVoiceGestureTutorial = {
                 hasAutoShownTutorialThisSession = true
                 showVoiceGestureTutorialOverlay = true
+            },
+            onAfterFactoryResetSettings = {
+                viewModel.onAuthStateChanged(null)
+                viewModel.refreshBatteryDrainEstimate()
             }
         )
     } else if (screen is Screen.CloudBackupVault) {
@@ -2882,7 +3221,8 @@ fun MainApp(
             onOpenBackupExportDialog = { showBackupExportDialog = true },
             onQuickShareCsv = { launchShareBackupFile(com.example.util.BackupExportFormat.CSV) },
             onOpenBufferBridgeDialog = { showBufferBridgeDialog = true },
-            onRequestAudioAction = { action -> requestAudioPermissionAndExecute(action) }
+            onRequestAudioAction = { action -> requestAudioPermissionAndExecute(action) },
+            onOpenImportExportHub = { showImportExportHub = true }
         )
     }
     }
@@ -2922,10 +3262,42 @@ fun MainApp(
     }
 
     com.example.ui.components.InAppWebViewModalSheet(
+        activeChatId = currentChat?.id,
+        activeChatTitle = currentChat?.title,
         onAskGemiAboutPage = { url, title ->
             viewModel.openChatWithBrowserPageContext(url, title)
+        },
+        onPrefillPageVision = { formattedPageVision ->
+            viewModel.openChatWithPageVisionContext(formattedPageVision)
         }
     )
+
+    val activeChatPdfPreview = chatPdfPreviewSession
+    if (activeChatPdfPreview != null) {
+        com.example.nexus.ui.LightweightPdfPreviewModal(
+            previewSession = activeChatPdfPreview,
+            onDismiss = { viewModel.dismissChatPdfPreview() },
+            onSaveSafDocument = { _, suggestedName, bytes ->
+                pendingSafDocumentBytes = bytes
+                saveWorkbenchDocumentSafLauncher.launch(suggestedName)
+            },
+            onLaunchShareFileIntent = { shareIntent ->
+                runCatching { context.startActivity(shareIntent) }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        "Share failed: ${err.localizedMessage ?: "error"}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onStageAttachmentPayload = { payload ->
+                viewModel.stageAttachmentFromPdfWorkbench(payload)
+            },
+            onPrefillDraftText = { snippet ->
+                viewModel.prefillDraftFromPdfWorkbench(snippet)
+            }
+        )
+    }
 
     MainSystemGateDialogsSection(
         viewModel = viewModel,
@@ -3455,6 +3827,147 @@ fun MainApp(
             }
         )
     }
+
+    val activeChatForHub = if (currentScreen is Screen.Chat) {
+        chats.firstOrNull { it.id == currentScreen.chatId } ?: chats.firstOrNull { it.id == currentChatId }
+    } else {
+        chats.firstOrNull { it.id == currentChatId } ?: chats.firstOrNull()
+    }
+    val activeMessagesForHub = if (activeChatForHub != null && activeChatForHub.id == currentChatId) {
+        hotMessages
+    } else {
+        emptyList()
+    }
+    com.example.ui.components.ImportExportHubSheet(
+        isOpen = showImportExportHub,
+        activeChat = activeChatForHub,
+        activeChatMessages = activeMessagesForHub,
+        onDismiss = { showImportExportHub = false },
+        onExportActiveChatZip = { includeLocalAttachments, saveViaSaf ->
+            executeSingleChatZipExport(
+                activeChatForHub,
+                activeMessagesForHub,
+                includeLocalAttachments,
+                saveViaSaf
+            )
+        },
+        onExportActiveChatTxt = {
+            if (activeChatForHub != null) {
+                if (activeMessagesForHub.isEmpty()) {
+                    Toast.makeText(context, R.string.chat_share_txt_empty, Toast.LENGTH_SHORT).show()
+                } else {
+                    val txtFile = com.example.nexus.engine.ChatSessionTranscriptExporter.writeTempChatExportFile(
+                        context = context,
+                        chat = activeChatForHub,
+                        messages = activeMessagesForHub,
+                        format = com.example.nexus.engine.ChatExportFormat.PLAIN_TEXT
+                    )
+                    val shareIntent = com.example.nexus.engine.ChatSessionTranscriptExporter.createShareChatExportIntent(
+                        context = context,
+                        exportedFile = txtFile,
+                        format = com.example.nexus.engine.ChatExportFormat.PLAIN_TEXT,
+                        chatTitle = activeChatForHub.title
+                    )
+                    context.startActivity(shareIntent)
+                }
+            }
+        },
+        onOpenJsonCsvBackupDialog = { showBackupExportDialog = true },
+        onImportFileOrZipOrPdf = {
+            hubImportFileLauncher.launch(FileProcessingService.SUPPORTED_MIME_TYPES)
+        },
+        onOpenPasteImportDialog = {
+            importInitialText = ""
+            showImportDialog = true
+        },
+        onShareLocalExportFile = { file ->
+            runCatching {
+                val shareIntent = com.example.nexus.engine.PdfPageRangeSplitEngine.createShareFileIntent(
+                    context = context,
+                    file = file,
+                    mimeType = com.example.nexus.engine.PdfPageRangeSplitEngine.resolveMimeTypeForExportFile(file.name),
+                    subjectTitle = file.nameWithoutExtension
+                )
+                context.startActivity(shareIntent)
+            }.onFailure { err ->
+                Toast.makeText(context, "Share failed: ${err.localizedMessage ?: "error"}", Toast.LENGTH_SHORT).show()
+            }
+        },
+        onSaveLocalExportViaSaf = { file ->
+            authScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val bytes = runCatching { file.readBytes() }.getOrNull()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (bytes != null) {
+                        if (file.extension.equals("zip", ignoreCase = true)) {
+                            pendingSafZipBytes = bytes
+                            saveChatZipSafLauncher.launch(file.name)
+                        } else {
+                            pendingSafDocumentBytes = bytes
+                            saveWorkbenchDocumentSafLauncher.launch(file.name)
+                        }
+                    } else {
+                        Toast.makeText(context, "Unable to read local export file.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        },
+        onOpenAndSplitPdf = {
+            openPdfForSplitLauncher.launch(arrayOf("application/pdf"))
+        },
+        onPreviewSavedPdf = { file ->
+            viewModel.openChatPdfPreviewFromFile(file, file.name)
+        }
+    )
+
+    val directZipChat = pendingChatZipPromptChat
+    if (directZipChat != null) {
+        val attachmentsFound = remember(directZipChat.id, pendingChatZipPromptMessages) {
+            com.example.nexus.engine.SingleChatZipExporter.findLocalAttachmentsForChat(context, pendingChatZipPromptMessages)
+        }
+        val sizeSummary = com.example.nexus.engine.ChatSessionTranscriptExporter.formatByteSizeLabel(
+            attachmentsFound.sumOf { it.sizeBytes }
+        )
+        AlertDialog(
+            onDismissRequest = { pendingChatZipPromptChat = null },
+            modifier = Modifier.testTag("zip_embed_attachments_dialog"),
+            title = { Text("Include Local Attachments?") },
+            text = {
+                Text(
+                    "${attachmentsFound.size} offline attachment file(s) ($sizeSummary) are stored on disk for \"${directZipChat.title}\".\n\nBundle them inside `attachments/` in the ZIP archive, or export transcripts + pinned turns + attachment metadata only?"
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        val msgs = pendingChatZipPromptMessages
+                        pendingChatZipPromptChat = null
+                        executeSingleChatZipExport(directZipChat, msgs, true, true)
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("zip_embed_attachments_yes")
+                ) {
+                    Text("Include Attachments")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        val msgs = pendingChatZipPromptMessages
+                        pendingChatZipPromptChat = null
+                        executeSingleChatZipExport(directZipChat, msgs, false, true)
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("zip_embed_attachments_no")
+                ) {
+                    Text("Metadata Only")
+                }
+            }
+        )
+    }
     }
     }
 }
@@ -3659,7 +4172,22 @@ private fun MainGlobalDrawersAndAlertsLayer(
         )
 
         val restoredChatEvent by viewModel.restoredChatSnackbarEvent.collectAsStateWithLifecycle()
+        val backgroundSyncFailureEvent by com.example.sync.BackgroundSyncSnackbarNotifier.snackbarEvent.collectAsStateWithLifecycle()
         val globalRestoreSnackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+        LaunchedEffect(backgroundSyncFailureEvent?.eventId) {
+            val syncErr = backgroundSyncFailureEvent ?: return@LaunchedEffect
+            val msg = syncErr.message.ifBlank {
+                context.getString(R.string.background_sync_failed_snackbar, syncErr.workerLabel)
+            }
+            com.example.sync.BackgroundSyncSnackbarNotifier.consume(syncErr.eventId)
+            globalRestoreSnackbarHostState.showAudioGatedSnackbar(
+                context = context,
+                message = msg,
+                withDismissAction = true,
+                duration = androidx.compose.material3.SnackbarDuration.Long,
+                category = "BACKGROUND_SYNC_FAILED"
+            )
+        }
         if (currentScreen !is Screen.CloudBackupVault) {
             LaunchedEffect(restoredChatEvent?.eventId) {
                 val event = restoredChatEvent ?: return@LaunchedEffect
@@ -3713,7 +4241,10 @@ private fun MainChatDetailSection(
     onOpenImportDialog: () -> Unit,
     onPowerExit: () -> Unit,
     onOpenImageGeneration: () -> Unit,
-    onShareChatAsText: (() -> Unit)? = null
+    onShareChatAsText: (() -> Unit)? = null,
+    onExportChatAsZip: (() -> Unit)? = null,
+    onOpenImportExportHub: (() -> Unit)? = null,
+    onOpenLocalPdfPickerForSplit: (() -> Unit)? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val hotMessages by viewModel.hotMessages.collectAsStateWithLifecycle()
@@ -3958,6 +4489,16 @@ private fun MainChatDetailSection(
             )
         },
         onShareChatAsText = onShareChatAsText,
+        onExportChatAsZip = onExportChatAsZip,
+        onOpenImportExportHub = onOpenImportExportHub,
+        onOpenPdfPreview = { uriString, fileName, fallbackBytes ->
+            viewModel.openChatPdfPreviewFromUri(
+                uriString = uriString,
+                fileNameHint = fileName,
+                fallbackBytes = fallbackBytes
+            )
+        },
+        onOpenLocalPdfPickerForSplit = onOpenLocalPdfPickerForSplit,
         isWakeWordListening = isListening ||
             isSpeechRecognizerListening ||
             com.example.voice.WakeWordVoiceService.isServiceSpeechRecognizerListening.collectAsStateWithLifecycle().value ||
@@ -4079,7 +4620,11 @@ private fun MainChatDetailSection(
         onOpenVoiceDiagnostics = {
             viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
             onNavigate(Screen.Settings)
-        }
+        },
+        miniAudioState = viewModel.miniAudioPlayerState.collectAsStateWithLifecycle().value,
+        onToggleMiniAudioPlayPause = { viewModel.toggleMiniAudioPlayPause() },
+        onStopAndDismissMiniAudio = { viewModel.stopAndDismissMiniAudio() },
+        renderCategoryCollapsedEdgePill = false
     )
 
     if (showClearChannelHistoryConfirmDialog) {
@@ -4144,7 +4689,8 @@ private fun MainHomeSection(
     onOpenBackupExportDialog: () -> Unit,
     onQuickShareCsv: () -> Unit,
     onOpenBufferBridgeDialog: () -> Unit,
-    onRequestAudioAction: (PendingAudioAction) -> Unit = {}
+    onRequestAudioAction: (PendingAudioAction) -> Unit = {},
+    onOpenImportExportHub: () -> Unit = onOpenImportDialog
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val allMessages by viewModel.allMessages.collectAsStateWithLifecycle()
@@ -4525,7 +5071,12 @@ private fun MainHomeSection(
         },
         onExplicitStopVoice = {
             viewModel.explicitStopHandsFreeVoice("home_bottom_dock_explicit_stop")
-        }
+        },
+        onOpenImportExportHub = onOpenImportExportHub,
+        miniAudioState = viewModel.miniAudioPlayerState.collectAsStateWithLifecycle().value,
+        onToggleMiniAudioPlayPause = { viewModel.toggleMiniAudioPlayPause() },
+        onStopAndDismissMiniAudio = { viewModel.stopAndDismissMiniAudio() },
+        renderCategoryCollapsedEdgePill = false
     )
 
     val chatToDelete = chatPendingDelete
@@ -4979,7 +5530,8 @@ private fun MainSettingsSection(
     onRequestRecordSnippet: (Long, Int) -> Unit = { _, _ -> },
     onRequestLocationPermissions: () -> Unit = {},
     onResetPermissions: () -> Unit = {},
-    onReplayVoiceGestureTutorial: () -> Unit = {}
+    onReplayVoiceGestureTutorial: () -> Unit = {},
+    onAfterFactoryResetSettings: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var cacheActionPendingClear by remember { mutableStateOf<String?>(null) }
@@ -5364,7 +5916,11 @@ private fun MainSettingsSection(
         onToggleAiAutoSensitivity = { enabled -> viewModel.setAiAutoSensitivityEnabled(enabled) },
         onSensitivitySliderChanged = { value -> viewModel.onSensitivitySliderChanged(value) },
         onResetAiSensitivityBias = { viewModel.resetAiSensitivityBias() },
-        onRunAiSensitivityCalibrationNow = { viewModel.runAiSensitivityCalibrationNow() }
+        onRunAiSensitivityCalibrationNow = { viewModel.runAiSensitivityCalibrationNow() },
+        onFactoryResetSettings = {
+            com.example.util.AppSettingsManager.resetSettingsToDefaultsPreservingChatsAndPins(context)
+        },
+        onAfterFactoryResetSettings = onAfterFactoryResetSettings
     )
 
     val actionType = cacheActionPendingClear

@@ -48,7 +48,10 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -63,6 +66,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -137,10 +141,14 @@ fun SettingsDiagnosticsTabContent(
     selectedCategory: SettingsFilterCategory = SettingsFilterCategory.ALL,
     onResetGlobalFilter: (() -> Unit)? = null,
     availableChats: List<com.example.data.model.ChatSession> = emptyList(),
+    onFactoryResetSettings: (suspend () -> Unit)? = null,
+    onAfterFactoryResetSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var showFactoryResetConfirmDialog by remember { mutableStateOf(false) }
+    var isFactoryResetInProgress by remember { mutableStateOf(false) }
     var uiRouteReport by remember { mutableStateOf<UiRoutingDiagnosticReport?>(null) }
 
     val loggingEnabledFlow = remember(context) {
@@ -350,6 +358,66 @@ fun SettingsDiagnosticsTabContent(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item(key = "settings_factory_reset_card") {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("factory_reset_settings_card"),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Factory Settings Reset",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = "Resets audio, voice, calibration, theme, and saved Google/Firebase auth tokens back to defaults. Room SQLite chats, pinned turns, and local attachment/export files remain untouched.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = { showFactoryResetConfirmDialog = true },
+                        enabled = !isFactoryResetInProgress,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("factory_reset_settings_button")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            if (isFactoryResetInProgress) "Resetting Settings…" else "Reset Settings to Defaults"
+                        )
+                    }
+                }
+            }
+        }
         item(key = "settings_all_diagnostic_logs_bundle_card") {
             AllDiagnosticLogsExportCard(
                 onBuildSessionReport = onBuildGeneralLogText
@@ -1827,6 +1895,74 @@ fun SettingsDiagnosticsTabContent(
                 onClearEntries = { WakeNearMissDiagnosticsRegistry.clear() }
             )
         }
+    }
+
+    if (showFactoryResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isFactoryResetInProgress) showFactoryResetConfirmDialog = false },
+            modifier = Modifier.testTag("factory_reset_confirm_dialog"),
+            title = { Text("Reset Settings to Defaults?") },
+            text = {
+                Text(
+                    "All app preferences, acoustic calibration, themes, and saved Google/Firebase auth tokens will reset to factory defaults.\n\nYour local Room chats, pinned turns (`pinned_turns.json`), and saved attachments/exports will NOT be deleted."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (isFactoryResetInProgress) return@Button
+                        isFactoryResetInProgress = true
+                        showFactoryResetConfirmDialog = false
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    if (onFactoryResetSettings != null) {
+                                        onFactoryResetSettings.invoke()
+                                    } else {
+                                        AppSettingsManager.resetSettingsToDefaultsPreservingChatsAndPins(context)
+                                    }
+                                }
+                            }.onSuccess {
+                                onAfterFactoryResetSettings()
+                                Toast.makeText(
+                                    context,
+                                    "Settings, calibration & auth tokens reset. Chats & pins preserved.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }.onFailure { err ->
+                                Toast.makeText(
+                                    context,
+                                    "Factory reset error: ${err.localizedMessage ?: "Unknown error"}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            isFactoryResetInProgress = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("factory_reset_confirm_button")
+                ) {
+                    Text("Reset Defaults")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showFactoryResetConfirmDialog = false },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("factory_reset_cancel_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

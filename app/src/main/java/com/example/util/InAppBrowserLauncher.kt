@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 data class InAppWebViewRequest(
     val url: String,
     val title: String? = null,
+    val initialBookmarksOpen: Boolean = false,
     val requestedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -152,7 +153,8 @@ object InAppBrowserLauncher {
         rawUrl: String,
         title: String? = null,
         chatTitle: String? = null,
-        recordHistoryAndBridge: Boolean = false
+        recordHistoryAndBridge: Boolean = false,
+        initialBookmarksOpen: Boolean = false
     ): InAppBrowserLaunchMode {
         val normalizedUrl = normalizeHttpUrlOrNull(rawUrl) ?: return InAppBrowserLaunchMode.REJECTED
 
@@ -173,7 +175,8 @@ object InAppBrowserLauncher {
         InAppBrowserBridge.updatePageMetadata(url = normalizedUrl, title = resolvedTitle)
         _fallbackWebViewRequest.value = InAppWebViewRequest(
             url = normalizedUrl,
-            title = resolvedTitle
+            title = resolvedTitle,
+            initialBookmarksOpen = initialBookmarksOpen
         )
         return InAppBrowserLaunchMode.WEBVIEW_FALLBACK
     }

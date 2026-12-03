@@ -71,7 +71,15 @@ class PresenceService(
         } catch (e: Exception) {
             rethrowIfCancellation(e)
             Log.w(TAG, "PresenceService ($mode) failed: ${e.message}", e)
-            Result.retry()
+            if (runAttemptCount < 3) {
+                Result.retry()
+            } else {
+                com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed(
+                    workerLabel = "Presence sync",
+                    detail = e.localizedMessage
+                )
+                Result.failure()
+            }
         }
     }
 

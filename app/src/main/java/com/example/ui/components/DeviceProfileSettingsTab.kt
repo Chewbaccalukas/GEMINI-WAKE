@@ -181,21 +181,42 @@ fun HardwareProfileProbationAndSyncBanner(
     val isProbation = envelope.status == ProfileVerificationState.PROBATION
     val isAuthStale = syncStatus == SyncCheckupStatus.AUTH_SESSION_STALE
     val isSyncDegraded = syncStatus == SyncCheckupStatus.SYNC_DEGRADED
-    if (!isProbation && !isAuthStale && !isSyncDegraded && !isMicPausedRequiresForeground) return
+    var showProbationBanner by remember { mutableStateOf(false) }
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .testTag("hardware_profile_probation_sync_banner"),
-        shape = RoundedCornerShape(14.dp),
-        color = if (isAuthStale) {
-            MaterialTheme.colorScheme.errorContainer
+    LaunchedEffect(isProbation, envelope.probationVoiceTurnsCompleted) {
+        if (isProbation) {
+            showProbationBanner = true
+            kotlinx.coroutines.delay(4500L)
+            showProbationBanner = false
         } else {
-            MaterialTheme.colorScheme.tertiaryContainer
-        },
-        tonalElevation = 3.dp
+            showProbationBanner = false
+        }
+    }
+
+    val bannerVisible = (isProbation && showProbationBanner) ||
+        isAuthStale ||
+        isSyncDegraded ||
+        isMicPausedRequiresForeground
+
+    androidx.compose.animation.AnimatedVisibility(
+        visible = bannerVisible,
+        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
+        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically(),
+        modifier = modifier
     ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .testTag("hardware_profile_probation_sync_banner"),
+            shape = RoundedCornerShape(14.dp),
+            color = if (isAuthStale) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.tertiaryContainer
+            },
+            tonalElevation = 3.dp
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -270,6 +291,7 @@ fun HardwareProfileProbationAndSyncBanner(
                     Text(stringResource(R.string.device_profile_retry_sync_button))
                 }
             }
+        }
         }
     }
 }

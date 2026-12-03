@@ -484,6 +484,7 @@ class AudioRecorder(private val context: Context) {
                 bufferSize
             )
             if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                AudioRouteMonitor.bindPreferredInputDevice(context, rec)
                 return rec
             }
             try {

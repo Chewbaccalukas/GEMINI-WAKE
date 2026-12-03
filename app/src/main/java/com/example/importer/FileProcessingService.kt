@@ -65,6 +65,7 @@ class FileProcessingService : Service() {
             try {
                 when (action) {
                     ACTION_PROCESS_ZIP_CHAT_IMPORT -> processZipArchiveForImport(uri, targetChatId)
+                    ACTION_PROCESS_IMPORT_HUB_FILE -> processFileForImport(uri, targetChatId, allowPdfAsChatImport = true)
                     ACTION_PROCESS_FILE_IMPORT -> processFileForImport(uri, targetChatId)
                     ACTION_PROCESS_FILE_CONTEXT -> processFileForContext(uri, targetChatId)
                     else -> processFileForImport(uri, targetChatId)
@@ -90,15 +91,21 @@ class FileProcessingService : Service() {
         return START_REDELIVER_INTENT
     }
 
-    private suspend fun processFileForImport(uri: Uri, targetChatId: Long?) = withContext(Dispatchers.IO) {
+    private suspend fun processFileForImport(
+        uri: Uri,
+        targetChatId: Long?,
+        allowPdfAsChatImport: Boolean = false
+    ) = withContext(Dispatchers.IO) {
         val preCheckFileName = resolveFileName(applicationContext, uri)
         val preCheckMimeType = resolveMimeType(applicationContext, uri, preCheckFileName)
         if (ZipChatImportPipeline.isZipArchive(preCheckFileName, preCheckMimeType)) {
             processZipArchiveForImport(uri, targetChatId)
             return@withContext
         }
-        if (com.example.cache.ChatMemoryBufferManager.isPdfAttachment(preCheckFileName, preCheckMimeType, uri.toString())) {
-            // Binary PDFs are multimodal attachments, never UTF-8 chat transcript archives.
+        if (!allowPdfAsChatImport &&
+            com.example.cache.ChatMemoryBufferManager.isPdfAttachment(preCheckFileName, preCheckMimeType, uri.toString())
+        ) {
+            // Binary composer PDFs are multimodal attachments, never UTF-8 chat transcript archives.
             processFileForContext(uri, targetChatId)
             return@withContext
         }
@@ -303,15 +310,16 @@ class FileProcessingService : Service() {
                 return@withContext
             }
 
-            val isNonDocBinary = isPdf || mimeType.startsWith("image/", ignoreCase = true) ||
+            val isMediaOrAudioMime = mimeType.startsWith("image/", ignoreCase = true) ||
                 mimeType.startsWith("video/", ignoreCase = true) ||
                 mimeType.startsWith("audio/", ignoreCase = true)
-            val extractedText = if (isNonDocBinary) {
+            val cachedLocalFile = cachedUri.path?.let { java.io.File(it) }?.takeIf { it.exists() }
+            val extractedText = if (isMediaOrAudioMime) {
                 ""
             } else {
-                extractReadableText(cachedUri, bytes, mimeType, fileName)
+                extractReadableText(cachedUri, bytes, mimeType, fileName, cachedLocalFile)
             }
-            val hasExtractedText = extractedText.isNotBlank() && !isNonDocBinary
+            val hasExtractedText = extractedText.isNotBlank() && !isMediaOrAudioMime
             val effectivePayloadBytes = if (hasExtractedText) {
                 extractedText.toByteArray(Charsets.UTF_8)
             } else {
@@ -354,20 +362,28 @@ class FileProcessingService : Service() {
         }
     }
 
-    private fun extractReadableText(uri: Uri, bytes: ByteArray, mimeType: String, fileName: String = ""): String {
-        if (mimeType.startsWith("image/", ignoreCase = true) || mimeType.startsWith("video/", ignoreCase = true)) return ""
-        if (com.example.cache.ChatMemoryBufferManager.isPdfAttachment(fileName, mimeType, uri.toString()) ||
-            com.example.cache.ChatMemoryBufferManager.hasPdfMagicHeader(bytes)
+    private fun extractReadableText(
+        uri: Uri,
+        bytes: ByteArray,
+        mimeType: String,
+        fileName: String = "",
+        localFile: java.io.File? = null
+    ): String {
+        if (mimeType.startsWith("image/", ignoreCase = true) ||
+            mimeType.startsWith("video/", ignoreCase = true) ||
+            mimeType.startsWith("audio/", ignoreCase = true)
         ) {
             return ""
         }
+        val maxChars = com.example.media.DocumentTextExtractor.OFFLINE_ATTACHMENT_MAX_CHARS
         return try {
-            if (bytes.isNotEmpty()) {
+            if (bytes.isNotEmpty() || localFile != null) {
                 com.example.media.DocumentTextExtractor.extractReadableText(
                     bytes = bytes,
                     fileName = fileName,
                     mimeType = mimeType,
-                    maxChars = 200_000
+                    maxChars = maxChars,
+                    localFile = localFile
                 )
             } else {
                 val streamBytes = applicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -376,7 +392,8 @@ class FileProcessingService : Service() {
                     bytes = streamBytes,
                     fileName = fileName,
                     mimeType = mimeType,
-                    maxChars = 200_000
+                    maxChars = maxChars,
+                    localFile = localFile
                 )
             }
         } catch (_: Throwable) {
@@ -485,6 +502,7 @@ class FileProcessingService : Service() {
 
         const val ACTION_PROCESS_FILE_IMPORT = "com.example.importer.action.PROCESS_FILE_IMPORT"
         const val ACTION_PROCESS_ZIP_CHAT_IMPORT = "com.example.importer.action.PROCESS_ZIP_CHAT_IMPORT"
+        const val ACTION_PROCESS_IMPORT_HUB_FILE = "com.example.importer.action.PROCESS_IMPORT_HUB_FILE"
         const val ACTION_PROCESS_FILE_CONTEXT = "com.example.importer.action.PROCESS_FILE_CONTEXT"
         const val EXTRA_FILE_URI = "extra_file_uri"
         const val EXTRA_TARGET_CHAT_ID = "extra_target_chat_id"
@@ -590,6 +608,7 @@ class FileProcessingService : Service() {
                 "kt", "kts", "java", "py", "js", "ts", "jsx", "tsx", "gradle", "sh",
                 "c", "cpp", "h", "hpp", "rs", "go", "swift", "rb", "php", "bat", "ps1" -> "text/plain"
                 "pdf" -> "application/pdf"
+                "zip" -> "application/zip"
                 "doc" -> "application/msword"
                 "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 "rtf" -> "application/rtf"
@@ -625,6 +644,8 @@ class FileProcessingService : Service() {
                 cleanMime.startsWith("image/") ||
                 cleanMime.startsWith("video/") ||
                 cleanMime.contains("pdf") ||
+                cleanMime == "application/zip" ||
+                cleanMime == "application/x-zip-compressed" ||
                 cleanMime.contains("json") ||
                 cleanMime.contains("xml") ||
                 cleanMime.contains("yaml") ||

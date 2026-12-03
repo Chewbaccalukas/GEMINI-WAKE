@@ -64,6 +64,22 @@ object HapticFeedbackManager {
     private val _recentDispatchEvents = MutableStateFlow<List<HapticDispatchRecord>>(emptyList())
     val recentDispatchEvents: StateFlow<List<HapticDispatchRecord>> = _recentDispatchEvents.asStateFlow()
 
+    fun hasHardwareVibrator(context: Context?): Boolean {
+        val ctx = (context ?: appContextRef) ?: return false
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val legacyVibrator = ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            if (legacyVibrator?.hasVibrator() == true) {
+                true
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.hasVibrator() == true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
     fun initContext(context: Context) {
         val appCtx = context.applicationContext ?: context
         appContextRef = appCtx
@@ -333,14 +349,19 @@ object HapticFeedbackManager {
         val resolvedContext = context ?: appContextRef
         val config = HapticLightPreferenceRepository.configState.value
 
-        if (!isPreview && resolvedContext != null) {
+        val isMutedByQuietOrSilent = if (!isPreview && resolvedContext != null) {
             val quiet = runCatching { AppSettingsManager.isQuietModeEnabled(resolvedContext) }.getOrDefault(false)
             val silentMode = runCatching {
                 AppSettingsManager.getNotificationDeliveryMode(resolvedContext) == NotificationDeliveryMode.SILENT
             }.getOrDefault(false)
-            if (quiet || silentMode) {
-                return null
-            }
+            quiet || silentMode
+        } else {
+            false
+        }
+        // If Quiet/Silent AND visual light is also disabled, nothing to emit.
+        // If visual light is enabled on a tablet or silent profile, keep visual pulses decoupled and active.
+        if (isMutedByQuietOrSilent && !config.lightEnabled) {
+            return null
         }
 
         // Vivid mode auto-cycles a randomized pattern + color on every voice & UI trigger
@@ -368,13 +389,16 @@ object HapticFeedbackManager {
             profile = config.activeProfile
         )
 
-        // Primary Hardware Layer: Scaled VibrationEffect Waveform (avoids simultaneous View+Vibrator LRA clipping)
+        val vibratorPresent = hasHardwareVibrator(resolvedContext)
+        val shouldAttemptVibration = config.vibrationEnabled && !isMutedByQuietOrSilent
+
+        // Primary Hardware Layer: Scaled VibrationEffect Waveform (silently skipped when hasVibrator() == false)
         var hardwareVibrated = false
-        if (config.vibrationEnabled) {
+        if (shouldAttemptVibration) {
             val hwHook = testHardwareVibrateHook
             if (hwHook != null) {
                 hardwareVibrated = hwHook(scaledTimings, scaledAmps)
-            } else if (resolvedContext != null) {
+            } else if (resolvedContext != null && vibratorPresent) {
                 hardwareVibrated = vibrateScaledWaveform(
                     context = resolvedContext,
                     timingsMs = scaledTimings,
@@ -385,13 +409,13 @@ object HapticFeedbackManager {
             }
         }
 
-        // Secondary View Layer: runs test hook if registered, or UI-thread fallback only when hardware motor didn't fire
+        // Secondary View Layer: runs test hook if registered, or UI-thread fallback only when hardware motor exists
         var viewPerformed = false
-        if (config.vibrationEnabled) {
+        if (shouldAttemptVibration) {
             val hook = testViewHapticHook
             if (hook != null) {
                 viewPerformed = hook(platformConstant)
-            } else if (!hardwareVibrated) {
+            } else if (!hardwareVibrated && vibratorPresent) {
                 val targetView = view ?: activeViewRef?.get()
                 if (targetView != null) {
                     if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {

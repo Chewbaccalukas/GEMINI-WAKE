@@ -2751,6 +2751,7 @@ class WakeWordManager(
                 bufferSize
             )
             if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                AudioRouteMonitor.bindPreferredInputDevice(context, candidate)
                 _audioRecordInitFailureCount.set(0)
                 return candidate to preferredSource
             }

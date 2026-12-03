@@ -1,11 +1,15 @@
 package com.example.media
 
+import android.os.Build
+import android.os.ParcelFileDescriptor
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.charset.Charset
 import java.util.Locale
+import java.util.zip.Inflater
 import java.util.zip.ZipInputStream
 
 sealed class DocumentValidationResult {
@@ -20,6 +24,7 @@ sealed class DocumentValidationResult {
 object DocumentTextExtractor {
 
     const val DEFAULT_MAX_EXTRACTED_CHARS = 200_000
+    const val OFFLINE_ATTACHMENT_MAX_CHARS = 24_000
     const val MAX_NON_PDF_DOCUMENT_BYTES = 12L * 1024L * 1024L
     const val MAX_PDF_DOCUMENT_BYTES = 20L * 1024L * 1024L
     const val STREAM_COPY_TIMEOUT_MS = 12_000L
@@ -29,16 +34,22 @@ object DocumentTextExtractor {
     private const val MAX_ZIP_ENTRIES = 256
     private const val MAX_LEGACY_DOC_SCAN_BYTES = 2 * 1024 * 1024
     private const val MAX_LEGACY_RUNS = 4096
+    private const val MAX_PDF_STREAM_INFLATE_BYTES = 4 * 1024 * 1024
+
+    private val READABLE_ZIP_ENTRY_EXTENSIONS = setOf(
+        "txt", "md", "markdown", "json", "csv", "tsv", "xml", "yaml", "yml",
+        "log", "ini", "cfg", "conf", "properties", "toml", "html", "htm", "css",
+        "sql", "kt", "kts", "java", "py", "js", "ts", "jsx", "tsx", "c", "cpp",
+        "h", "hpp", "rs", "go", "swift", "rb", "php", "sh", "bat", "ps1", "gradle", "rtf"
+    )
 
     val UNSUPPORTED_BINARY_EXTENSIONS = setOf(
-        "zip", "apk", "exe", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar",
+        "apk", "exe", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar",
         "jar", "so", "bin", "dll", "dmg", "iso", "xlsx", "xls", "pptx", "ppt",
         "ods", "odp", "odt", "db", "sqlite", "class", "dex"
     )
 
     private val UNSUPPORTED_BINARY_MIMES = setOf(
-        "application/zip",
-        "application/x-zip-compressed",
         "application/vnd.android.package-archive",
         "application/x-msdownload",
         "application/x-executable",
@@ -83,7 +94,7 @@ object DocumentTextExtractor {
         val displayName = fileName?.takeIf { it.isNotBlank() } ?: "attachment"
         if (isExplicitlyUnsupportedBinary(displayName, mimeType)) {
             return DocumentValidationResult.Rejected(
-                reason = "Unsupported file format ($displayName). Allowed: images, videos, PDFs, .doc/.docx/.rtf, .txt, .md, .csv, .json, and code files.",
+                reason = "Unsupported file format ($displayName). Allowed: images, videos, PDFs, .zip archives, .doc/.docx/.rtf, .txt, .md, .csv, .json, and code files.",
                 isUnsupportedType = true
             )
         }
@@ -133,12 +144,13 @@ object DocumentTextExtractor {
         }
 
         val isKnownDocx = ext == "docx" || cleanMime.contains("wordprocessingml")
+        val isKnownZip = ext == "zip" || cleanMime == "application/zip" || cleanMime == "application/x-zip-compressed"
         val isKnownLegacyDoc = ext == "doc" || cleanMime == "application/msword"
 
         // Check unambiguous binary/archive/executable magic headers
-        if (isZipContainerBytes(headerBytes) && !isKnownDocx) {
+        if (isZipContainerBytes(headerBytes) && !isKnownDocx && !isKnownZip) {
             return DocumentValidationResult.Rejected(
-                reason = "Unsupported archive or binary Office container in $displayName. Only .docx documents are extracted from ZIP containers.",
+                reason = "Unsupported archive or binary Office container in $displayName. Only .zip archives and .docx documents are supported.",
                 isUnsupportedType = true
             )
         }
@@ -148,7 +160,7 @@ object DocumentTextExtractor {
                 isUnsupportedType = true
             )
         }
-        if (!isKnownDocx && !isKnownLegacyDoc && isMostlyBinaryNoise(headerBytes)) {
+        if (!isKnownDocx && !isKnownZip && !isKnownLegacyDoc && isMostlyBinaryNoise(headerBytes)) {
             return DocumentValidationResult.Rejected(
                 reason = "Cannot extract readable text from binary file ($displayName).",
                 isUnsupportedType = true
@@ -232,24 +244,42 @@ object DocumentTextExtractor {
         bytes: ByteArray?,
         fileName: String? = null,
         mimeType: String? = null,
-        maxChars: Int = DEFAULT_MAX_EXTRACTED_CHARS
+        maxChars: Int = OFFLINE_ATTACHMENT_MAX_CHARS,
+        localFile: File? = null
     ): String {
-        if (bytes == null || bytes.isEmpty()) return ""
         val safeCap = maxChars.coerceIn(1, 500_000)
         val ext = fileName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
         val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
 
-        val isZip = isZipContainerBytes(bytes)
-        if (isZip) {
-            val isDocxCandidate = ext == "docx" || cleanMime.contains("wordprocessingml") || (ext.isBlank() && cleanMime.isBlank())
-            if (!isDocxCandidate) {
-                return ""
+        val isPdf = ext == "pdf" ||
+            cleanMime == "application/pdf" ||
+            cleanMime == "application/x-pdf" ||
+            (bytes != null && startsWithAscii(bytes, "%PDF"))
+        if (isPdf) {
+            return extractPdfReadableText(
+                file = localFile,
+                bytes = bytes,
+                maxChars = minOf(safeCap, OFFLINE_ATTACHMENT_MAX_CHARS)
+            )
+        }
+
+        if (bytes == null || bytes.isEmpty()) return ""
+
+        val isZipBytes = isZipContainerBytes(bytes)
+        val isZipExtOrMime = ext == "zip" || cleanMime == "application/zip" || cleanMime == "application/x-zip-compressed"
+        if (isZipBytes || isZipExtOrMime) {
+            val isDocxCandidate = ext == "docx" || cleanMime.contains("wordprocessingml")
+            if (isDocxCandidate) {
+                return extractDocxText(bytes, safeCap)
             }
-            val docxText = extractDocxText(bytes, safeCap)
-            if (docxText.isNotBlank()) return docxText
-            if (ext == "docx" || cleanMime.contains("wordprocessingml")) {
-                return ""
+            if (isZipExtOrMime) {
+                return extractZipReadableText(bytes, minOf(safeCap, OFFLINE_ATTACHMENT_MAX_CHARS))
             }
+            if (ext.isBlank() && cleanMime.isBlank()) {
+                val docxText = extractDocxText(bytes, safeCap)
+                if (docxText.isNotBlank()) return docxText
+            }
+            return ""
         }
 
         if (startsWithAscii(bytes, "{\\rtf")) {
@@ -384,6 +414,818 @@ object DocumentTextExtractor {
             }
             sb.toString().trim().take(maxChars)
         }.getOrDefault("")
+    }
+
+    fun extractZipReadableText(
+        bytes: ByteArray,
+        maxChars: Int = OFFLINE_ATTACHMENT_MAX_CHARS
+    ): String {
+        if (bytes.isEmpty()) return ""
+        val safeCap = maxChars.coerceIn(1, OFFLINE_ATTACHMENT_MAX_CHARS)
+        return try {
+            val sb = StringBuilder()
+            var entriesProcessed = 0
+            var totalDecompressedBytes = 0
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                var entry = runCatching { zis.nextEntry }.getOrNull()
+                while (entry != null &&
+                    entriesProcessed < MAX_ZIP_ENTRIES &&
+                    totalDecompressedBytes < MAX_TOTAL_ZIP_BYTES &&
+                    sb.length < safeCap
+                ) {
+                    entriesProcessed++
+                    val rawName = entry.name.orEmpty()
+                    val normalizedName = rawName.replace('\\', '/')
+                    val lowerName = normalizedName.lowercase(Locale.US)
+                    if (normalizedName.contains("..")) {
+                        runCatching { zis.closeEntry() }
+                        entry = runCatching { zis.nextEntry }.getOrNull()
+                        continue
+                    }
+                    // Skip APK or OOXML spreadsheet/presentation binary containers cleanly
+                    if (lowerName == "xl/workbook.xml" ||
+                        lowerName == "ppt/presentation.xml" ||
+                        lowerName == "androidmanifest.xml" ||
+                        lowerName == "classes.dex"
+                    ) {
+                        return ""
+                    }
+                    val skipMeta = entry.isDirectory ||
+                        lowerName.startsWith("__macosx/") ||
+                        lowerName.contains("/__macosx/") ||
+                        lowerName.endsWith("/.ds_store") ||
+                        lowerName == ".ds_store"
+                    if (!skipMeta) {
+                        val entryFileName = normalizedName.substringAfterLast('/')
+                        val entryExt = entryFileName.substringAfterLast('.', "").lowercase(Locale.US)
+                        val isTextExt = entryExt in READABLE_ZIP_ENTRY_EXTENSIONS
+                        val isExtensionlessDoc = !entryFileName.contains('.') && entryFileName.isNotBlank()
+                        if (isTextExt || isExtensionlessDoc) {
+                            val remainingBudget = (MAX_TOTAL_ZIP_BYTES - totalDecompressedBytes)
+                                .coerceIn(0, MAX_ZIP_ENTRY_BYTES)
+                            if (remainingBudget > 0) {
+                                val entryBytes = runCatching {
+                                    readZipEntryBounded(zis, remainingBudget)
+                                }.getOrDefault(ByteArray(0))
+                                totalDecompressedBytes += entryBytes.size
+                                if (entryBytes.isNotEmpty() && !isMostlyBinaryNoise(entryBytes)) {
+                                    val entryRemainingChars = (safeCap - sb.length).coerceAtLeast(0)
+                                    val decoded = if (entryExt == "rtf" || startsWithAscii(entryBytes, "{\\rtf")) {
+                                        extractRtfText(decodeTextWithBom(entryBytes, entryRemainingChars * 3), entryRemainingChars)
+                                    } else {
+                                        decodeTextWithBom(entryBytes, entryRemainingChars)
+                                    }.trim()
+                                    if (decoded.isNotBlank()) {
+                                        val header = "--- File: $normalizedName ---\n"
+                                        val spaceLeft = safeCap - sb.length
+                                        if (spaceLeft > header.length) {
+                                            if (sb.isNotEmpty()) sb.append("\n\n")
+                                            val bodyBudget = (safeCap - sb.length - header.length).coerceAtLeast(0)
+                                            if (bodyBudget > 0) {
+                                                sb.append(header)
+                                                sb.append(decoded.take(bodyBudget))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    runCatching { zis.closeEntry() }
+                    entry = runCatching { zis.nextEntry }.getOrNull()
+                }
+            }
+            sb.toString().trim().take(safeCap)
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    data class PdfPageTextExtractionResult(
+        val pageTexts: Map<Int, String>,
+        val pagesWithText: Int,
+        val pagesWithoutText: Int,
+        val usedNativeApi35: Boolean
+    )
+
+    fun extractPdfPagesText(
+        file: File? = null,
+        bytes: ByteArray? = null,
+        pageNumbersOneBased: List<Int>,
+        maxChars: Int = 120_000
+    ): PdfPageTextExtractionResult {
+        val uniquePages = pageNumbersOneBased.distinct().filter { it >= 1 }.sorted()
+        if (uniquePages.isEmpty()) {
+            return PdfPageTextExtractionResult(
+                pageTexts = emptyMap(),
+                pagesWithText = 0,
+                pagesWithoutText = 0,
+                usedNativeApi35 = false
+            )
+        }
+        val safeCap = maxChars.coerceIn(1, 500_000)
+
+        // 1. Android 15+ (API 35+) native PdfRenderer.Page.getTextContents() for selected pages
+        if (Build.VERSION.SDK_INT >= 35 && file != null && file.exists() && file.canRead()) {
+            val nativeMap = extractPdfPagesViaNativeRenderer(file, uniquePages, safeCap)
+            val nonBlankCount = nativeMap.values.count { it.isNotBlank() }
+            if (nonBlankCount > 0) {
+                val withText = uniquePages.count { !nativeMap[it].isNullOrBlank() }
+                return PdfPageTextExtractionResult(
+                    pageTexts = nativeMap,
+                    pagesWithText = withText,
+                    pagesWithoutText = (uniquePages.size - withText).coerceAtLeast(0),
+                    usedNativeApi35 = true
+                )
+            }
+        }
+
+        // 2. Pure-Kotlin /Catalog -> /Pages -> /Kids page-tree resolver (supports Android 7-14)
+        val rawBytes = readBoundedPdfBytes(file, bytes)
+        if (rawBytes.isEmpty()) {
+            return PdfPageTextExtractionResult(
+                pageTexts = uniquePages.associateWith { "" },
+                pagesWithText = 0,
+                pagesWithoutText = uniquePages.size,
+                usedNativeApi35 = false
+            )
+        }
+
+        val perPageMap = extractPdfPagesPureKotlin(rawBytes, uniquePages, safeCap)
+        val withText = uniquePages.count { !perPageMap[it].isNullOrBlank() }
+        return PdfPageTextExtractionResult(
+            pageTexts = perPageMap,
+            pagesWithText = withText,
+            pagesWithoutText = (uniquePages.size - withText).coerceAtLeast(0),
+            usedNativeApi35 = false
+        )
+    }
+
+    private fun readBoundedPdfBytes(file: File?, bytes: ByteArray?): ByteArray {
+        if (bytes != null && bytes.isNotEmpty()) return bytes
+        if (file == null || !file.exists() || !file.canRead()) return ByteArray(0)
+        return runCatching {
+            val maxRead = minOf(file.length(), MAX_PDF_DOCUMENT_BYTES).toInt().coerceAtLeast(0)
+            if (maxRead == 0) ByteArray(0) else file.inputStream().use { input ->
+                val out = ByteArrayOutputStream(minOf(maxRead, 65536))
+                val buf = ByteArray(16384)
+                var total = 0
+                while (total < maxRead) {
+                    val read = input.read(buf, 0, minOf(buf.size, maxRead - total))
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                    total += read
+                }
+                out.toByteArray()
+            }
+        }.getOrDefault(ByteArray(0))
+    }
+
+    fun extractPdfReadableText(
+        file: File? = null,
+        bytes: ByteArray? = null,
+        maxChars: Int = OFFLINE_ATTACHMENT_MAX_CHARS
+    ): String {
+        val safeCap = maxChars.coerceIn(1, OFFLINE_ATTACHMENT_MAX_CHARS)
+        // 1. Android 15+ (API 35+) native PdfRenderer.Page.getTextContents() when local file is available
+        if (Build.VERSION.SDK_INT >= 35 && file != null && file.exists() && file.canRead()) {
+            val nativeText = extractPdfViaNativeRenderer(file, safeCap)
+            if (nativeText.isNotBlank()) {
+                return nativeText.take(safeCap)
+            }
+        }
+        // 2. Fallback pure-Kotlin PDF text extractor (supports Android 7-14 incl. Note 20 5G & IdeaTab Gen 2)
+        val rawBytes = readBoundedPdfBytes(file, bytes)
+        if (rawBytes.isEmpty()) return ""
+        return extractPdfTextPureKotlin(rawBytes, safeCap)
+    }
+
+    private fun extractPdfPagesViaNativeRenderer(
+        file: File,
+        pageNumbersOneBased: List<Int>,
+        maxChars: Int
+    ): Map<Int, String> {
+        val result = linkedMapOf<Int, String>()
+        try {
+            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY) ?: return emptyMap()
+            pfd.use { descriptor ->
+                val rendererClass = Class.forName("android.graphics.pdf.PdfRenderer")
+                val rendererCtor = rendererClass.getConstructor(ParcelFileDescriptor::class.java)
+                val renderer = rendererCtor.newInstance(descriptor)
+                try {
+                    val getPageCount = rendererClass.getMethod("getPageCount")
+                    val openPage = rendererClass.getMethod("openPage", Int::class.javaPrimitiveType)
+                    val pageCount = (getPageCount.invoke(renderer) as? Int) ?: 0
+                    var usedChars = 0
+                    for (oneBased in pageNumbersOneBased) {
+                        val pageIdx = oneBased - 1
+                        if (pageIdx < 0 || pageIdx >= pageCount) {
+                            result[oneBased] = ""
+                            continue
+                        }
+                        if (usedChars >= maxChars) {
+                            result[oneBased] = ""
+                            continue
+                        }
+                        val page = openPage.invoke(renderer, pageIdx)
+                        if (page == null) {
+                            result[oneBased] = ""
+                            continue
+                        }
+                        try {
+                            val pageClass = page.javaClass
+                            val getTextContents = pageClass.methods.firstOrNull {
+                                it.name == "getTextContents" && it.parameterCount == 0
+                            }
+                            val textList = getTextContents?.invoke(page) as? List<*>
+                            val pageSb = StringBuilder()
+                            if (!textList.isNullOrEmpty()) {
+                                for (item in textList) {
+                                    if (item == null) continue
+                                    val getTextMethod = item.javaClass.methods.firstOrNull {
+                                        it.name == "getText" && it.parameterCount == 0
+                                    }
+                                    val chunk = getTextMethod?.invoke(item) as? String ?: continue
+                                    if (chunk.isNotBlank()) {
+                                        if (pageSb.isNotEmpty()) pageSb.append(' ')
+                                        pageSb.append(chunk.trim())
+                                    }
+                                }
+                            }
+                            val remaining = (maxChars - usedChars).coerceAtLeast(0)
+                            val clipped = pageSb.toString().trim().take(remaining)
+                            usedChars += clipped.length
+                            result[oneBased] = clipped
+                        } finally {
+                            runCatching { page.javaClass.getMethod("close").invoke(page) }
+                        }
+                    }
+                } finally {
+                    runCatching { rendererClass.getMethod("close").invoke(renderer) }
+                }
+            }
+        } catch (_: Throwable) {
+            return emptyMap()
+        }
+        return result
+    }
+
+    private fun extractPdfPagesPureKotlin(
+        pdfBytes: ByteArray,
+        pageNumbersOneBased: List<Int>,
+        maxChars: Int
+    ): Map<Int, String> {
+        val result = linkedMapOf<Int, String>()
+        return try {
+            val latin = String(pdfBytes, Charsets.ISO_8859_1)
+            val objects = parseIndirectPdfObjects(pdfBytes, latin)
+            val pageObjectNumbers = resolvePdfLeafPageObjectNumbers(objects, latin)
+            if (pageObjectNumbers.isEmpty()) {
+                return pageNumbersOneBased.associateWith { "" }
+            }
+
+            var totalChars = 0
+            for (oneBased in pageNumbersOneBased) {
+                val pageIdx = oneBased - 1
+                if (pageIdx < 0 || pageIdx >= pageObjectNumbers.size || totalChars >= maxChars) {
+                    result[oneBased] = ""
+                    continue
+                }
+                val pageObjNum = pageObjectNumbers[pageIdx]
+                val pageObj = objects[pageObjNum]
+                if (pageObj == null) {
+                    result[oneBased] = ""
+                    continue
+                }
+                val contentRefs = parsePdfContentsRefs(pageObj.bodyText)
+                val pageSb = StringBuilder()
+                for (refObjNum in contentRefs) {
+                    if (totalChars + pageSb.length >= maxChars) break
+                    val streamObj = objects[refObjNum] ?: continue
+                    val decoded = extractStreamBytesForObject(pdfBytes, latin, streamObj)
+                    if (decoded.isNotEmpty()) {
+                        val budget = (maxChars - totalChars - pageSb.length).coerceAtLeast(0)
+                        val chunk = parsePdfContentStreamText(String(decoded, Charsets.ISO_8859_1), budget)
+                        if (chunk.isNotBlank()) {
+                            if (pageSb.isNotEmpty() && pageSb.last() != '\n') pageSb.append('\n')
+                            pageSb.append(chunk)
+                        }
+                    }
+                }
+                val cleaned = pageSb.toString()
+                    .replace(Regex("[ \\t]{2,}"), " ")
+                    .replace(Regex("\n{3,}"), "\n\n")
+                    .trim()
+                    .take((maxChars - totalChars).coerceAtLeast(0))
+                totalChars += cleaned.length
+                result[oneBased] = cleaned
+            }
+            result
+        } catch (_: Throwable) {
+            pageNumbersOneBased.associateWith { "" }
+        }
+    }
+
+    private data class ParsedPdfObject(
+        val objNum: Int,
+        val bodyText: String,
+        val streamStartByte: Int,
+        val streamEndByte: Int
+    )
+
+    private fun parseIndirectPdfObjects(pdfBytes: ByteArray, latin: String): Map<Int, ParsedPdfObject> {
+        val objects = HashMap<Int, ParsedPdfObject>()
+        val objHeaderRegex = Regex("""(?:^|[\r\n\s])(\d+)\s+\d+\s+obj\b""")
+        val matches = objHeaderRegex.findAll(latin)
+        for (match in matches) {
+            val objNum = match.groupValues[1].toIntOrNull() ?: continue
+            val bodyStart = match.range.last + 1
+            val endObjIdx = latin.indexOf("endobj", bodyStart)
+            if (endObjIdx < 0) continue
+            val rawBody = latin.substring(bodyStart, endObjIdx)
+            val relStreamIdx = rawBody.indexOf("stream")
+            var streamStartByte = -1
+            var streamEndByte = -1
+            if (relStreamIdx >= 0) {
+                val absStreamKeyword = bodyStart + relStreamIdx
+                val afterKeyword = absStreamKeyword + 6
+                val contentStart = when {
+                    afterKeyword + 1 < latin.length && latin[afterKeyword] == '\r' && latin[afterKeyword + 1] == '\n' -> afterKeyword + 2
+                    afterKeyword < latin.length && (latin[afterKeyword] == '\n' || latin[afterKeyword] == '\r') -> afterKeyword + 1
+                    else -> -1
+                }
+                if (contentStart >= 0 && contentStart <= endObjIdx) {
+                    val absEndStream = latin.indexOf("endstream", contentStart)
+                    if (absEndStream in contentStart..endObjIdx) {
+                        var contentEnd = absEndStream
+                        if (contentEnd > contentStart && latin[contentEnd - 1] == '\n') contentEnd--
+                        if (contentEnd > contentStart && latin[contentEnd - 1] == '\r') contentEnd--
+                        if (contentEnd > contentStart && contentEnd - contentStart <= MAX_PDF_STREAM_INFLATE_BYTES) {
+                            streamStartByte = contentStart
+                            streamEndByte = contentEnd
+                        }
+                    }
+                }
+            }
+            val dictHeaderText = if (relStreamIdx >= 0) rawBody.substring(0, relStreamIdx) else rawBody
+            objects[objNum] = ParsedPdfObject(
+                objNum = objNum,
+                bodyText = dictHeaderText,
+                streamStartByte = streamStartByte,
+                streamEndByte = streamEndByte
+            )
+        }
+
+        // Also unpack PDF 1.5+ compressed /Type /ObjStm streams if present
+        val objStmCandidates = objects.values.filter {
+            it.streamStartByte >= 0 &&
+                (it.bodyText.contains("/Type/ObjStm") || it.bodyText.contains("/Type /ObjStm"))
+        }
+        for (stmObj in objStmCandidates) {
+            val inflated = extractStreamBytesForObject(pdfBytes, latin, stmObj)
+            if (inflated.isEmpty()) continue
+            val firstOffset = Regex("""/First\s+(\d+)""").find(stmObj.bodyText)?.groupValues?.get(1)?.toIntOrNull()
+                ?: continue
+            val count = Regex("""/N\s+(\d+)""").find(stmObj.bodyText)?.groupValues?.get(1)?.toIntOrNull()
+                ?: continue
+            if (firstOffset <= 0 || firstOffset > inflated.size || count <= 0 || count > 5000) continue
+            val headerStr = String(inflated, 0, firstOffset, Charsets.ISO_8859_1)
+            val headerNums = Regex("""\d+""").findAll(headerStr).mapNotNull { it.value.toIntOrNull() }.toList()
+            val entries = mutableListOf<Pair<Int, Int>>()
+            var idx = 0
+            while (idx + 1 < headerNums.size && entries.size < count) {
+                entries += headerNums[idx] to headerNums[idx + 1]
+                idx += 2
+            }
+            val payloadStr = String(inflated, firstOffset, inflated.size - firstOffset, Charsets.ISO_8859_1)
+            for (i in entries.indices) {
+                val (innerObjNum, relOffset) = entries[i]
+                val nextOffset = if (i + 1 < entries.size) entries[i + 1].second else payloadStr.length
+                if (relOffset in 0..payloadStr.length && nextOffset in relOffset..payloadStr.length) {
+                    objects.putIfAbsent(
+                        innerObjNum,
+                        ParsedPdfObject(
+                            objNum = innerObjNum,
+                            bodyText = payloadStr.substring(relOffset, nextOffset),
+                            streamStartByte = -1,
+                            streamEndByte = -1
+                        )
+                    )
+                }
+            }
+        }
+        return objects
+    }
+
+    private fun resolvePdfLeafPageObjectNumbers(
+        objects: Map<Int, ParsedPdfObject>,
+        latin: String
+    ): List<Int> {
+        val rootRef = Regex("""/Root\s+(\d+)\s+\d+\s+R""").findAll(latin).lastOrNull()
+            ?.groupValues?.get(1)?.toIntOrNull()
+            ?: objects.values.firstOrNull {
+                it.bodyText.contains("/Type/Catalog") || it.bodyText.contains("/Type /Catalog")
+            }?.objNum
+
+        val rootPagesRef = rootRef?.let { ref ->
+            objects[ref]?.bodyText?.let { body ->
+                Regex("""/Pages\s+(\d+)\s+\d+\s+R""").find(body)?.groupValues?.get(1)?.toIntOrNull()
+            }
+        } ?: objects.values.firstOrNull {
+            (it.bodyText.contains("/Type/Pages") || it.bodyText.contains("/Type /Pages")) &&
+                it.bodyText.contains("/Kids")
+        }?.objNum
+
+        if (rootPagesRef == null) return emptyList()
+
+        val result = mutableListOf<Int>()
+        val visited = HashSet<Int>()
+        fun walk(nodeObjNum: Int) {
+            if (!visited.add(nodeObjNum) || result.size >= 5000) return
+            val obj = objects[nodeObjNum] ?: return
+            val body = obj.bodyText
+            val kidsMatch = Regex("""/Kids\s*\[(.*?)]""", RegexOption.DOT_MATCHES_ALL).find(body)
+            if (kidsMatch != null) {
+                val childRefs = Regex("""(\d+)\s+\d+\s+R""").findAll(kidsMatch.groupValues[1])
+                    .mapNotNull { it.groupValues[1].toIntOrNull() }
+                for (child in childRefs) {
+                    walk(child)
+                }
+            } else {
+                result += nodeObjNum
+            }
+        }
+        walk(rootPagesRef)
+        return result
+    }
+
+    private fun parsePdfContentsRefs(pageBody: String): List<Int> {
+        val arrayMatch = Regex("""/Contents\s*\[(.*?)]""", RegexOption.DOT_MATCHES_ALL).find(pageBody)
+        if (arrayMatch != null) {
+            return Regex("""(\d+)\s+\d+\s+R""").findAll(arrayMatch.groupValues[1])
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .toList()
+        }
+        val singleMatch = Regex("""/Contents\s+(\d+)\s+\d+\s+R""").find(pageBody)
+        val single = singleMatch?.groupValues?.get(1)?.toIntOrNull()
+        return if (single != null) listOf(single) else emptyList()
+    }
+
+    private fun extractStreamBytesForObject(
+        pdfBytes: ByteArray,
+        latin: String,
+        obj: ParsedPdfObject
+    ): ByteArray {
+        if (obj.streamStartByte < 0 || obj.streamEndByte <= obj.streamStartByte) return ByteArray(0)
+        val isImage = obj.bodyText.contains("/Subtype/Image") ||
+            obj.bodyText.contains("/Subtype /Image") ||
+            obj.bodyText.contains("/DCTDecode") ||
+            obj.bodyText.contains("/JPXDecode")
+        if (isImage) return ByteArray(0)
+        val slice = pdfBytes.copyOfRange(obj.streamStartByte, obj.streamEndByte)
+        return if (obj.bodyText.contains("/FlateDecode") || isLikelyZlibStream(slice)) {
+            inflatePdfStreamBounded(slice, MAX_PDF_STREAM_INFLATE_BYTES)
+        } else {
+            slice
+        }
+    }
+
+    private fun extractPdfViaNativeRenderer(file: File, maxChars: Int): String {
+        return try {
+            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY) ?: return ""
+            pfd.use { descriptor ->
+                val rendererClass = Class.forName("android.graphics.pdf.PdfRenderer")
+                val rendererCtor = rendererClass.getConstructor(ParcelFileDescriptor::class.java)
+                val renderer = rendererCtor.newInstance(descriptor)
+                try {
+                    val getPageCount = rendererClass.getMethod("getPageCount")
+                    val openPage = rendererClass.getMethod("openPage", Int::class.javaPrimitiveType)
+                    val pageCount = (getPageCount.invoke(renderer) as? Int) ?: 0
+                    val sb = StringBuilder()
+                    for (pageIdx in 0 until minOf(pageCount, 200)) {
+                        if (sb.length >= maxChars) break
+                        val page = openPage.invoke(renderer, pageIdx) ?: continue
+                        try {
+                            val pageClass = page.javaClass
+                            val getTextContents = pageClass.methods.firstOrNull {
+                                it.name == "getTextContents" && it.parameterCount == 0
+                            }
+                            val textList = getTextContents?.invoke(page) as? List<*>
+                            if (!textList.isNullOrEmpty()) {
+                                val pageSb = StringBuilder()
+                                for (item in textList) {
+                                    if (item == null) continue
+                                    val getTextMethod = item.javaClass.methods.firstOrNull {
+                                        it.name == "getText" && it.parameterCount == 0
+                                    }
+                                    val chunk = getTextMethod?.invoke(item) as? String ?: continue
+                                    if (chunk.isNotBlank()) {
+                                        if (pageSb.isNotEmpty()) pageSb.append(' ')
+                                        pageSb.append(chunk.trim())
+                                    }
+                                }
+                                if (pageSb.isNotBlank()) {
+                                    if (sb.isNotEmpty()) sb.append("\n\n")
+                                    sb.append(pageSb.toString().take((maxChars - sb.length).coerceAtLeast(0)))
+                                }
+                            }
+                        } finally {
+                            runCatching { page.javaClass.getMethod("close").invoke(page) }
+                        }
+                    }
+                    sb.toString().trim().take(maxChars)
+                } finally {
+                    runCatching { rendererClass.getMethod("close").invoke(renderer) }
+                }
+            }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun extractPdfTextPureKotlin(pdfBytes: ByteArray, maxChars: Int): String {
+        return try {
+            val latin = String(pdfBytes, Charsets.ISO_8859_1)
+            val sb = StringBuilder()
+            var searchIndex = 0
+            while (searchIndex < latin.length && sb.length < maxChars) {
+                val streamKeywordIdx = latin.indexOf("stream", searchIndex)
+                if (streamKeywordIdx < 0) break
+                val afterKeyword = streamKeywordIdx + 6
+                // Ensure 'stream' is followed immediately by LF or CRLF
+                val contentStart = when {
+                    afterKeyword + 1 < latin.length && latin[afterKeyword] == '\r' && latin[afterKeyword + 1] == '\n' -> afterKeyword + 2
+                    afterKeyword < latin.length && (latin[afterKeyword] == '\n' || latin[afterKeyword] == '\r') -> afterKeyword + 1
+                    else -> {
+                        searchIndex = afterKeyword
+                        continue
+                    }
+                }
+                val endStreamIdx = latin.indexOf("endstream", contentStart)
+                if (endStreamIdx < 0) break
+                var contentEnd = endStreamIdx
+                if (contentEnd > contentStart && latin[contentEnd - 1] == '\n') contentEnd--
+                if (contentEnd > contentStart && latin[contentEnd - 1] == '\r') contentEnd--
+
+                if (contentEnd > contentStart && contentEnd - contentStart <= MAX_PDF_STREAM_INFLATE_BYTES) {
+                    val streamSlice = pdfBytes.copyOfRange(contentStart, contentEnd)
+                    val dictWindowStart = (streamKeywordIdx - 512).coerceAtLeast(0)
+                    val dictWindow = latin.substring(dictWindowStart, streamKeywordIdx)
+                    val isImageOrBinaryXObject = dictWindow.contains("/Subtype/Image") ||
+                        dictWindow.contains("/Subtype /Image") ||
+                        dictWindow.contains("/DCTDecode") ||
+                        dictWindow.contains("/JPXDecode")
+
+                    if (!isImageOrBinaryXObject) {
+                        val decodedBytes = if (dictWindow.contains("/FlateDecode") || isLikelyZlibStream(streamSlice)) {
+                            inflatePdfStreamBounded(streamSlice, MAX_PDF_STREAM_INFLATE_BYTES)
+                        } else {
+                            streamSlice
+                        }
+                        if (decodedBytes.isNotEmpty()) {
+                            val streamScript = String(decodedBytes, Charsets.ISO_8859_1)
+                            val extractedFromStream = parsePdfContentStreamText(streamScript, maxChars - sb.length)
+                            if (extractedFromStream.isNotBlank()) {
+                                if (sb.isNotEmpty() && sb.last() != '\n') sb.append('\n')
+                                sb.append(extractedFromStream)
+                            }
+                        }
+                    }
+                }
+                searchIndex = endStreamIdx + 9
+            }
+            sb.toString()
+                .replace(Regex("[ \\t]{2,}"), " ")
+                .replace(Regex("\n{3,}"), "\n\n")
+                .trim()
+                .take(maxChars)
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun isLikelyZlibStream(bytes: ByteArray): Boolean {
+        if (bytes.size < 2) return false
+        val cmf = bytes[0].toInt() and 0xFF
+        val flg = bytes[1].toInt() and 0xFF
+        return (cmf and 0x0F) == 8 && ((cmf * 256 + flg) % 31 == 0)
+    }
+
+    private fun inflatePdfStreamBounded(compressed: ByteArray, maxOutputBytes: Int): ByteArray {
+        val inflater = Inflater()
+        return try {
+            inflater.setInput(compressed)
+            val out = ByteArrayOutputStream(minOf(compressed.size * 3, maxOutputBytes).coerceAtLeast(256))
+            val buf = ByteArray(8192)
+            while (!inflater.finished() && out.size() < maxOutputBytes) {
+                val count = inflater.inflate(buf)
+                if (count == 0) {
+                    if (inflater.needsInput() || inflater.needsDictionary()) break
+                } else {
+                    val allowed = minOf(count, maxOutputBytes - out.size())
+                    out.write(buf, 0, allowed)
+                }
+            }
+            out.toByteArray()
+        } catch (_: Throwable) {
+            ByteArray(0)
+        } finally {
+            runCatching { inflater.end() }
+        }
+    }
+
+    private fun parsePdfContentStreamText(stream: String, maxChars: Int): String {
+        if (maxChars <= 0 || (!stream.contains("Tj") && !stream.contains("TJ"))) return ""
+        val sb = StringBuilder()
+        val len = stream.length
+        var i = 0
+        val pendingStrings = mutableListOf<String>()
+
+        while (i < len && sb.length < maxChars) {
+            val ch = stream[i]
+            when {
+                ch == '%' -> {
+                    while (i < len && stream[i] != '\n' && stream[i] != '\r') i++
+                }
+                ch == '(' -> {
+                    val (decoded, nextIdx) = readPdfLiteralString(stream, i)
+                    if (decoded.isNotEmpty()) pendingStrings.add(decoded)
+                    i = nextIdx
+                }
+                ch == '<' && i + 1 < len && stream[i + 1] != '<' -> {
+                    val (decoded, nextIdx) = readPdfHexString(stream, i)
+                    if (decoded.isNotEmpty()) pendingStrings.add(decoded)
+                    i = nextIdx
+                }
+                ch == '[' -> {
+                    i++
+                    val arrayBuf = StringBuilder()
+                    while (i < len && stream[i] != ']') {
+                        when (stream[i]) {
+                            '(' -> {
+                                val (decoded, nextIdx) = readPdfLiteralString(stream, i)
+                                arrayBuf.append(decoded)
+                                i = nextIdx
+                            }
+                            '<' -> {
+                                val (decoded, nextIdx) = readPdfHexString(stream, i)
+                                arrayBuf.append(decoded)
+                                i = nextIdx
+                            }
+                            '-' -> {
+                                val numStart = i
+                                i++
+                                while (i < len && (stream[i].isDigit() || stream[i] == '.')) i++
+                                val kern = stream.substring(numStart, i).toDoubleOrNull() ?: 0.0
+                                if (kern <= -120.0 && arrayBuf.isNotEmpty() && !arrayBuf.last().isWhitespace()) {
+                                    arrayBuf.append(' ')
+                                }
+                            }
+                            else -> i++
+                        }
+                    }
+                    if (i < len && stream[i] == ']') i++
+                    if (arrayBuf.isNotEmpty()) pendingStrings.add(arrayBuf.toString())
+                }
+                ch.isLetter() || ch == '\'' || ch == '"' -> {
+                    val tokenStart = i
+                    if (ch == '\'' || ch == '"') {
+                        i++
+                    } else {
+                        while (i < len && (stream[i].isLetterOrDigit() || stream[i] == '*')) i++
+                    }
+                    val token = stream.substring(tokenStart, i)
+                    when (token) {
+                        "Tj", "TJ" -> {
+                            if (pendingStrings.isNotEmpty()) {
+                                val textChunk = pendingStrings.joinToString("")
+                                appendPdfTextChunk(sb, textChunk, maxChars)
+                                pendingStrings.clear()
+                            }
+                        }
+                        "'", "\"" -> {
+                            if (sb.isNotEmpty() && sb.last() != '\n') sb.append('\n')
+                            if (pendingStrings.isNotEmpty()) {
+                                appendPdfTextChunk(sb, pendingStrings.joinToString(""), maxChars)
+                                pendingStrings.clear()
+                            }
+                        }
+                        "T*", "Td", "TD" -> {
+                            pendingStrings.clear()
+                            if (sb.isNotEmpty() && sb.last() != '\n' && sb.last() != ' ') {
+                                sb.append(if (token == "T*") '\n' else ' ')
+                            }
+                        }
+                        "ET" -> {
+                            pendingStrings.clear()
+                            if (sb.isNotEmpty() && sb.last() != '\n') sb.append('\n')
+                        }
+                        "BT" -> pendingStrings.clear()
+                        else -> if (pendingStrings.size > 16) pendingStrings.clear()
+                    }
+                }
+                else -> i++
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    private fun appendPdfTextChunk(sb: StringBuilder, chunk: String, maxChars: Int) {
+        if (chunk.isEmpty() || sb.length >= maxChars) return
+        val cleaned = chunk.filter { c ->
+            c == '\n' || c == '\t' || (c.code >= 32 && !c.isISOControl())
+        }
+        if (cleaned.isNotEmpty()) {
+            sb.append(cleaned.take((maxChars - sb.length).coerceAtLeast(0)))
+        }
+    }
+
+    private fun readPdfLiteralString(stream: String, startIdx: Int): Pair<String, Int> {
+        val len = stream.length
+        var i = startIdx + 1
+        var depth = 1
+        val out = ByteArrayOutputStream()
+        while (i < len && depth > 0) {
+            val ch = stream[i]
+            when (ch) {
+                '\\' -> {
+                    i++
+                    if (i >= len) break
+                    val esc = stream[i]
+                    when (esc) {
+                        'n' -> { out.write('\n'.code); i++ }
+                        'r' -> { out.write('\r'.code); i++ }
+                        't' -> { out.write('\t'.code); i++ }
+                        'b' -> { out.write('\b'.code); i++ }
+                        'f' -> { out.write(12); i++ }
+                        '(', ')', '\\' -> { out.write(esc.code); i++ }
+                        '\r' -> {
+                            i++
+                            if (i < len && stream[i] == '\n') i++
+                        }
+                        '\n' -> i++
+                        in '0'..'7' -> {
+                            var oct = 0
+                            var digits = 0
+                            while (i < len && digits < 3 && stream[i] in '0'..'7') {
+                                oct = (oct shl 3) or (stream[i] - '0')
+                                i++
+                                digits++
+                            }
+                            out.write(oct and 0xFF)
+                        }
+                        else -> { out.write(esc.code); i++ }
+                    }
+                }
+                '(' -> {
+                    depth++
+                    out.write('('.code)
+                    i++
+                }
+                ')' -> {
+                    depth--
+                    if (depth > 0) out.write(')'.code)
+                    i++
+                }
+                else -> {
+                    out.write(ch.code and 0xFF)
+                    i++
+                }
+            }
+        }
+        return decodePdfStringBytes(out.toByteArray()) to i
+    }
+
+    private fun readPdfHexString(stream: String, startIdx: Int): Pair<String, Int> {
+        val len = stream.length
+        var i = startIdx + 1
+        val hexDigits = StringBuilder()
+        while (i < len && stream[i] != '>') {
+            val c = stream[i]
+            if (c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F') {
+                hexDigits.append(c)
+            }
+            i++
+        }
+        if (i < len && stream[i] == '>') i++
+        if (hexDigits.length % 2 == 1) hexDigits.append('0')
+        val byteLen = hexDigits.length / 2
+        val raw = ByteArray(byteLen)
+        for (b in 0 until byteLen) {
+            raw[b] = hexDigits.substring(b * 2, b * 2 + 2).toInt(16).toByte()
+        }
+        return decodePdfStringBytes(raw) to i
+    }
+
+    private fun decodePdfStringBytes(raw: ByteArray): String {
+        if (raw.isEmpty()) return ""
+        if (raw.size >= 2 && raw[0] == 0xFE.toByte() && raw[1] == 0xFF.toByte()) {
+            return String(raw, 2, raw.size - 2, Charsets.UTF_16BE)
+        }
+        if (raw.size >= 2 && raw.size % 2 == 0 && raw[0].toInt() == 0 && (raw[1].toInt() and 0xFF) in 32..126) {
+            return String(raw, Charsets.UTF_16BE)
+        }
+        return String(raw, Charsets.ISO_8859_1)
     }
 
     private fun readZipEntryBounded(zis: ZipInputStream, maxBytes: Int): ByteArray {

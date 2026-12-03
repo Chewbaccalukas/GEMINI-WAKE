@@ -27,7 +27,7 @@ object VoiceTaskParser {
 
     private const val TAG = "VoiceTaskParser"
     private const val MODEL_NAME = "gemini-3.8-flash"
-    private const val GEMINI_REFINEMENT_TIMEOUT_MS = 30_000L
+    private const val GEMINI_REFINEMENT_TIMEOUT_MS = 60_000L
     private const val MAX_ACTIONABLE_TITLE_LENGTH = 110
 
     private val URGENT_OR_ACTION_CUE_REGEX = Regex(

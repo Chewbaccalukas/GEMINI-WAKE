@@ -117,10 +117,34 @@ object HapticLightPreferenceRepository {
 
     suspend fun initialize(context: Context): HapticLightConfig {
         val appContext = context.applicationContext ?: context
-        val loaded = observeFromDataStore(appContext).first()
-        _configState.value = loaded
+        val dsLoaded = observeFromDataStore(appContext).first()
+        val localFileExists = com.example.util.LocalSettingsAndVoiceStore.resolveStorageFile(appContext).exists()
+        val localState = com.example.util.LocalSettingsAndVoiceStore.ensureLoadedSynchronously(appContext)
+        val hasRealVibrator = com.example.haptics.HapticFeedbackManager.hasHardwareVibrator(appContext)
+        val merged = if (localFileExists) {
+            dsLoaded.copy(
+                vibrationEnabled = localState.isHapticEnabled && hasRealVibrator,
+                lightEnabled = localState.isVisualPulseEnabled
+            )
+        } else {
+            dsLoaded.copy(vibrationEnabled = dsLoaded.vibrationEnabled && hasRealVibrator)
+        }
+        _configState.value = merged
         isInitialized = true
-        return loaded
+        return merged
+    }
+
+    fun hydrateHapticAndVisualTogglesFromLocalStore(
+        context: Context,
+        isHapticEnabled: Boolean,
+        isVisualPulseEnabled: Boolean
+    ) {
+        val hasRealVibrator = com.example.haptics.HapticFeedbackManager.hasHardwareVibrator(context)
+        val effectiveVibration = isHapticEnabled && hasRealVibrator
+        _configState.value = _configState.value.copy(
+            vibrationEnabled = effectiveVibration,
+            lightEnabled = isVisualPulseEnabled
+        )
     }
 
     fun observeFromDataStore(context: Context): Flow<HapticLightConfig> {
@@ -269,6 +293,12 @@ object HapticLightPreferenceRepository {
             prefs[SELECTED_CUSTOM_RHYTHM_ID_PREF] = normalized.selectedCustomWakeRhythmId
             prefs[DEVICE_OFFSET_PROFILES_JSON_PREF] = encodeDeviceOffsetProfilesJson(normalized.deviceHapticOffsetProfiles)
         }
+        com.example.util.LocalSettingsAndVoiceStore.updateAndPersist(appContext) { state ->
+            state.copy(
+                isHapticEnabled = normalized.vibrationEnabled,
+                isVisualPulseEnabled = normalized.lightEnabled
+            )
+        }
         return normalized
     }
 
@@ -288,6 +318,9 @@ object HapticLightPreferenceRepository {
 
     fun setVibrationEnabled(context: Context, enabled: Boolean) {
         updateConfigAsync(context) { it.copy(vibrationEnabled = enabled) }
+        com.example.util.LocalSettingsAndVoiceStore.updateAndPersist(context) { state ->
+            state.copy(isHapticEnabled = enabled)
+        }
     }
 
     fun setVibrationIntensityEnabled(context: Context, enabled: Boolean) {
@@ -307,6 +340,9 @@ object HapticLightPreferenceRepository {
 
     fun setLightEnabled(context: Context, enabled: Boolean) {
         updateConfigAsync(context) { it.copy(lightEnabled = enabled) }
+        com.example.util.LocalSettingsAndVoiceStore.updateAndPersist(context) { state ->
+            state.copy(isVisualPulseEnabled = enabled)
+        }
     }
 
     fun setLightBrightnessEnabled(context: Context, enabled: Boolean) {

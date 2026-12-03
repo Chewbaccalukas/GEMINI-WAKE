@@ -641,6 +641,11 @@ fun FloatingMovableChatInput(
                                     .widthIn(min = 120.dp)
                                     .heightIn(min = 48.dp, max = 160.dp)
                                     .focusRequester(inputFocusRequester)
+                                    .then(
+                                        rememberOfflineClipboardImagePasteModifier(
+                                            viewModel = viewModel
+                                        )
+                                    )
                                     .handleEnterToSend(
                                         canSend = { !isSending && !isGenerating },
                                         onSend = onSend
@@ -713,7 +718,7 @@ fun FloatingMovableChatInput(
                                     if (isGenerating || isSending) return@pointerInput
                                     val canRunHoldDictation = floatingMicPermController.isMicPermissionGranted &&
                                         (viewModel != null || onManualHoldStart != null || onManualHoldRelease != null)
-                                    val holdThresholdMs = if (canRunHoldDictation) 240L else 420L
+                                    val holdThresholdMs = if (canRunHoldDictation) 480L else 520L
                                     awaitEachGesture {
                                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                         var releasedEarly = false

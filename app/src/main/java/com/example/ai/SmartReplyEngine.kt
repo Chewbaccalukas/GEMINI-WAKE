@@ -228,7 +228,7 @@ class SmartReplyEngine(
         private const val MAX_CHIPS = 5
         private const val MAX_LABEL_CHARS = 36
         private const val MAX_TURN_SNIPPET_CHARS = 420
-        private const val INFERENCE_TIMEOUT_MS = 45_000L
+        private const val INFERENCE_TIMEOUT_MS = 60_000L
 
         private const val SYSTEM_INSTRUCTION =
             "You generate 4 concise, context-aware quick reply suggestions ('Smart Chips') for the user " +

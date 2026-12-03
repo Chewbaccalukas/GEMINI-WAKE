@@ -240,3 +240,76 @@ object RoomFirestoreSyncStatusMonitor {
         val total: Int get() = chats + messages + wakeWords + nexusOps + adventure
     }
 }
+
+/**
+ * Shared coordinator connecting `Flush RAM`, Adaptive Sync `[Clear]` buttons, and `[Flush to Cloud Now]`
+ * across [com.example.ui.MainViewModel], [com.example.voice.BatterySaverMonitorWorker],
+ * [com.example.nexus.data.NexusWorkspaceDao], and [com.example.ui.auth.AuthRepository].
+ */
+object SyncErrorAndFlushCoordinator {
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    var onClearUiErrorsCallback: (() -> Unit)? = null
+
+    @Volatile
+    var onFlushActiveCloudCallback: (() -> Unit)? = null
+
+    fun clearAllErrorsEverywhere(
+        context: Context,
+        triggerFlushAfterReset: Boolean = false,
+        reason: String = "manual_clear"
+    ) {
+        val appCtx = context.applicationContext ?: context
+        runCatching {
+            com.example.voice.BatterySaverMonitorWorker.resetSyncErrorsWithAutoRecovery(
+                context = appCtx,
+                triggerFlushAfterReset = triggerFlushAfterReset,
+                reason = reason
+            )
+        }
+        runCatching {
+            com.example.ui.auth.GoogleAuthManager.clearError()
+        }
+        runCatching {
+            com.example.ui.auth.AuthRepository.dismissReauthBanner()
+        }
+        runCatching {
+            onClearUiErrorsCallback?.invoke()
+        }
+        ioScope.launch {
+            runCatching {
+                val dao = AppDatabase.getDatabase(appCtx, ioScope).nexusWorkspaceDao()
+                val failedOps = dao.getAllSyncOperationsSync(limit = 500)
+                    .filter { it.status == com.example.nexus.data.SyncQueueOperationEntity.STATUS_FAILED }
+                val now = System.currentTimeMillis()
+                for (op in failedOps) {
+                    dao.updateSyncOperation(
+                        op.copy(
+                            status = com.example.nexus.data.SyncQueueOperationEntity.STATUS_QUEUED,
+                            attemptCount = 0,
+                            lastError = null,
+                            nextRetryEpochMs = 0L,
+                            updatedAt = now
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerManualFlushAndSync(
+        context: Context,
+        source: String
+    ): com.example.voice.AdaptiveSyncFlushResult {
+        val appCtx = context.applicationContext ?: context
+        val workerRes = com.example.voice.BatterySaverMonitorWorker.triggerManualFlushAndSyncWithOverride(
+            context = appCtx,
+            source = source
+        )
+        runCatching { onFlushActiveCloudCallback?.invoke() }
+        return workerRes
+    }
+}
+

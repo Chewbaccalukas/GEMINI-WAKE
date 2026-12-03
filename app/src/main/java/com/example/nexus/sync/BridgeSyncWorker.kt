@@ -50,15 +50,38 @@ class BridgeSyncWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val db = AppDatabase.getInstance(applicationContext)
-        val dao = db.nexusWorkspaceDao()
-        val workspaceClient = GoogleWorkspaceClient.testOverrideClient ?: GoogleWorkspaceClient()
-        val outcome = drainPendingOperations(
-            context = applicationContext,
-            dao = dao,
-            workspaceClient = workspaceClient
-        )
-        if (outcome.shouldRetry) Result.retry() else Result.success()
+        try {
+            val db = AppDatabase.getInstance(applicationContext)
+            val dao = db.nexusWorkspaceDao()
+            val workspaceClient = GoogleWorkspaceClient.testOverrideClient ?: GoogleWorkspaceClient()
+            val outcome = drainPendingOperations(
+                context = applicationContext,
+                dao = dao,
+                workspaceClient = workspaceClient
+            )
+            if (outcome.shouldRetry) {
+                if (runAttemptCount < 3) {
+                    Result.retry()
+                } else {
+                    com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed("Bridge cloud sync")
+                    Result.failure()
+                }
+            } else {
+                Result.success()
+            }
+        } catch (t: Throwable) {
+            rethrowIfCancellation(t)
+            Log.w(TAG, "$WM02_TAG BridgeSyncWorker failed on attempt $runAttemptCount: ${t.message}", t)
+            if (runAttemptCount < 3) {
+                Result.retry()
+            } else {
+                com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed(
+                    workerLabel = "Bridge cloud sync",
+                    detail = t.localizedMessage
+                )
+                Result.failure()
+            }
+        }
     }
 
     data class DrainSummary(
@@ -184,6 +207,9 @@ class BridgeSyncWorker(
                     }
                 } catch (e: Exception) {
                     rethrowIfCancellation(e)
+                    if (com.example.ui.auth.AuthRepository.isPermissionDeniedOrUnauthenticated(e)) {
+                        com.example.ui.auth.AuthRepository.onFirestorePermissionDenied(context, e)
+                    }
                     failed++
                     if (op.operationType == SyncQueueOperationEntity.OP_FIRESTORE_THREAD_SYNC) {
                         val elapsed = (System.currentTimeMillis() - opStartMs).coerceAtLeast(1L)

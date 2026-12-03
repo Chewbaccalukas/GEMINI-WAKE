@@ -76,6 +76,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.defaultMinSize
@@ -299,7 +300,12 @@ fun HomeScreen(
     onLaunchArchiveImportPicker: (() -> Unit)? = null,
     onOpenAnalyticsDashboard: (() -> Unit)? = null,
     onBargeInVoice: (() -> Unit)? = null,
-    onExplicitStopVoice: (() -> Unit)? = null
+    onExplicitStopVoice: (() -> Unit)? = null,
+    onOpenImportExportHub: () -> Unit = onOpenImportDialog,
+    miniAudioState: com.example.ui.components.MiniAudioPlayerUiState = com.example.ui.components.MiniAudioPlayerUiState(),
+    onToggleMiniAudioPlayPause: () -> Unit = {},
+    onStopAndDismissMiniAudio: () -> Unit = {},
+    renderCategoryCollapsedEdgePill: Boolean = true
 ) {
     val context = LocalContext.current
     val globalGeminiModelTier by com.example.util.AppSettingsManager.geminiModelTier.collectAsState()
@@ -329,6 +335,14 @@ fun HomeScreen(
 
     var selectedTagFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var isSideCategoryBarCollapsed by rememberSaveable { mutableStateOf(true) }
+    val homeEdgeCategoriesSignal by com.example.ui.components.GlobalDrawerController.toggleCategoriesEdgeEvent.collectAsState()
+    var lastHandledHomeEdgeCategoriesSignal by remember { mutableStateOf(homeEdgeCategoriesSignal) }
+    androidx.compose.runtime.LaunchedEffect(homeEdgeCategoriesSignal) {
+        if (homeEdgeCategoriesSignal > lastHandledHomeEdgeCategoriesSignal) {
+            lastHandledHomeEdgeCategoriesSignal = homeEdgeCategoriesSignal
+            isSideCategoryBarCollapsed = !isSideCategoryBarCollapsed
+        }
+    }
     // Isolated local fallback state when HomeScreen is rendered standalone in unit tests without ViewModel binding;
     // never reset by RMS, heartbeat, or route changes.
     var localWakeRadarOpen by rememberSaveable { mutableStateOf(false) }
@@ -1235,6 +1249,23 @@ fun HomeScreen(
                                     )
                                 }
                                 DropdownMenuItem(
+                                    text = { Text("Import & Export Hub") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.FolderOpen,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("home_menu_import_export_hub"),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenImportExportHub()
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Import Chat or Context") },
                                     leadingIcon = {
                                         Icon(
@@ -1494,34 +1525,42 @@ fun HomeScreen(
             }
         },
         bottomBar = {
-            com.example.ui.components.CompactBottomStatusDock(
-                networkState = networkState,
-                onRefreshNetwork = onRefreshNetwork,
-                isListening = isListening,
-                isHandsFreeActive = isHandsFreeActive,
-                isSleepMode = isSleepMode,
-                lowPowerMode = lowPowerMode,
-                audioRmsDb = audioRmsDb,
-                onStartOrToggleVoice = {
-                    if (isSleepMode) {
-                        onExitSleepMode()
-                    } else if (onToggleActivityListening != null) {
-                        onToggleActivityListening()
-                    } else {
-                        onToggleListening()
-                    }
-                },
-                onBargeInVoice = {
-                    (onBargeInVoice ?: onToggleListening).invoke()
-                },
-                onExplicitStopVoice = {
-                    onExplicitStopVoice?.invoke()
-                },
-                onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
-                onSyncNow = onSyncNow,
-                testTagPrefix = "home",
-                applyNavigationBarInsets = true
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                com.example.ui.components.CompactMiniAudioPlayerBar(
+                    state = miniAudioState,
+                    onTogglePlayPause = onToggleMiniAudioPlayPause,
+                    onStopAndDismiss = onStopAndDismissMiniAudio,
+                    tagPrefix = "home"
+                )
+                com.example.ui.components.CompactBottomStatusDock(
+                    networkState = networkState,
+                    onRefreshNetwork = onRefreshNetwork,
+                    isListening = isListening,
+                    isHandsFreeActive = isHandsFreeActive,
+                    isSleepMode = isSleepMode,
+                    lowPowerMode = lowPowerMode,
+                    audioRmsDb = audioRmsDb,
+                    onStartOrToggleVoice = {
+                        if (isSleepMode) {
+                            onExitSleepMode()
+                        } else if (onToggleActivityListening != null) {
+                            onToggleActivityListening()
+                        } else {
+                            onToggleListening()
+                        }
+                    },
+                    onBargeInVoice = {
+                        (onBargeInVoice ?: onToggleListening).invoke()
+                    },
+                    onExplicitStopVoice = {
+                        onExplicitStopVoice?.invoke()
+                    },
+                    onOpenVoiceDiagnostics = onOpenVoiceDiagnostics,
+                    onSyncNow = onSyncNow,
+                    testTagPrefix = "home",
+                    applyNavigationBarInsets = true
+                )
+            }
         }
     ) { innerPadding ->
         Box(
@@ -2220,6 +2259,7 @@ fun HomeScreen(
         chatCategoryMap = chatCategoryMap,
         isInChatInterface = false,
         testTagPrefix = "home",
+        renderCollapsedEdgePill = renderCategoryCollapsedEdgePill,
         modifier = Modifier
             .fillMaxSize()
             .padding(end = 2.dp)

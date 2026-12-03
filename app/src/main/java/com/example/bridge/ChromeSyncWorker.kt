@@ -45,8 +45,8 @@ enum class ChromeSyncNetworkMode(
     ),
     WIFI_ONLY(
         displayLabel = "Sync on Wi-Fi only",
-        description = "Restricts background Chrome sync relay to unmetered Wi-Fi networks (NetworkType.UNMETERED)",
-        workManagerNetworkType = NetworkType.UNMETERED
+        description = "Allows background Chrome sync relay across connected Wi-Fi, Ethernet, or tethered networks (NetworkType.CONNECTED)",
+        workManagerNetworkType = NetworkType.CONNECTED
     );
 
     val isWifiOnly: Boolean
@@ -92,6 +92,7 @@ class ChromeSyncWorker(
             return@withContext if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
             } else {
+                com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed("Chrome relay sync")
                 Result.failure(workDataOf(KEY_SYNCED_COUNT to 0, KEY_STATUS to "max_retries_exceeded"))
             }
         }
@@ -168,6 +169,10 @@ class ChromeSyncWorker(
             if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
             } else {
+                com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed(
+                    workerLabel = "Chrome relay sync",
+                    detail = t.localizedMessage
+                )
                 Result.failure(
                     workDataOf(
                         KEY_SYNCED_COUNT to 0,
@@ -194,7 +199,7 @@ class ChromeSyncWorker(
         const val KEY_SIMULATE_TRANSIENT_FAILURE = "simulate_transient_failure"
 
         const val SYNC_BATCH_LIMIT = 50
-        const val MAX_RETRY_ATTEMPTS = 4
+        const val MAX_RETRY_ATTEMPTS = 3
         const val INITIAL_BACKOFF_DELAY_SECONDS = 15L
 
         private val _totalSyncedMessagesCount = MutableStateFlow(0)

@@ -123,7 +123,7 @@ open class GeminiService {
         val prompt = "Summarize the following conversation in 3 to 5 words only. Do not use quotes or punctuation:\n$transcriptSnippet"
         try {
             val sb = StringBuilder()
-            withTimeout(10_000L) {
+            withTimeout(60_000L) {
                 streamChatResponse(
                     context = context,
                     systemInstruction = "You generate concise 3 to 5 word topic summaries. Output only 3 to 5 words with no quotes.",

@@ -15,9 +15,12 @@ import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
@@ -74,6 +77,8 @@ class GeminiApiService {
         private const val DIRECT_REST_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
         private const val DIRECT_REST_DEFAULT_MODEL = "gemini-3.8-flash"
         const val STT_EMPTY_RETRY_STATUS = "Didn't catch clear speech — ready to try again"
+        const val NETWORK_TIMEOUT_SECONDS = 60L
+        const val STREAM_INACTIVITY_TIMEOUT_MS = 60_000L
 
         /**
          * Generates the standard generationConfig for Gemini Neural Voice (Orion).
@@ -178,10 +183,51 @@ class GeminiApiService {
 
     private val okHttpClient: OkHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(NETWORK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(NETWORK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .writeTimeout(NETWORK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
             .build()
+    }
+
+    private suspend fun <T> withActivityTimeout(
+        timeoutMs: Long = STREAM_INACTIVITY_TIMEOUT_MS,
+        block: suspend (resetActivity: () -> Unit) -> T
+    ): T = coroutineScope {
+        val scopeJob = coroutineContext[kotlinx.coroutines.Job]
+        var timedOut = false
+        var watchdogJob: kotlinx.coroutines.Job? = null
+        val resetLock = Any()
+
+        fun resetActivity() {
+            synchronized(resetLock) {
+                watchdogJob?.cancel()
+                watchdogJob = launch {
+                    delay(timeoutMs)
+                    timedOut = true
+                    scopeJob?.cancel(
+                        CancellationException("Timed out after ${timeoutMs / 1000L} seconds without streaming progress.")
+                    )
+                }
+            }
+        }
+
+        resetActivity()
+        try {
+            block(::resetActivity)
+        } catch (ce: CancellationException) {
+            if (timedOut) {
+                throw java.net.SocketTimeoutException(
+                    "Gemini stream timed out after ${timeoutMs / 1000L} seconds without progress."
+                )
+            }
+            throw ce
+        } finally {
+            synchronized(resetLock) {
+                watchdogJob?.cancel()
+                watchdogJob = null
+            }
+        }
     }
 
     /**
@@ -356,7 +402,7 @@ class GeminiApiService {
         allowAudioPayload: Boolean = false,
         additionalAttachmentParts: List<Pair<ByteArray, String>> = emptyList(),
         context: Context? = null,
-        onChunk: (GeminiStreamChunk) -> Unit
+        onChunk: suspend (GeminiStreamChunk) -> Unit
     ): Boolean {
         if (apiKey.isBlank()) return false
         val hasValidAttachment = attachmentBytes != null &&
@@ -601,7 +647,7 @@ class GeminiApiService {
 
             if (shouldPreferDirectBypass) {
                 try {
-                    val pendingChunks = mutableListOf<GeminiStreamChunk>()
+                    var directEmittedAny = false
                     val directSuccess = executeDirectRestBypass(
                         apiKey = directApiKey,
                         modelName = activeTierModelName,
@@ -614,12 +660,13 @@ class GeminiApiService {
                         allowAudioPayload = false,
                         additionalAttachmentParts = additionalAttachmentParts,
                         context = context,
-                        onChunk = { pendingChunks.add(it) }
-                    )
-                    if (directSuccess && pendingChunks.isNotEmpty()) {
-                        for (c in pendingChunks) {
-                            emit(c)
+                        onChunk = { chunk ->
+                            directEmittedAny = true
+                            voiceStreamSuccess = true
+                            emit(chunk)
                         }
+                    )
+                    if (directSuccess && directEmittedAny) {
                         break
                     }
                 } catch (e: CancellationException) {
@@ -680,13 +727,14 @@ class GeminiApiService {
                     val chatSession = model.startChat(history = historyContent)
                     val pendingFunctionCalls = mutableListOf<com.google.firebase.ai.type.FunctionCallPart>()
 
-                    withTimeout(60_000L) {
+                    withActivityTimeout(STREAM_INACTIVITY_TIMEOUT_MS) { resetActivity ->
                         val stream = if (hasAudio || hasAttachment) {
                             chatSession.sendMessageStream(userContent)
                         } else {
                             chatSession.sendMessageStream(sanitizedUserPrompt)
                         }
                         stream.collect { chunk ->
+                            resetActivity()
                             if (chunk.functionCalls.isNotEmpty()) {
                                 pendingFunctionCalls.addAll(chunk.functionCalls)
                             }
@@ -724,17 +772,20 @@ class GeminiApiService {
                         var toolRound = 0
                         while (pendingFunctionCalls.isNotEmpty() && toolRound < 4) {
                             toolRound++
+                            resetActivity()
                             val callsToRun = pendingFunctionCalls.toList()
                             pendingFunctionCalls.clear()
                             val responseParts = callsToRun.map { callPart ->
                                 geminiRepository.executeFunctionCallPart(callPart, context)
                             }
+                            resetActivity()
                             val fnContent = content("function") {
                                 for (part in responseParts) {
                                     part(part)
                                 }
                             }
                             chatSession.sendMessageStream(fnContent).collect { followUpChunk ->
+                                resetActivity()
                                 if (followUpChunk.functionCalls.isNotEmpty()) {
                                     pendingFunctionCalls.addAll(followUpChunk.functionCalls)
                                 }
@@ -773,13 +824,14 @@ class GeminiApiService {
                     }
                     val chat = fallbackModel.startChat(history = historyContent)
                     val pendingFunctionCalls = mutableListOf<com.google.firebase.ai.type.FunctionCallPart>()
-                    withTimeout(60_000L) {
+                    withActivityTimeout(STREAM_INACTIVITY_TIMEOUT_MS) { resetActivity ->
                         val stream = if (hasAttachment) {
                             chat.sendMessageStream(textOnlyUserContent)
                         } else {
                             chat.sendMessageStream(sanitizedUserPrompt)
                         }
                         stream.collect { chunk ->
+                            resetActivity()
                             if (chunk.functionCalls.isNotEmpty()) {
                                 pendingFunctionCalls.addAll(chunk.functionCalls)
                             }
@@ -793,17 +845,20 @@ class GeminiApiService {
                         var toolRound = 0
                         while (pendingFunctionCalls.isNotEmpty() && toolRound < 4) {
                             toolRound++
+                            resetActivity()
                             val callsToRun = pendingFunctionCalls.toList()
                             pendingFunctionCalls.clear()
                             val responseParts = callsToRun.map { callPart ->
                                 geminiRepository.executeFunctionCallPart(callPart, context)
                             }
+                            resetActivity()
                             val fnContent = content("function") {
                                 for (part in responseParts) {
                                     part(part)
                                 }
                             }
                             chat.sendMessageStream(fnContent).collect { followUpChunk ->
+                                resetActivity()
                                 if (followUpChunk.functionCalls.isNotEmpty()) {
                                     pendingFunctionCalls.addAll(followUpChunk.functionCalls)
                                 }
@@ -830,7 +885,7 @@ class GeminiApiService {
             if (!voiceStreamSuccess && directApiKey.isNotBlank()) {
                 try {
                     Log.i(TAG, "Bypassing Firebase App Check via direct Gemini REST endpoint ($activeTierModelName)...")
-                    val pendingChunks = mutableListOf<GeminiStreamChunk>()
+                    var directEmittedAny = false
                     val directSuccess = executeDirectRestBypass(
                         apiKey = directApiKey,
                         modelName = activeTierModelName,
@@ -843,12 +898,13 @@ class GeminiApiService {
                         allowAudioPayload = false,
                         additionalAttachmentParts = additionalAttachmentParts,
                         context = context,
-                        onChunk = { pendingChunks.add(it) }
-                    )
-                    if (directSuccess && pendingChunks.isNotEmpty()) {
-                        for (c in pendingChunks) {
-                            emit(c)
+                        onChunk = { chunk ->
+                            directEmittedAny = true
+                            voiceStreamSuccess = true
+                            emit(chunk)
                         }
+                    )
+                    if (directSuccess && directEmittedAny) {
                         caughtError = null
                         voiceStreamSuccess = true
                     }
@@ -901,7 +957,7 @@ class GeminiApiService {
                     useGoogleSearch = false,
                     useGoogleMaps = false
                 )
-                val response = withTimeout(30_000L) {
+                val response = withTimeout(STREAM_INACTIVITY_TIMEOUT_MS) {
                     model.generateContent(
                         content {
                             inlineData(audioBytes, mimeType)

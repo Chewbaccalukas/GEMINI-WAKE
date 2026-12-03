@@ -127,9 +127,9 @@ class GeminiRepository(
 
         private val ttsHttpClient: OkHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
             OkHttpClient.Builder()
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(45, TimeUnit.SECONDS)
-                .writeTimeout(25, TimeUnit.SECONDS)
+                .connectTimeout(60, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
                 .build()
         }
 
@@ -947,7 +947,7 @@ class GeminiRepository(
                 generationConfig = config
             )
             val ttsPrompt = "Read the following text aloud naturally in the $resolvedPersona voice, speaking only the exact words provided:\n$cleanText"
-            val response = withTimeout(45_000L) {
+            val response = withTimeout(60_000L) {
                 model.generateContent(ttsPrompt)
             }
             val audioPart = response.candidates.firstOrNull()

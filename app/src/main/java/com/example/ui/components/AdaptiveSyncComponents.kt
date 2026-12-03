@@ -84,6 +84,7 @@ import com.example.R
 import com.example.util.AppSettingsManager
 import com.example.util.BridgeAndSyncTelemetryTracker
 import com.example.util.RoomFirestoreSyncStatusMonitor
+import com.example.util.SyncErrorAndFlushCoordinator
 import com.example.voice.AdaptiveSyncBatteryTier
 import com.example.voice.AudioStateMediator
 import com.example.voice.BatterySaverMonitorWorker
@@ -244,10 +245,10 @@ fun AdaptiveSyncTopBarPill(
         AdaptiveSyncQuickControlDialog(
             state = state,
             pendingCount = syncSnapshot.totalPendingCount,
-            hasSyncError = syncSnapshot.hasRecentSyncError,
+            hasSyncError = syncSnapshot.hasRecentSyncError || !state.lastAutoCorrectedErrorSummary.isNullOrBlank(),
             onDismiss = { showControlDialog = false },
             onFlushAndSync = {
-                val res = BatterySaverMonitorWorker.triggerManualFlushAndSyncWithOverride(
+                val res = SyncErrorAndFlushCoordinator.triggerManualFlushAndSync(
                     context = context,
                     source = "topbar_pill"
                 )
@@ -260,11 +261,12 @@ fun AdaptiveSyncTopBarPill(
                 )
             },
             onResetErrors = {
-                BatterySaverMonitorWorker.resetSyncErrorsWithAutoRecovery(
+                SyncErrorAndFlushCoordinator.clearAllErrorsEverywhere(
                     context = context,
-                    triggerFlushAfterReset = true,
-                    reason = "topbar_dialog"
+                    triggerFlushAfterReset = false,
+                    reason = "topbar_dialog_clear"
                 )
+                Toast.makeText(context, "Sync and transient UI errors cleared.", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -377,13 +379,13 @@ private fun AdaptiveSyncQuickControlDialog(
                         onClick = onResetErrors,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .minimumInteractiveComponentSize()
                             .testTag("adaptive_sync_dialog_reset_errors_button")
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Auto-Reset Sync Errors")
+                        Text("Clear")
                     }
                 }
                 if (state.isManualLowBatterySyncOverride) {
@@ -451,6 +453,14 @@ fun GlobalAdaptiveSyncLowPowerBanner(
     val state = stateOverride ?: liveState
     var lastManualFlushNotice by rememberSaveable { mutableStateOf<String?>(null) }
 
+    val syncSnapshot by RoomFirestoreSyncStatusMonitor.syncSnapshot.collectAsStateWithLifecycle()
+    val telemetry by BridgeAndSyncTelemetryTracker.telemetryState.collectAsStateWithLifecycle()
+    val wakeSync by WakeAndKeywordCloudSyncEngine.syncStatus.collectAsStateWithLifecycle()
+    val hasSyncError = syncSnapshot.hasRecentSyncError ||
+        !telemetry.lastFirestoreSyncSuccess ||
+        !wakeSync.lastError.isNullOrBlank() ||
+        !state.lastAutoCorrectedErrorSummary.isNullOrBlank()
+
     val visible = state.adaptiveSyncEnabled && state.isLowPowerReminderPromptVisible
     val isCritical = state.adaptiveSyncTier == AdaptiveSyncBatteryTier.RED_PULSE_BELOW_20 ||
         state.adaptiveSyncTier == AdaptiveSyncBatteryTier.PAUSED_CRITICAL_OR_SAVER
@@ -505,7 +515,7 @@ fun GlobalAdaptiveSyncLowPowerBanner(
                             text = when {
                                 !lastManualFlushNotice.isNullOrBlank() -> lastManualFlushNotice!!
                                 state.isRoomFirestoreSyncPausedByAdaptiveSync ->
-                                    "Room ↔ Firestore sync paused (<15% or Battery Saver). Tap Flush & Sync to override manually."
+                                    "Room ↔ Firestore sync paused (<15% or Battery Saver). Tap Flush to Cloud Now to override manually."
                                 state.batteryPercent < BatterySaverMonitorWorker.CRITICAL_RED_PULSE_THRESHOLD_PCT ->
                                     "Battery below 20% — Adaptive Sync pulsing red and preparing to pause Room ↔ Firestore sync."
                                 else ->
@@ -537,6 +547,26 @@ fun GlobalAdaptiveSyncLowPowerBanner(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (hasSyncError || !lastManualFlushNotice.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                lastManualFlushNotice = null
+                                SyncErrorAndFlushCoordinator.clearAllErrorsEverywhere(
+                                    context = context,
+                                    triggerFlushAfterReset = false,
+                                    reason = "low_power_banner_clear"
+                                )
+                                Toast.makeText(context, "Sync and UI errors cleared.", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("global_low_power_banner_clear_errors_button")
+                        ) {
+                            Text("Clear")
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
                     TextButton(
                         onClick = {
                             lastManualFlushNotice = null
@@ -552,7 +582,7 @@ fun GlobalAdaptiveSyncLowPowerBanner(
                     Spacer(modifier = Modifier.width(6.dp))
                     OutlinedButton(
                         onClick = {
-                            val result = BatterySaverMonitorWorker.triggerManualFlushAndSyncWithOverride(
+                            val result = SyncErrorAndFlushCoordinator.triggerManualFlushAndSync(
                                 context = context,
                                 source = "low_power_banner"
                             )
@@ -565,7 +595,7 @@ fun GlobalAdaptiveSyncLowPowerBanner(
                     ) {
                         Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Flush & Sync")
+                        Text("Flush to Cloud Now")
                     }
                 }
             }
@@ -814,7 +844,7 @@ fun AdaptiveSyncSettingsCard(
             ) {
                 Button(
                     onClick = {
-                        val res = BatterySaverMonitorWorker.triggerManualFlushAndSyncWithOverride(
+                        val res = SyncErrorAndFlushCoordinator.triggerManualFlushAndSync(
                             context = context,
                             source = "settings_card"
                         )
@@ -837,7 +867,7 @@ fun AdaptiveSyncSettingsCard(
                     Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        if (isCriticalOrSaver) "Manual Flush & Sync (Override)" else "Flush & Sync Now"
+                        if (isCriticalOrSaver) "Manual Flush & Sync (Override)" else "Flush to Cloud Now"
                     )
                 }
 
@@ -861,12 +891,12 @@ fun AdaptiveSyncSettingsCard(
                 if (hasSyncError || !batteryUiState.lastAutoCorrectedErrorSummary.isNullOrBlank()) {
                     OutlinedButton(
                         onClick = {
-                            BatterySaverMonitorWorker.resetSyncErrorsWithAutoRecovery(
+                            SyncErrorAndFlushCoordinator.clearAllErrorsEverywhere(
                                 context = context,
-                                triggerFlushAfterReset = true,
+                                triggerFlushAfterReset = false,
                                 reason = "settings_manual_reset"
                             )
-                            manualNoticeBanner = "Sync error state cleared and reconciliation armed."
+                            manualNoticeBanner = "Sync error state cleared."
                         },
                         modifier = Modifier
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -875,7 +905,7 @@ fun AdaptiveSyncSettingsCard(
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Clear Sync Errors")
+                        Text("Clear")
                     }
                 }
             }

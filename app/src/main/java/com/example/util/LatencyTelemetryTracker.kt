@@ -29,6 +29,7 @@ data class LatencyDebugMetrics(
 ) {
     companion object {
         const val ROUTE_BT = "BT"
+        const val ROUTE_USB = "USB"
         const val ROUTE_BUILTIN = "BUILTIN"
     }
 }
@@ -75,8 +76,8 @@ object LatencyTelemetryTracker {
     }
 
     /**
-     * Resolves the active audio input route tag (`"BT"` vs `"BUILTIN"`) to aid calibrating
-     * the 0–1000 ms Voice Response Delay slider for Bluetooth headsets.
+     * Resolves the active audio route tag (`"BT"`, `"USB"`, or `"BUILTIN"`) with Bluetooth
+     * maintaining output priority over USB, and reverting cleanly to `"BUILTIN"` when unplugged.
      */
     fun resolveActiveAudioInputRoute(context: Context?): String {
         if (context == null) return LatencyDebugMetrics.ROUTE_BUILTIN
@@ -95,19 +96,36 @@ object LatencyTelemetryTracker {
                     return@runCatching LatencyDebugMetrics.ROUTE_BT
                 }
             }
+            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             val inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            val hasBtOutput = outputs.any { device ->
+                device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        device.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+            }
             val hasActiveBtInput = inputs.any { device ->
                 device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                         device.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
             }
-            if (hasActiveBtInput && (am.mode == AudioManager.MODE_IN_COMMUNICATION || am.isBluetoothScoAvailableOffCall)) {
-                LatencyDebugMetrics.ROUTE_BT
+            if (hasBtOutput || (hasActiveBtInput && (am.mode == AudioManager.MODE_IN_COMMUNICATION || am.isBluetoothScoAvailableOffCall))) {
+                return@runCatching LatencyDebugMetrics.ROUTE_BT
+            }
+            val hasUsbPeripheral = outputs.any { isUsbOrWiredHeadsetType(it.type) } ||
+                inputs.any { isUsbOrWiredHeadsetType(it.type) }
+            if (hasUsbPeripheral) {
+                LatencyDebugMetrics.ROUTE_USB
             } else {
                 LatencyDebugMetrics.ROUTE_BUILTIN
             }
         }.getOrDefault(LatencyDebugMetrics.ROUTE_BUILTIN)
     }
+
+    private fun isUsbOrWiredHeadsetType(type: Int): Boolean =
+        type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+            type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADSET
 
     fun recordWakeWordDetected(
         context: Context?,
@@ -154,6 +172,15 @@ object LatencyTelemetryTracker {
 
     fun refreshAudioRoute(context: Context?) {
         val route = resolveActiveAudioInputRoute(context)
+        if (_metrics.value.activeAudioInputRoute != route) {
+            _metrics.value = _metrics.value.copy(
+                activeAudioInputRoute = route,
+                lastUpdatedEpochMs = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun forceAudioInputRoute(route: String) {
         if (_metrics.value.activeAudioInputRoute != route) {
             _metrics.value = _metrics.value.copy(
                 activeAudioInputRoute = route,

@@ -1036,6 +1036,24 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
                 }
                 return true
             }
+        } else if (isFinal) {
+            // Blank or whitespace-only STT result: abort cleanly without send animation or locking mic
+            if (isManualDictationOverrideActive &&
+                _dictationPreviewText.value.isBlank() &&
+                _currentDraftText.value.isBlank()
+            ) {
+                isManualDictationOverrideActive = false
+                speechRecognitionCoordinator.setManualHoldActive(false, "blank_stt_abort")
+                _isInChatDictationActive.value = false
+                _isInternalDictationActive.value = false
+                _dictationPreviewText.value = ""
+                speechRecognitionCoordinator.setInChatDictationMode(false, forceClearWakeLatch = true)
+                speechRecognitionCoordinator.setProcessingState(false)
+                _isGenerating.value = false
+                wakeWordManager.setUserVoiceTurn(false)
+                resumePassiveWakeLoopAfterTurnFinally("blank_stt_abort")
+                return true
+            }
         }
         return false
     }
@@ -1945,6 +1963,15 @@ fun MainViewModel.calculateRecordingBufferSize(): Int {
 fun MainViewModel.onTextInputFocusChanged(focused: Boolean) {
     if (focused) {
         syncClipboardNow("text_input_focused")
+        val preservingManualMicDictation = isWithinManualMicFocusWindow() ||
+            (isManualDictationOverrideActive &&
+                (_isInChatDictationActive.value || speechRecognitionCoordinator.isInChatDictationMode))
+        if (preservingManualMicDictation) {
+            wakeWordManager.onTextInputFocusChanged(false)
+            speechRecognitionCoordinator.setInputFocusPaused(false)
+            com.example.voice.WakeWordVoiceService.pauseForUiDictation(getApplication())
+            return
+        }
         val anyCaptureActive = _isInChatDictationActive.value ||
             speechRecognitionCoordinator.isInChatDictationMode ||
             speechRecognitionCoordinator.isListening.value ||
@@ -1963,6 +1990,12 @@ fun MainViewModel.onTextInputFocusChanged(focused: Boolean) {
         speechRecognitionCoordinator.setInputFocusPaused(true)
         wakeWordManager.onTextInputFocusChanged(true)
         com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("ime_gboard_input_focused")
+        return
+    }
+
+    if (isManualDictationOverrideActive &&
+        (_isInChatDictationActive.value || speechRecognitionCoordinator.isInChatDictationMode)
+    ) {
         return
     }
 
@@ -2653,7 +2686,13 @@ fun MainViewModel.toggleInternalDictation(manualDraftText: String = ""): Boolean
             }
         }
         if (!dispatchedSend) {
-            speechRecognitionCoordinator.setProcessingState(false)
+            isManualDictationOverrideActive = false
+            _isInternalDictationActive.value = false
+            _isInChatDictationActive.value = false
+            _isGenerating.value = false
+            wakeWordManager.setUserVoiceTurn(false)
+            speechRecognitionCoordinator.setManualHoldActive(false, "toggle_dictation_blank_or_stopped")
+            speechRecognitionCoordinator.unlockTurnProcessingForRearm("toggle_dictation_blank_or_stopped")
             val canImmediatelyRearmPassiveWake = _isHandsFreeActive.value &&
                 !_isSleepMode.value &&
                 !lowPowerModeEnabled.value &&
@@ -2678,6 +2717,8 @@ fun MainViewModel.toggleInternalDictation(manualDraftText: String = ""): Boolean
         }
         return false
     }
+    requestFocusComposerOnly()
+    com.example.voice.WakeWordVoiceService.pauseForUiDictation(getApplication())
     return startInternalDictation()
 }
 
@@ -2687,6 +2728,13 @@ fun MainViewModel.toggleInChatDictation(manualDraftText: String = ""): Boolean {
 
 fun MainViewModel.onUserTappedInChatMicButton(manualDraftText: String = ""): Boolean {
     _isChatOptionsDrawerOpen.value = false
+    val isDictatingNow = _isInChatDictationActive.value || speechRecognitionCoordinator.isInChatDictationMode
+    val isStartingFirstTap = !isDictatingNow || (_isHandsFreeActive.value && !isManualDictationOverrideActive && manualDraftText.isBlank() && _dictationPreviewText.value.isBlank() && _currentDraftText.value.isBlank())
+    if (isStartingFirstTap) {
+        requestFocusComposerOnly()
+        com.example.voice.WakeWordVoiceService.pauseForUiDictation(getApplication())
+        return startInternalDictation()
+    }
     return toggleInternalDictation(manualDraftText)
 }
 

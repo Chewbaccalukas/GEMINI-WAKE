@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -101,11 +102,14 @@ fun ChatSecondaryControlsStrip(
     isNexusTabVisible: Boolean,
     onOpenDrawer: () -> Unit,
     modifier: Modifier = Modifier,
+    pinnedTurnsCount: Int = 0,
+    onOpenPinnedTurns: (() -> Unit)? = null,
+    onOpenInAppBrowser: (() -> Unit)? = null,
     trailingVoiceBadge: (@Composable () -> Unit)? = null,
     trailingSyncAction: (@Composable () -> Unit)? = null
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
         tonalElevation = 1.dp,
         modifier = modifier
             .fillMaxWidth()
@@ -116,36 +120,31 @@ fun ChatSecondaryControlsStrip(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconButton(
-                    onClick = onOpenDrawer,
-                    modifier = Modifier
-                        .testTag("chat_options_drawer_toggle_button")
-                        .minimumInteractiveComponentSize()
-                        .size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Open Chat Options Drawer",
-                        tint = accentColor
-                    )
-                }
-
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = accentColor.copy(alpha = 0.14f),
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(onClick = onOpenDrawer)
-                        .testTag("chat_options_strip_pill")
+                        .testTag("chat_options_drawer_toggle_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "Open Chat Options Drawer",
+                            tint = accentColor,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Text(
                             text = "Options",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -155,41 +154,90 @@ fun ChatSecondaryControlsStrip(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
-
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (trailingVoiceBadge != null) {
-                        trailingVoiceBadge()
-                    }
-                    StripStatusBadge(
-                        label = if (isAutoSpeakEnabled) "TTS On" else "TTS Off",
-                        highlighted = isAutoSpeakEnabled,
-                        accentColor = accentColor
-                    )
-                    if (isSleepMode || chat.themeMode != AppTheme.SYSTEM) {
-                        StripStatusBadge(
-                            label = if (isSleepMode) "Sleeping" else "Theme: ${chat.themeMode.displayName}",
-                            highlighted = !isSleepMode,
-                            accentColor = accentColor
-                        )
-                    }
-                    if (isNexusTabVisible) {
-                        StripStatusBadge(
-                            label = "Nexus",
-                            highlighted = false,
-                            accentColor = accentColor
-                        )
+                if (onOpenPinnedTurns != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (pinnedTurnsCount > 0) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenPinnedTurns)
+                            .testTag("chat_top_pinned_turns_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PushPin,
+                                contentDescription = "Open Pinned Turns",
+                                tint = if (pinnedTurnsCount > 0) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    accentColor
+                                },
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Pinned Turns ($pinnedTurnsCount)",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (pinnedTurnsCount > 0) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
+                Spacer(modifier = Modifier.weight(1f))
+
+                if (onOpenInAppBrowser != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenInAppBrowser)
+                            .testTag("chat_top_browser_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Public,
+                                contentDescription = "Open In-App Web Browser",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Web",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                if (trailingVoiceBadge != null) {
+                    trailingVoiceBadge()
+                }
+
                 if (trailingSyncAction != null) {
-                    Spacer(modifier = Modifier.width(6.dp))
                     trailingSyncAction()
                 }
             }
@@ -198,31 +246,6 @@ fun ChatSecondaryControlsStrip(
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
             )
         }
-    }
-}
-
-@Composable
-private fun StripStatusBadge(
-    label: String,
-    highlighted: Boolean,
-    accentColor: Color
-) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = if (highlighted) {
-            accentColor.copy(alpha = 0.16f)
-        } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
-        }
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (highlighted) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
     }
 }
 
@@ -266,6 +289,12 @@ fun ChatOptionsDrawerOverlay(
     onShareChatAsText: () -> Unit = {},
     isCloudSyncFlushing: Boolean = false,
     onFlushToCloud: () -> Unit = {},
+    onRollbackTuning: () -> Unit = {},
+    pinnedTurnsCount: Int = 0,
+    onOpenPinnedTurns: () -> Unit = {},
+    onExportChatAsZip: () -> Unit = {},
+    onOpenImportExportHub: () -> Unit = {},
+    onOpenLocalPdfSplitter: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -448,6 +477,16 @@ fun ChatOptionsDrawerOverlay(
                             }
                         )
                         ChatOptionsDrawerActionRow(
+                            label = "Rollback Tuning",
+                            icon = Icons.Default.Refresh,
+                            iconTint = MaterialTheme.colorScheme.secondary,
+                            testTag = "chat_drawer_rollback_tuning_button",
+                            onClick = {
+                                onDismiss()
+                                onRollbackTuning()
+                            }
+                        )
+                        ChatOptionsDrawerActionRow(
                             label = "Gemini Coupler & Piggyback",
                             icon = Icons.Default.SwapHoriz,
                             iconTint = MaterialTheme.colorScheme.primary,
@@ -461,6 +500,37 @@ fun ChatOptionsDrawerOverlay(
                         Spacer(modifier = Modifier.height(6.dp))
                         DrawerSectionHeader("Workspace & Controls", accentColor)
 
+                        ChatOptionsDrawerActionRow(
+                            label = "Pinned Turns ($pinnedTurnsCount)",
+                            icon = Icons.Default.PushPin,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            isSelected = pinnedTurnsCount > 0,
+                            testTag = "chat_drawer_pinned_turns_button",
+                            onClick = {
+                                onDismiss()
+                                onOpenPinnedTurns()
+                            }
+                        )
+                        ChatOptionsDrawerActionRow(
+                            label = "Import & Export Hub (Local + ZIP/PDF)",
+                            icon = Icons.Default.Add,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            testTag = "chat_drawer_import_export_hub_button",
+                            onClick = {
+                                onDismiss()
+                                onOpenImportExportHub()
+                            }
+                        )
+                        ChatOptionsDrawerActionRow(
+                            label = "Open & Split Local PDF...",
+                            icon = Icons.Default.Tune,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            testTag = "chat_drawer_open_split_pdf_button",
+                            onClick = {
+                                onDismiss()
+                                onOpenLocalPdfSplitter()
+                            }
+                        )
                         ChatOptionsDrawerActionRow(
                             label = "Web Search & Link History Bar",
                             icon = Icons.Default.Public,
@@ -567,6 +637,16 @@ fun ChatOptionsDrawerOverlay(
                             onClick = {
                                 onDismiss()
                                 onToggleFavoriteChat()
+                            }
+                        )
+                        ChatOptionsDrawerActionRow(
+                            label = "Export Chat as ZIP",
+                            icon = Icons.Default.Share,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            testTag = "chat_drawer_export_zip_button",
+                            onClick = {
+                                onDismiss()
+                                onExportChatAsZip()
                             }
                         )
                         ChatOptionsDrawerActionRow(

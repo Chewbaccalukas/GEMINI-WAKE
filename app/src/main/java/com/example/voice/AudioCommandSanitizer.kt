@@ -518,11 +518,14 @@ object AudioCommandSanitizer {
             return false
         }
         val quietMode = runCatching { com.example.util.AppSettingsManager.isQuietModeEnabled(context) }.getOrDefault(false)
-        if (quietMode || !com.example.haptics.HapticLightPreferenceRepository.configState.value.vibrationEnabled) {
+        if (quietMode ||
+            !com.example.haptics.HapticLightPreferenceRepository.configState.value.vibrationEnabled ||
+            !com.example.haptics.HapticFeedbackManager.hasHardwareVibrator(context)
+        ) {
             return false
         }
 
-        try {
+        return try {
             val (scaledTimings, scaledAmps) = com.example.haptics.HapticManager.scaleWaveformForDeviceAndProfile(
                 context = context,
                 baseTimingsMs = pattern.timingsMs,
@@ -541,10 +544,9 @@ object AudioCommandSanitizer {
                 peakAmplitude = scaledAmps.maxOrNull() ?: 0,
                 delivered = delivered
             )
-            return true
-        } catch (e: Exception) {
-            Log.w("AudioCommandSanitizer", "Could not trigger haptic (${pattern.name}): ${e.message}")
-            return false
+            delivered
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -716,8 +718,7 @@ object AudioCommandSanitizer {
                 recentHapticEvents.pollLast()
             }
             true
-        } catch (e: Exception) {
-            Log.w("AudioCommandSanitizer", "Could not trigger navigation gate haptic: ${e.message}")
+        } catch (_: Exception) {
             false
         }
     }

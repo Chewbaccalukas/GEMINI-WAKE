@@ -283,7 +283,9 @@ fun SettingsScreen(
     onToggleAiAutoSensitivity: ((Boolean) -> Unit)? = null,
     onSensitivitySliderChanged: ((Float) -> Unit)? = null,
     onResetAiSensitivityBias: (() -> Unit)? = null,
-    onRunAiSensitivityCalibrationNow: (() -> Unit)? = null
+    onRunAiSensitivityCalibrationNow: (() -> Unit)? = null,
+    onFactoryResetSettings: (suspend () -> Unit)? = null,
+    onAfterFactoryResetSettings: () -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -835,6 +837,8 @@ fun SettingsScreen(
                             },
                             activeSimulationReport = activeSimulationReport,
                             availableChats = chats,
+                            onFactoryResetSettings = onFactoryResetSettings,
+                            onAfterFactoryResetSettings = onAfterFactoryResetSettings,
                             globalSearchQuery = settingsSearchQuery,
                             selectedCategory = selectedFilterCategory,
                             onResetGlobalFilter = resetSettingsSearchAndCategory,

@@ -40,8 +40,19 @@ object PdfPreviewRenderer {
         val fontStyle: PdfFontStyle = PdfFontStyle.SANS_SERIF,
         val usedNativePdfRenderer: Boolean,
         val initialPageBitmap: Bitmap?,
-        internal val fallbackPages: List<List<ChatSessionTranscriptExporter.PdfStyledLine>>
+        internal val fallbackPages: List<List<ChatSessionTranscriptExporter.PdfStyledLine>>,
+        val isExternalSourcePdf: Boolean = false,
+        val sourceUriString: String? = null
     ) {
+        fun readPdfBytes(): ByteArray {
+            if (pdfBytes.isNotEmpty()) return pdfBytes
+            val file = tempPdfFile
+            if (file != null && file.exists() && file.canRead()) {
+                return runCatching { file.readBytes() }.getOrDefault(ByteArray(0))
+            }
+            return ByteArray(0)
+        }
+
         fun renderPageBitmap(pageIndex: Int): Bitmap? {
             if (pageIndex < 0 || pageIndex >= pageCount) return null
             if (pageIndex == 0 && initialPageBitmap != null && !initialPageBitmap.isRecycled) {
@@ -101,15 +112,7 @@ object PdfPreviewRenderer {
         )
 
         onProgress?.invoke(0.92f, "Rendering PDF preview pages…")
-        val previewDir = File(context.cacheDir, PREVIEW_SUBDIR).apply {
-            if (!exists()) mkdirs()
-            // Remove older preview temp files
-            listFiles()?.forEach { old ->
-                if (old.isFile && (System.currentTimeMillis() - old.lastModified()) > 60_000L) {
-                    runCatching { old.delete() }
-                }
-            }
-        }
+        val previewDir = ensureCleanPreviewDir(context)
         val tempFile = File(previewDir, "preview_${System.nanoTime()}.pdf")
         tempFile.writeBytes(pdfBytes)
 
@@ -151,8 +154,169 @@ object PdfPreviewRenderer {
             fontStyle = fontStyle,
             usedNativePdfRenderer = usedNative,
             initialPageBitmap = firstBitmap,
-            fallbackPages = fallbackPages
+            fallbackPages = fallbackPages,
+            isExternalSourcePdf = false,
+            sourceUriString = null
         )
+    }
+
+    fun openPreviewFromPdfUri(
+        context: Context,
+        uri: android.net.Uri,
+        displayFileNameHint: String? = null,
+        fallbackBytes: ByteArray? = null,
+        onProgress: ((Float, String) -> Unit)? = null
+    ): PdfPreviewSession {
+        onProgress?.invoke(0.15f, "Opening PDF on device…")
+        val previewDir = ensureCleanPreviewDir(context)
+        val meta = com.example.media.MediaAttachmentManager.queryDisplayNameAndSize(context, uri)
+        val resolvedName = displayFileNameHint?.takeIf { it.isNotBlank() }
+            ?: meta.displayName.takeIf { it.isNotBlank() && it != "attachment" }
+            ?: "document.pdf"
+        val finalName = if (resolvedName.lowercase().endsWith(".pdf")) resolvedName else "$resolvedName.pdf"
+        val tempFile = File(previewDir, "external_${System.nanoTime()}.pdf")
+
+        var copiedOk = false
+        val openedStream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
+            ?: if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+                val f = File(uri.path!!)
+                if (f.exists() && f.canRead()) f.inputStream() else null
+            } else {
+                null
+            }
+        if (openedStream != null) {
+            openedStream.use { input ->
+                tempFile.outputStream().use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            }
+            copiedOk = tempFile.exists() && tempFile.length() > 0L
+        } else if (fallbackBytes != null && fallbackBytes.isNotEmpty()) {
+            tempFile.writeBytes(fallbackBytes)
+            copiedOk = true
+        }
+
+        if (!copiedOk) {
+            runCatching { tempFile.delete() }
+            error("Could not read PDF file ($finalName). Make sure it is still stored on device.")
+        }
+
+        return openPreviewFromPreparedTempPdfFile(
+            tempPdfFile = tempFile,
+            displayFileName = finalName,
+            title = finalName.substringBeforeLast('.'),
+            sourceUriString = uri.toString(),
+            onProgress = onProgress
+        )
+    }
+
+    fun openPreviewFromPdfFile(
+        context: Context,
+        sourceFile: File,
+        displayFileName: String = sourceFile.name,
+        title: String? = null,
+        onProgress: ((Float, String) -> Unit)? = null
+    ): PdfPreviewSession {
+        require(sourceFile.exists() && sourceFile.canRead()) {
+            "PDF file not found on device (${sourceFile.name})."
+        }
+        onProgress?.invoke(0.2f, "Copying PDF to preview workspace…")
+        val previewDir = ensureCleanPreviewDir(context)
+        val tempFile = File(previewDir, "external_${System.nanoTime()}.pdf")
+        sourceFile.inputStream().use { input ->
+            tempFile.outputStream().use { output ->
+                input.copyTo(output)
+                output.flush()
+            }
+        }
+        return openPreviewFromPreparedTempPdfFile(
+            tempPdfFile = tempFile,
+            displayFileName = displayFileName,
+            title = title ?: displayFileName.substringBeforeLast('.'),
+            sourceUriString = android.net.Uri.fromFile(sourceFile).toString(),
+            onProgress = onProgress
+        )
+    }
+
+    private fun openPreviewFromPreparedTempPdfFile(
+        tempPdfFile: File,
+        displayFileName: String,
+        title: String,
+        sourceUriString: String?,
+        onProgress: ((Float, String) -> Unit)?
+    ): PdfPreviewSession {
+        onProgress?.invoke(0.65f, "Inspecting PDF pages…")
+        val header = ByteArray(16)
+        val headerRead = runCatching {
+            tempPdfFile.inputStream().use { it.read(header) }
+        }.getOrDefault(0)
+        val headerStr = if (headerRead > 0) String(header, 0, headerRead, Charsets.ISO_8859_1) else ""
+        if (!headerStr.trimStart().startsWith("%PDF")) {
+            runCatching { tempPdfFile.delete() }
+            error("Selected file ($displayFileName) is not a valid PDF document.")
+        }
+
+        val isRobolectricHost = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+        val nativePageCount = if (isRobolectricHost) 1 else probeNativePdfPageCount(tempPdfFile)
+        val usedNative = !isRobolectricHost && nativePageCount != null && nativePageCount > 0
+        val resolvedPageCount = (nativePageCount ?: 1).coerceAtLeast(1)
+
+        onProgress?.invoke(0.88f, "Rendering first page…")
+        val firstBitmap = if (usedNative) {
+            renderNativePdfPage(tempPdfFile, 0)
+        } else {
+            null
+        } ?: renderExternalUnavailableFallbackBitmap(displayFileName, resolvedPageCount)
+
+        onProgress?.invoke(1.0f, "Ready ($resolvedPageCount pages)")
+        val nowMs = System.currentTimeMillis()
+        return PdfPreviewSession(
+            id = "pdf_ext_${nowMs}_${System.nanoTime()}",
+            fileName = displayFileName,
+            chatTitle = title,
+            pdfBytes = ByteArray(0),
+            tempPdfFile = tempPdfFile,
+            pageCount = resolvedPageCount,
+            byteSize = tempPdfFile.length(),
+            messageCount = 0,
+            exportedAtMs = nowMs,
+            fontStyle = PdfFontStyle.SANS_SERIF,
+            usedNativePdfRenderer = usedNative,
+            initialPageBitmap = firstBitmap,
+            fallbackPages = emptyList(),
+            isExternalSourcePdf = true,
+            sourceUriString = sourceUriString
+        )
+    }
+
+    private fun ensureCleanPreviewDir(context: Context): File {
+        return File(context.cacheDir, PREVIEW_SUBDIR).apply {
+            if (!exists()) mkdirs()
+            listFiles()?.forEach { old ->
+                if (old.isFile && (System.currentTimeMillis() - old.lastModified()) > 180_000L) {
+                    runCatching { old.delete() }
+                }
+            }
+        }
+    }
+
+    private fun renderExternalUnavailableFallbackBitmap(fileName: String, pageCount: Int): Bitmap {
+        val widthPx = TARGET_BITMAP_WIDTH_PX
+        val heightPx = (MultiFormatAndCryptoEngine.A4_HEIGHT_PT * A4_SCALE).roundToInt()
+        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(30, 41, 59)
+            textSize = 28f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        canvas.drawText(fileName, 48f, 120f, paint)
+        paint.textSize = 22f
+        paint.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        canvas.drawText("PDF ready ($pageCount page(s))", 48f, 170f, paint)
+        return bitmap
     }
 
     private fun probeNativePdfPageCount(pdfFile: File): Int? {

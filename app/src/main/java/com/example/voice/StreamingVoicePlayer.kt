@@ -55,6 +55,11 @@ class StreamingVoicePlayer(
         const val CHANNEL_OUT_CONFIG = AudioFormat.CHANNEL_OUT_MONO
         const val AUDIO_ENCODING = AudioFormat.ENCODING_PCM_16BIT
         const val TRANSFER_MODE = AudioTrack.MODE_STREAM
+
+        @Volatile
+        private var activeInstanceRef: java.lang.ref.WeakReference<StreamingVoicePlayer>? = null
+
+        fun getActiveInstance(): StreamingVoicePlayer? = activeInstanceRef?.get()
     }
 
     val channelConfig: Int = CHANNEL_OUT_CONFIG
@@ -84,6 +89,7 @@ class StreamingVoicePlayer(
     var onPlaybackCompleted: (() -> Unit)? = null
 
     init {
+        activeInstanceRef = java.lang.ref.WeakReference(this)
         initAudioTrack()
         startPlaybackLoop()
         pitchCollectorJob = scope.launch(Dispatchers.Default) {
@@ -135,6 +141,10 @@ class StreamingVoicePlayer(
 
             if (track.state == AudioTrack.STATE_INITIALIZED) {
                 runCatching { track.setVolume(currentVolume.coerceIn(0f, 1f)) }
+                val preferredOut = AudioRouteMonitor.resolvePreferredOutputDevice(boundAppContext)
+                if (preferredOut != null) {
+                    runCatching { track.setPreferredDevice(preferredOut) }
+                }
                 applyPitchToTrack(track, currentPitch)
                 audioTrack = track
                 applyVolumeBoostToTrack(track, isVolumeBoost3DbEnabled)
@@ -255,6 +265,18 @@ class StreamingVoicePlayer(
 
     fun attachContext(context: Context) {
         boundAppContext = context.applicationContext ?: context
+        AudioRouteMonitor.registerAudioDeviceCallback(boundAppContext!!)
+        refreshAudioOutputRoute()
+    }
+
+    fun refreshAudioOutputRoute() {
+        val ctx = boundAppContext ?: return
+        AudioRouteMonitor.applyPreferredOutputRouting(ctx)
+        val track = audioTrack ?: return
+        if (track.state == AudioTrack.STATE_INITIALIZED) {
+            val preferredOut = AudioRouteMonitor.resolvePreferredOutputDevice(ctx)
+            runCatching { track.setPreferredDevice(preferredOut) }
+        }
     }
 
     /**

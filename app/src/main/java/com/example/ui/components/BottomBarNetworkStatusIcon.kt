@@ -65,14 +65,16 @@ fun BottomBarNetworkStatusIcon(
 
     val statusColor = when (networkState) {
         NetworkConnectionState.ONLINE_WIFI,
-        NetworkConnectionState.ONLINE_ETHERNET -> Color(0xFF10B981) // Emerald
+        NetworkConnectionState.ONLINE_ETHERNET,
+        NetworkConnectionState.ONLINE_USB -> Color(0xFF10B981) // Emerald
         NetworkConnectionState.ONLINE_CELLULAR -> Color(0xFF38BDF8) // Cyan
         NetworkConnectionState.OFFLINE -> Color(0xFFEF4444) // Red
     }
 
     val iconVector = when (networkState) {
         NetworkConnectionState.ONLINE_WIFI,
-        NetworkConnectionState.ONLINE_ETHERNET -> Icons.Default.Wifi
+        NetworkConnectionState.ONLINE_ETHERNET,
+        NetworkConnectionState.ONLINE_USB -> Icons.Default.Wifi
         NetworkConnectionState.ONLINE_CELLULAR -> Icons.Default.SignalCellularAlt
         NetworkConnectionState.OFFLINE -> Icons.Default.WifiOff
     }

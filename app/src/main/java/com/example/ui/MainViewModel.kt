@@ -262,8 +262,14 @@ class MainViewModel(
             setVolume(_assistantVoiceVolume.value)
             setPlaybackPitch(com.example.util.AppSettingsManager.getTtsSpeechPitch(application))
             onPlaybackCompleted = {
+                _isOrionPlaybackActive.value = false
                 speechRecognitionCoordinator.unlockTurnProcessingForRearm("orion_playback_completed")
                 completeVoiceTurnAndRearmIfIdle("post_orion_hands_free_rearm")
+            }
+            viewModelScope.launch {
+                isPlaying.collect { playing ->
+                    _isOrionPlaybackActive.value = playing
+                }
             }
         }
     }
@@ -285,13 +291,21 @@ class MainViewModel(
                 _isHandsFreeActive.value && !lowPowerModeEnabled.value && !_isSleepMode.value
             },
             onPlaybackSettledAndReadyToListen = {
+                _isTtsPlaybackActive.value = false
                 completeVoiceTurnAndRearmIfIdle("post_tts_hands_free_wake_rearm")
             },
             onBargeInStopped = {
+                _isTtsPlaybackActive.value = false
                 speechRecognitionCoordinator.unlockTurnProcessingForRearm("tts_barge_in_stopped")
                 completeVoiceTurnAndRearmIfIdle("tts_barge_in_stopped")
             }
-        )
+        ).also { instance ->
+            viewModelScope.launch {
+                instance.isSpeaking.collect { speaking ->
+                    _isTtsPlaybackActive.value = speaking
+                }
+            }
+        }
     }
 
     val isTtsSpeaking: StateFlow<Boolean>
@@ -385,9 +399,12 @@ class MainViewModel(
     val lastCloudSyncStatus: StateFlow<String?> = _lastCloudSyncStatus.asStateFlow()
 
     internal val appPrefs = application.getSharedPreferences("gemini_wake_settings", android.content.Context.MODE_PRIVATE)
+    internal val localSettingsBootSnapshot = com.example.util.LocalSettingsAndVoiceStore.ensureLoadedSynchronously(application)
 
     internal val initialVoiceMode = try {
-        val saved = appPrefs.getString("voice_engine_mode", com.example.voice.VoiceEngineMode.GEMINI_ORION.name)
+        val saved = localSettingsBootSnapshot.voiceEngineMode.ifBlank {
+            appPrefs.getString("voice_engine_mode", com.example.voice.VoiceEngineMode.GEMINI_ORION.name)
+        }
         com.example.voice.VoiceEngineMode.valueOf(saved ?: com.example.voice.VoiceEngineMode.GEMINI_ORION.name)
     } catch (_: Exception) {
         com.example.voice.VoiceEngineMode.GEMINI_ORION
@@ -397,7 +414,9 @@ class MainViewModel(
     val isOrionVoicePlaying: StateFlow<Boolean>
         get() = streamingVoicePlayer.isPlaying
 
-    internal val initialSelectedVoice = appPrefs.getString("selected_voice", "Fenrir") ?: "Fenrir"
+    internal val initialSelectedVoice = localSettingsBootSnapshot.selectedNeuralVoiceProfile.ifBlank {
+        appPrefs.getString("selected_voice", "Fenrir") ?: "Fenrir"
+    }
     internal val _selectedVoice = MutableStateFlow(initialSelectedVoice)
     val selectedVoice: StateFlow<String> = _selectedVoice.asStateFlow()
 
@@ -463,6 +482,9 @@ class MainViewModel(
     internal val exoPlayer: ExoPlayer by lazy {
         isExoPlayerInitialized = true
         ExoPlayer.Builder(application).build().apply {
+            runCatching {
+                setPreferredAudioDevice(com.example.voice.AudioRouteMonitor.resolvePreferredOutputDevice(application))
+            }
             addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     _isAudioTrackPlaying.value = playing
@@ -500,6 +522,82 @@ class MainViewModel(
     internal var audioSleepTimerJob: kotlinx.coroutines.Job? = null
     internal val _audioSleepTimerMinutes = MutableStateFlow<Int?>(null)
     val audioSleepTimerMinutes: StateFlow<Int?> = _audioSleepTimerMinutes.asStateFlow()
+
+    internal val _activeTtsSpeechText = MutableStateFlow("")
+    internal val _activeTtsSpeechTitle = MutableStateFlow("Gemini Speech")
+    internal val _pausedTtsSpeechText = MutableStateFlow<String?>(null)
+    val pausedTtsSpeechText: StateFlow<String?> = _pausedTtsSpeechText.asStateFlow()
+
+    internal val _miniAudioBarDismissed = MutableStateFlow(false)
+    internal val _isTtsPlaybackActive = MutableStateFlow(false)
+    internal val _isOrionPlaybackActive = MutableStateFlow(false)
+
+    private val exoMiniAudioSnapshotFlow = combine(
+        _currentlyPlayingMessageId,
+        _isAudioTrackPlaying,
+        _playbackProgress,
+        _recentAudioTracks
+    ) { msgId, playing, progress, tracks ->
+        Quad4(msgId, playing, progress, tracks)
+    }
+
+    private val ttsMiniAudioSnapshotFlow = combine(
+        _isTtsPlaybackActive,
+        _isOrionPlaybackActive,
+        _pausedTtsSpeechText,
+        _miniAudioBarDismissed,
+        _activeTtsSpeechTitle
+    ) { ttsPlaying, orionPlaying, pausedText, dismissed, title ->
+        Tuple5(ttsPlaying, orionPlaying, pausedText, dismissed, title)
+    }
+
+    val miniAudioPlayerState: StateFlow<com.example.ui.components.MiniAudioPlayerUiState> = combine(
+        exoMiniAudioSnapshotFlow,
+        ttsMiniAudioSnapshotFlow
+    ) { exo, tts ->
+        val activeMsgId = exo.first
+        val isTrackPlaying = exo.second
+        val trackProgress = exo.third
+        val recentTracks = exo.fourth
+
+        val ttsSpeaking = tts.first
+        val orionPlaying = tts.second
+        val pausedSpeech = tts.third
+        val dismissed = tts.fourth
+        val speechTitle = tts.fifth
+
+        when {
+            activeMsgId != null -> {
+                val track = recentTracks.firstOrNull { it.messageId == activeMsgId }
+                com.example.ui.components.MiniAudioPlayerUiState(
+                    isVisible = true,
+                    isPlaying = isTrackPlaying,
+                    isPaused = !isTrackPlaying,
+                    sourceType = com.example.ui.components.MiniAudioSourceType.VOICE_AUDIO,
+                    title = track?.title?.ifBlank { null } ?: "Voice Audio",
+                    subtitle = if (isTrackPlaying) "WAV" else "Paused",
+                    progressFraction = trackProgress.coerceIn(0f, 1f)
+                )
+            }
+            !dismissed && (ttsSpeaking || orionPlaying || !pausedSpeech.isNullOrBlank()) -> {
+                val activelyPlaying = ttsSpeaking || orionPlaying
+                com.example.ui.components.MiniAudioPlayerUiState(
+                    isVisible = true,
+                    isPlaying = activelyPlaying,
+                    isPaused = !activelyPlaying && !pausedSpeech.isNullOrBlank(),
+                    sourceType = com.example.ui.components.MiniAudioSourceType.TTS,
+                    title = speechTitle.ifBlank { "Gemini Speech" },
+                    subtitle = if (orionPlaying) "Orion" else if (activelyPlaying) "TTS" else "Paused",
+                    progressFraction = null
+                )
+            }
+            else -> com.example.ui.components.MiniAudioPlayerUiState()
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = com.example.ui.components.MiniAudioPlayerUiState()
+    )
 
     internal val _equalizerPalette = MutableStateFlow(
         try {
@@ -957,6 +1055,20 @@ class MainViewModel(
             },
             sensitivityThresholdProvider = {
                 _wakeWordSensitivity.value
+            },
+            onProcessingWatchdogTimeout = {
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    activeTurnWatchdogJob?.cancel()
+                    activeTurnWatchdogJob = null
+                    _isTurnWatchdogPromptVisible.value = false
+                    if (_isGenerating.value) {
+                        activeGenerationJob?.cancel()
+                        activeGenerationJob = null
+                        _isGenerating.value = false
+                        _streamingText.value = null
+                    }
+                    completeVoiceTurnAndRearmIfIdle("processing_watchdog_timeout")
+                }
             }
         )
     }
@@ -1329,7 +1441,7 @@ class MainViewModel(
     internal var hasExplicitSensitivityUpdate: Boolean = false
 
     internal val _wakeWordSensitivity = MutableStateFlow(
-        AppSettingsManager.getWakeWordSensitivityThreshold(getApplication())
+        localSettingsBootSnapshot.autoCalibration.micGainSensitivity.coerceIn(0.50f, 0.98f)
     )
     val wakeWordSensitivity: StateFlow<Float> = _wakeWordSensitivity.asStateFlow()
     val voiceSensitivity: StateFlow<Float>
@@ -1563,7 +1675,7 @@ class MainViewModel(
 
     internal var activeGenerationJob: Job? = null
     internal var activeTurnWatchdogJob: Job? = null
-    internal var turnWatchdogThresholdMs: Long = 12_000L
+    internal var turnWatchdogThresholdMs: Long = 60_000L
 
     internal val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
@@ -1644,7 +1756,7 @@ class MainViewModel(
         }
     }
 
-    internal val _isAutoSpeakEnabled = MutableStateFlow(appPrefs.getBoolean("auto_speak_enabled", false))
+    internal val _isAutoSpeakEnabled = MutableStateFlow(localSettingsBootSnapshot.isTtsEnabled)
     val isAutoSpeakEnabled: StateFlow<Boolean> = _isAutoSpeakEnabled.asStateFlow()
 
     internal val _triggerBanner = MutableStateFlow<TriggerBanner?>(null)
@@ -1716,6 +1828,9 @@ class MainViewModel(
     @Volatile
     internal var lastAutoStagedClipboardImageUri: Uri? = null
 
+    @Volatile
+    internal var lastStagedSourceClipboardUri: Uri? = null
+
     fun syncClipboardNow(reason: String = "manual_sync") {
         systemClipboardMonitor.startListening()
         systemClipboardMonitor.syncNow(reason)
@@ -1755,8 +1870,16 @@ class MainViewModel(
     internal val _activateTextInputEvent = MutableStateFlow(0L)
     val activateTextInputEvent: StateFlow<Long> = _activateTextInputEvent.asStateFlow()
 
+    internal val _focusComposerOnlyEvent = MutableStateFlow(0L)
+    val focusComposerOnlyEvent: StateFlow<Long> = _focusComposerOnlyEvent.asStateFlow()
+
     fun requestActivateTextInput() {
         _activateTextInputEvent.value = _activateTextInputEvent.value + 1L
+    }
+
+    fun requestFocusComposerOnly() {
+        markManualMicFocusRequested(1800L)
+        _focusComposerOnlyEvent.value = _focusComposerOnlyEvent.value + 1L
     }
 
     fun stagePastedText(text: String) {
@@ -1773,6 +1896,9 @@ class MainViewModel(
 
     internal val _pendingComposerPrefillText = MutableStateFlow<String?>(null)
     val pendingComposerPrefillText: StateFlow<String?> = _pendingComposerPrefillText.asStateFlow()
+
+    internal val _chatPdfPreviewSession = MutableStateFlow<com.example.nexus.engine.PdfPreviewRenderer.PdfPreviewSession?>(null)
+    val chatPdfPreviewSession: StateFlow<com.example.nexus.engine.PdfPreviewRenderer.PdfPreviewSession?> = _chatPdfPreviewSession.asStateFlow()
 
     internal val _screenshotBanner = MutableStateFlow<StagedImageInfo?>(null)
     val screenshotBanner: StateFlow<StagedImageInfo?> = _screenshotBanner.asStateFlow()
@@ -1834,7 +1960,19 @@ class MainViewModel(
 
     val isLiveDuplexMode: StateFlow<Boolean>
         get() = wakeWordManager.isLiveDuplexMode
+    @Volatile
     internal var isManualDictationOverrideActive: Boolean = false
+
+    @Volatile
+    internal var manualMicFocusRequestUntilElapsedMs: Long = 0L
+
+    internal fun markManualMicFocusRequested(windowMs: Long = 1800L) {
+        manualMicFocusRequestUntilElapsedMs = android.os.SystemClock.elapsedRealtime() + windowMs
+    }
+
+    internal fun isWithinManualMicFocusWindow(): Boolean {
+        return android.os.SystemClock.elapsedRealtime() <= manualMicFocusRequestUntilElapsedMs
+    }
     internal var handsFreeToggleClockMs: () -> Long = { android.os.SystemClock.elapsedRealtime() }
     internal var lastHandsFreeToggleAtMs: Long = 0L
     internal var windowFocusDebounceJob: Job? = null
@@ -1924,8 +2062,63 @@ class MainViewModel(
     init {
         appPrefs.edit().remove(KEY_PERSISTED_ACTIVE_CHAT_ID).apply()
         AppSettingsManager.ensureInitialized(getApplication())
+        AppSettingsManager.setAssistantVoiceEnabled(getApplication(), localSettingsBootSnapshot.isTtsEnabled)
+        AppSettingsManager.setSelectedOrionVoicePersona(
+            getApplication(),
+            localSettingsBootSnapshot.selectedNeuralVoiceProfile
+        )
+        if (localSettingsBootSnapshot.selectedTtsEngine.isNotBlank()) {
+            AppSettingsManager.setSelectedTtsEngine(
+                getApplication(),
+                localSettingsBootSnapshot.selectedTtsEngine
+            )
+        }
+        if (localSettingsBootSnapshot.selectedTtsVoiceName.isNotBlank()) {
+            AppSettingsManager.setSelectedTtsVoiceName(
+                getApplication(),
+                localSettingsBootSnapshot.selectedTtsVoiceName
+            )
+        }
+        AppSettingsManager.setTtsSpeechRate(getApplication(), localSettingsBootSnapshot.ttsSpeechRate)
+        AppSettingsManager.setTtsSpeechPitch(getApplication(), localSettingsBootSnapshot.ttsSpeechPitch)
+        AppSettingsManager.setWakeWordSensitivityThreshold(
+            getApplication(),
+            localSettingsBootSnapshot.autoCalibration.wakeSensitivityThreshold
+        )
         com.example.haptics.HapticFeedbackManager.initContext(getApplication())
+        com.example.haptics.HapticLightPreferenceRepository.hydrateHapticAndVisualTogglesFromLocalStore(
+            context = getApplication(),
+            isHapticEnabled = localSettingsBootSnapshot.isHapticEnabled,
+            isVisualPulseEnabled = localSettingsBootSnapshot.isVisualPulseEnabled
+        )
         com.example.util.KeywordDictionaryLogManager.ensureInitialized(getApplication())
+        com.example.voice.AudioRouteMonitor.registerAudioDeviceCallback(getApplication())
+        com.example.voice.AudioRouteMonitor.setOnOutputRouteUpdatedListener {
+            if (isExoPlayerInitialized) {
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    runCatching {
+                        exoPlayer.setPreferredAudioDevice(
+                            com.example.voice.AudioRouteMonitor.resolvePreferredOutputDevice(getApplication())
+                        )
+                    }
+                }
+            }
+        }
+        com.example.util.LocalSettingsAndVoiceStore.seedFromFirestoreOnceIfLocalMissingAsync(getApplication()) { seeded ->
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                _isAutoSpeakEnabled.value = seeded.isTtsEnabled
+                _selectedVoice.value = seeded.selectedNeuralVoiceProfile
+                runCatching {
+                    com.example.voice.VoiceEngineMode.valueOf(seeded.voiceEngineMode)
+                }.getOrNull()?.let { _voiceEngineMode.value = it }
+                _wakeWordSensitivity.value = seeded.autoCalibration.micGainSensitivity.coerceIn(0.50f, 0.98f)
+                com.example.haptics.HapticLightPreferenceRepository.hydrateHapticAndVisualTogglesFromLocalStore(
+                    context = getApplication(),
+                    isHapticEnabled = seeded.isHapticEnabled,
+                    isVisualPulseEnabled = seeded.isVisualPulseEnabled
+                )
+            }
+        }
 
         com.example.voice.AudioStateMediator.registerHandsFreePlaybackHooks(
             isHandsFreeActive = {
@@ -2350,6 +2543,12 @@ class MainViewModel(
                 }
             }
         }
+        com.example.util.SyncErrorAndFlushCoordinator.onClearUiErrorsCallback = {
+            clearAllErrors(clearCoordinatorToo = false)
+        }
+        com.example.util.SyncErrorAndFlushCoordinator.onFlushActiveCloudCallback = {
+            flushActiveChatToCloud(null)
+        }
     }
 
     internal fun tearDownForTest() {
@@ -2359,6 +2558,8 @@ class MainViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        com.example.util.SyncErrorAndFlushCoordinator.onClearUiErrorsCallback = null
+        com.example.util.SyncErrorAndFlushCoordinator.onFlushActiveCloudCallback = null
         activeTurnWatchdogJob?.cancel()
         activeGenerationJob?.cancel()
         deepSearchJob?.cancel()
@@ -2410,6 +2611,10 @@ class MainViewModel(
         runCatching { networkStatusTracker.stopTracking() }
         runCatching { com.example.voice.VoicePackCloudSyncManager.stopListening() }
         runCatching { com.example.tasks.PrioritizedMessageTaskListenerService.stop() }
+        runCatching {
+            _chatPdfPreviewSession.value?.closeCleanup()
+            _chatPdfPreviewSession.value = null
+        }
     }
 }
 

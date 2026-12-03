@@ -326,4 +326,56 @@ object InAppBrowserBridge {
             errorJson(_pageState.value, e.localizedMessage ?: e.message ?: "In-app browser inspection failed.")
         }
     }
+
+    /**
+     * Builds a clean `[PAGE VISION CONTEXT]` prompt snippet suitable for prefilling the composer
+     * without auto-sending.
+     */
+    fun buildPageVisionPrefill(
+        inspectionJson: JSONObject?,
+        fallbackUrl: String,
+        fallbackTitle: String
+    ): String {
+        val resolvedTitle = inspectionJson?.optString("title", "")?.trim().orEmpty()
+            .ifBlank { fallbackTitle.trim().ifBlank { "Web Page" } }
+        val resolvedUrl = inspectionJson?.optString("url", "")?.trim().orEmpty()
+            .ifBlank { fallbackUrl.trim() }
+        val rawVisible = inspectionJson?.optString("visibleText", "")?.trim().orEmpty()
+        val normalizedExcerpt = rawVisible
+            .replace(Regex("[ \\t\\x0B\\f\\r]+"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+            .take(3_600)
+
+        return buildString {
+            appendLine("[PAGE VISION CONTEXT]")
+            appendLine("Title: $resolvedTitle")
+            if (resolvedUrl.isNotBlank()) {
+                appendLine("URL: $resolvedUrl")
+            }
+            if (normalizedExcerpt.isNotBlank()) {
+                appendLine("Visible Content:")
+                appendLine(normalizedExcerpt)
+            } else {
+                appendLine("Visible Content: (No readable page text captured; offline cache or dynamic canvas.)")
+            }
+            append("[/PAGE VISION CONTEXT]\n\nPlease review this page:")
+        }
+    }
+
+    fun extractDomainRoot(hostOrUrl: String?): String {
+        if (hostOrUrl.isNullOrBlank()) return ""
+        val host = if (hostOrUrl.contains("://")) {
+            runCatching { android.net.Uri.parse(hostOrUrl).host.orEmpty() }.getOrDefault("")
+        } else {
+            hostOrUrl
+        }.trim().lowercase()
+        if (host.isEmpty()) return ""
+        val parts = host.split('.').filter { it.isNotBlank() }
+        return if (parts.size >= 2) {
+            "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        } else {
+            host
+        }
+    }
 }

@@ -987,6 +987,17 @@ object AcousticProfileVaultManager {
     private fun persistAndMirrorVault(context: Context?, vault: DeviceAcousticVault, syncCloud: Boolean) {
         val appCtx = context?.applicationContext ?: context ?: return
         applyEffectiveSlotToRuntimeSettings(appCtx)
+        val slotCfg = vault.configFor(vault.activeSlot)
+        com.example.util.LocalSettingsAndVoiceStore.updateAndPersist(appCtx, mirrorToCloud = false) { current ->
+            current.copy(
+                autoCalibration = current.autoCalibration.copy(
+                    activeAcousticSlot = vault.activeSlot.name,
+                    calibrationConfidenceScore = slotCfg.calibrationConfidence,
+                    silenceThresholdMs = slotCfg.silenceThresholdMs,
+                    wakeSensitivityThreshold = slotCfg.wakeSensitivity
+                )
+            )
+        }
         scope.launch {
             val encoded = AcousticVaultJsonCodec.encodeVault(vault)
             runCatching {

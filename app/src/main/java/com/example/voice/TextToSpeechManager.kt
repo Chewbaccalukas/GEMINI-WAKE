@@ -884,6 +884,16 @@ class TextToSpeechManager(
         }
     }
 
+    private fun notifyTtsPlaybackCompleted(reason: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            AudioStateMediator.updateVoiceSessionState(VoiceSessionState.IDLE, source = reason)
+            WakeWordVoiceService.setIntentionallyPaused(false)
+            WakeWordVoiceService.resetContentionOrPausedErrorBlock()
+            SpeechRecognitionCoordinator.getActiveInstance()?.setIntentionallyPaused(false)
+            SpeechRecognitionCoordinator.getActiveInstance()?.isPostTtsWakeRearmPending = true
+        }
+    }
+
     internal val utteranceProgressListener = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {
             if (utteranceId != null && fileSynthesisDeferreds.containsKey(utteranceId)) {
@@ -947,6 +957,7 @@ class TextToSpeechManager(
             if (!utteranceId.isNullOrBlank()) {
                 activeUtterances.remove(utteranceId)
             }
+            notifyTtsPlaybackCompleted("tts_done")
             if (activeUtterances.isEmpty() || utteranceId == null || utteranceId == activeFinalUtteranceId) {
                 activeUtterances.clear()
                 utteranceStartWatchdogJob?.cancel()
@@ -968,6 +979,7 @@ class TextToSpeechManager(
             if (!utteranceId.isNullOrBlank()) {
                 activeUtterances.remove(utteranceId)
             }
+            notifyTtsPlaybackCompleted("tts_error")
             if (activeUtterances.isEmpty() || utteranceId == null || utteranceId == activeFinalUtteranceId) {
                 activeUtterances.clear()
                 utteranceStartWatchdogJob?.cancel()
@@ -994,6 +1006,7 @@ class TextToSpeechManager(
             if (!utteranceId.isNullOrBlank()) {
                 activeUtterances.remove(utteranceId)
             }
+            notifyTtsPlaybackCompleted("tts_error_code_$errorCode")
             if (activeUtterances.isEmpty() || utteranceId == null || utteranceId == activeFinalUtteranceId) {
                 activeUtterances.clear()
                 utteranceStartWatchdogJob?.cancel()
@@ -1015,6 +1028,7 @@ class TextToSpeechManager(
                 activeUtterances.remove(utteranceId)
             }
             _isSpeaking.value = false
+            notifyTtsPlaybackCompleted("tts_stop")
             if (activeUtterances.isEmpty() || utteranceId == null || utteranceId == activeFinalUtteranceId) {
                 activeUtterances.clear()
                 utteranceStartWatchdogJob?.cancel()
@@ -1032,12 +1046,13 @@ class TextToSpeechManager(
         _isSpeaking.value = false
         utteranceSentimentMeta.clear()
         MessageSentimentHapticEngine.markNeuralTtsPlaybackIdle()
-        // Unlock turn processing immediately before the 200ms re-arm timer fires so
+        // Unlock turn processing immediately before the re-arm timer fires so
         // SpeechRecognitionCoordinator.startListening() is never skipped on a stale lock.
         runCatching { onTurnUnlockBeforeRearm() }
         settlingJob = scope.launch(mainDispatcher) {
             delay(delayMs.coerceAtLeast(AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS))
             if (!_isSpeaking.value && activeUtterances.isEmpty()) {
+                settlingJob = null
                 runCatching { onTurnUnlockBeforeRearm() }
                 val handsFreeLoop = runCatching { isHandsFreeLoopExpected() }.getOrDefault(false)
                 if (!handsFreeLoop) {
@@ -1263,6 +1278,14 @@ class TextToSpeechManager(
         AudioStateMediator.setBaseTtsOutputVolume(clamped, source = "text_to_speech_manager")
     }
 
+    fun refreshAudioOutputRoute() {
+        AudioRouteMonitor.applyPreferredOutputRouting(appContext)
+        val preferredOut = AudioRouteMonitor.resolvePreferredOutputDevice(appContext)
+        cachedWavPlayer?.let { mp ->
+            runCatching { mp.setPreferredDevice(preferredOut) }
+        }
+    }
+
     private fun ensureMediaSpeakerRoute(engine: TextToSpeech) {
         try {
             val mediaSpeechAttrs = AudioAttributes.Builder()
@@ -1273,6 +1296,7 @@ class TextToSpeechManager(
         } catch (_: Exception) {
         }
         try {
+            AudioRouteMonitor.applyPreferredOutputRouting(appContext)
             val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             @Suppress("DEPRECATION")
             val isScoActive = am.isBluetoothScoOn
@@ -1328,6 +1352,11 @@ class TextToSpeechManager(
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
             player.setAudioAttributes(attrs)
+            AudioRouteMonitor.applyPreferredOutputRouting(appContext)
+            val preferredOut = AudioRouteMonitor.resolvePreferredOutputDevice(appContext)
+            if (preferredOut != null) {
+                runCatching { player.setPreferredDevice(preferredOut) }
+            }
             val boostEnabled = AudioStateMediator.ttsVolumeBoostEnabled.value ||
                 runCatching { AppSettingsManager.isTtsVolumeBoostEnabled(appContext) }.getOrDefault(false)
             val playerVol = if (boostEnabled) {
@@ -1365,6 +1394,7 @@ class TextToSpeechManager(
                 }
                 abandonCachedPlaybackAudioFocus()
                 activeUtterances.remove(utteranceId)
+                notifyTtsPlaybackCompleted("wav_done")
                 runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
                 scheduleAcousticSettlingBeforeListening(AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS)
             }
@@ -1376,6 +1406,7 @@ class TextToSpeechManager(
                 }
                 abandonCachedPlaybackAudioFocus()
                 activeUtterances.remove(utteranceId)
+                notifyTtsPlaybackCompleted("wav_error")
                 runCatching { WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_done") }
                 scheduleAcousticSettlingBeforeListening(AudioStateMediator.CONVERSATIONAL_POST_TTS_REARM_DEBOUNCE_MS)
                 true

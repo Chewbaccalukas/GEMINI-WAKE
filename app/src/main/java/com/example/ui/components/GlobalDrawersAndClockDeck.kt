@@ -176,9 +176,25 @@ object GlobalDrawerController {
         _isRightQuickActionDrawerOpen.value = false
     }
 
+    private val _toggleCategoriesEdgeEvent = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val toggleCategoriesEdgeEvent: kotlinx.coroutines.flow.StateFlow<Long> = _toggleCategoriesEdgeEvent
+
+    private val _openPinnedTurnsEdgeEvent = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val openPinnedTurnsEdgeEvent: kotlinx.coroutines.flow.StateFlow<Long> = _openPinnedTurnsEdgeEvent
+
+    fun requestToggleCategoriesPanel() {
+        _toggleCategoriesEdgeEvent.value = _toggleCategoriesEdgeEvent.value + 1L
+    }
+
+    fun requestOpenPinnedTurnsSheet() {
+        _openPinnedTurnsEdgeEvent.value = _openPinnedTurnsEdgeEvent.value + 1L
+    }
+
     fun resetForTesting() {
         _isLeftNavDrawerOpen.value = false
         _isRightQuickActionDrawerOpen.value = false
+        _toggleCategoriesEdgeEvent.value = 0L
+        _openPinnedTurnsEdgeEvent.value = 0L
     }
 }
 

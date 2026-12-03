@@ -35,6 +35,13 @@ object MediaAttachmentManager {
     private const val MAX_DIMENSION = 1536
     private const val JPEG_QUALITY = 85
     private const val UPLOAD_CACHE_SUBDIR = "vision_uploads"
+    const val OFFLINE_ATTACHMENTS_SUBDIR = "offline_attachments"
+
+    fun getOfflineAttachmentsDir(context: Context): File {
+        return File(context.filesDir, OFFLINE_ATTACHMENTS_SUBDIR).apply {
+            if (!exists()) mkdirs()
+        }
+    }
 
     fun queryDisplayNameAndSize(context: Context, uri: Uri): UriMetadataInfo {
         var name = ""
@@ -64,21 +71,33 @@ object MediaAttachmentManager {
 
     fun copyUriToPrivateCache(context: Context, uri: Uri, originalFileName: String): Uri? {
         return try {
-            val attachmentsDir = File(context.filesDir, "chat_attachments").apply {
-                if (!exists()) mkdirs()
-            }
+            val attachmentsDir = getOfflineAttachmentsDir(context)
             val sanitizedName = originalFileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val destFile = File(attachmentsDir, "${UUID.randomUUID()}_$sanitizedName")
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            openInputStreamWithFileFallback(context, uri)?.use { input ->
                 FileOutputStream(destFile).use { output ->
                     input.copyTo(output)
                 }
             } ?: return null
             Uri.fromFile(destFile)
         } catch (e: Exception) {
-            android.util.Log.e("ChatAttachment", "Failed to copy URI to private cache", e)
+            android.util.Log.e("ChatAttachment", "Failed to copy URI to offline_attachments", e)
             null
         }
+    }
+
+    fun copyUriToOfflineAttachmentsBounded(
+        context: Context,
+        uri: Uri,
+        originalFileName: String,
+        maxBytes: Long
+    ): CachedCopyResult {
+        return copyUriToPrivateCacheBounded(
+            context = context,
+            uri = uri,
+            originalFileName = originalFileName,
+            maxBytes = maxBytes
+        )
     }
 
     fun copyUriToPrivateCacheBounded(
@@ -87,13 +106,11 @@ object MediaAttachmentManager {
         originalFileName: String,
         maxBytes: Long
     ): CachedCopyResult {
-        val attachmentsDir = File(context.filesDir, "chat_attachments").apply {
-            if (!exists()) mkdirs()
-        }
+        val attachmentsDir = getOfflineAttachmentsDir(context)
         val sanitizedName = originalFileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val destFile = File(attachmentsDir, "${UUID.randomUUID()}_$sanitizedName")
         return try {
-            val input = context.contentResolver.openInputStream(uri)
+            val input = openInputStreamWithFileFallback(context, uri)
                 ?: return CachedCopyResult.Error("Unable to open selected file stream.")
             var totalBytes = 0L
             val headerStream = java.io.ByteArrayOutputStream(64)
@@ -128,6 +145,50 @@ object MediaAttachmentManager {
             android.util.Log.e("ChatAttachment", "Bounded copy failed for $originalFileName", e)
             CachedCopyResult.Error(e.localizedMessage ?: "Failed to read file stream.")
         }
+    }
+
+    fun copyClipboardImageToOfflineAttachments(
+        context: Context,
+        uri: Uri,
+        mimeTypeHint: String? = null,
+        maxBytes: Long = 24L * 1024L * 1024L
+    ): CachedCopyResult {
+        val resolvedMime = runCatching { context.contentResolver.getType(uri) }
+            .getOrNull()
+            ?.takeIf { it.startsWith("image/", ignoreCase = true) }
+            ?: mimeTypeHint?.takeIf { it.startsWith("image/", ignoreCase = true) }
+            ?: "image/png"
+        val ext = when (resolvedMime.substringBefore(';').trim().lowercase()) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/heic" -> "heic"
+            "image/heif" -> "heif"
+            else -> "png"
+        }
+        val fileName = "clipboard_${System.currentTimeMillis()}.$ext"
+        return copyUriToPrivateCacheBounded(
+            context = context,
+            uri = uri,
+            originalFileName = fileName,
+            maxBytes = maxBytes
+        )
+    }
+
+    private fun openInputStreamWithFileFallback(context: Context, uri: Uri): InputStream? {
+        runCatching { context.contentResolver.openInputStream(uri) }
+            .getOrNull()
+            ?.let { return it }
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path
+            if (!path.isNullOrBlank()) {
+                val file = File(path)
+                if (file.exists() && file.canRead()) {
+                    return file.inputStream()
+                }
+            }
+        }
+        return null
     }
 
     /**

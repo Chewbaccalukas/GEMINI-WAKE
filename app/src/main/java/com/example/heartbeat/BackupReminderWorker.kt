@@ -78,7 +78,15 @@ class BackupReminderWorker(
         } catch (e: Exception) {
             rethrowIfCancellation(e)
             Log.w(TAG, "BackupReminderWorker check failed", e)
-            Result.retry()
+            if (runAttemptCount < 3) {
+                Result.retry()
+            } else {
+                com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed(
+                    workerLabel = "Backup reminder",
+                    detail = e.localizedMessage
+                )
+                Result.failure()
+            }
         }
     }
 

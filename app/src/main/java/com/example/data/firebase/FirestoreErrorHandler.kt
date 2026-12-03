@@ -56,5 +56,9 @@ fun handleFirestoreError(
     val jsonString = errInfo.toString()
     Log.e("FirestoreError", jsonString, exception)
 
+    if (com.example.ui.auth.AuthRepository.isPermissionDeniedOrUnauthenticated(exception)) {
+        com.example.ui.auth.AuthRepository.onFirestorePermissionDenied(exception = exception)
+    }
+
     return RuntimeException(jsonString, exception)
 }

@@ -30,6 +30,7 @@ class StudioDriveOffloadWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        try {
         val db = testDatabaseOverride ?: AppDatabase.getInstance(applicationContext)
         val projectStudioDao = db.projectStudioDao()
         val workspaceClient = GoogleWorkspaceClient.testOverrideClient ?: GoogleWorkspaceClient()
@@ -158,7 +159,21 @@ class StudioDriveOffloadWorker(
         }
 
         if (failedCount > 0 && uploadedCount == 0) {
-            Result.retry()
+            if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                Result.retry()
+            } else {
+                com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed("Drive media offload")
+                Result.failure(
+                    workDataOf(
+                        KEY_OUT_UPLOADED_COUNT to uploadedCount,
+                        KEY_OUT_DEFERRED_AUTH_COUNT to deferredAuthCount,
+                        KEY_OUT_FAILED_COUNT to failedCount,
+                        KEY_OUT_BYTES_RECLAIMED to pruneReport.bytesReclaimed,
+                        KEY_OUT_TIER1_DELETED to pruneReport.tier1FilesDeleted,
+                        KEY_OUT_TIER2_DELETED to pruneReport.tier2FilesDeleted
+                    )
+                )
+            }
         } else {
             Result.success(
                 workDataOf(
@@ -171,6 +186,19 @@ class StudioDriveOffloadWorker(
                 )
             )
         }
+        } catch (t: Throwable) {
+            rethrowIfCancellation(t)
+            Log.w(TAG, "StudioDriveOffloadWorker failed on attempt $runAttemptCount: ${t.message}", t)
+            if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                Result.retry()
+            } else {
+                com.example.sync.BackgroundSyncSnackbarNotifier.notifySyncFailed(
+                    workerLabel = "Drive media offload",
+                    detail = t.localizedMessage
+                )
+                Result.failure()
+            }
+        }
     }
 
     companion object {
@@ -178,6 +206,7 @@ class StudioDriveOffloadWorker(
         const val UNIQUE_WORK_NAME = "gemi_studio_drive_offload_work"
         const val WORK_TAG = "STUDIO_DRIVE_OFFLOAD"
         const val MAX_UPLOAD_BATCH_SIZE = 50
+        const val MAX_RETRY_ATTEMPTS = 3
 
         const val KEY_OUT_UPLOADED_COUNT = "uploaded_count"
         const val KEY_OUT_DEFERRED_AUTH_COUNT = "deferred_auth_count"
@@ -190,13 +219,13 @@ class StudioDriveOffloadWorker(
         var testDatabaseOverride: AppDatabase? = null
 
         /**
-         * Builds the battery-aware and network-aware [Constraints] for Studio Drive chunk offload:
-         * `NetworkType.UNMETERED` when [wifiOnly] is `true`, otherwise `NetworkType.CONNECTED`,
-         * always requiring battery not low.
+         * Builds the battery-aware and network-aware [Constraints] for Studio Drive chunk offload,
+         * allowing connected Wi-Fi, Ethernet, USB tethering, and cellular adapters (`NetworkType.CONNECTED`)
+         * while requiring battery not low.
          */
         fun buildConstraints(wifiOnly: Boolean): Constraints {
             return Constraints.Builder()
-                .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+                .setRequiredNetworkType(NetworkType.CONNECTED)
                 .setRequiresBatteryNotLow(true)
                 .build()
         }

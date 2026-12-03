@@ -208,7 +208,7 @@ class BackgroundChargingFlushWorker(
 
         fun buildConstraints(wifiOnly: Boolean): Constraints = Constraints.Builder()
             .setRequiresCharging(true)
-            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
         fun hydrateStatus(context: Context): ChargingFlushStatusSnapshot {
@@ -599,6 +599,9 @@ class BackgroundChargingFlushWorker(
                         errorMessage = errorText
                     )
                     BatteryAndSyncWidgetProvider.updateAllWidgetsIfBound(appCtx)
+                    if (!shouldRetry) {
+                        BackgroundSyncSnackbarNotifier.notifySyncFailed("Charging sync", errorText)
+                    }
                     return ChargingFlushExecutionSummary(
                         outcome = outcome,
                         workResult = if (shouldRetry) Result.retry() else Result.failure(),
@@ -693,6 +696,9 @@ class BackgroundChargingFlushWorker(
                     errorMessage = errMsg
                 )
                 BatteryAndSyncWidgetProvider.updateAllWidgetsIfBound(appCtx)
+                if (!shouldRetry) {
+                    BackgroundSyncSnackbarNotifier.notifySyncFailed("Charging sync", errMsg)
+                }
                 ChargingFlushExecutionSummary(
                     outcome = outcome,
                     workResult = if (shouldRetry) Result.retry() else Result.failure(),

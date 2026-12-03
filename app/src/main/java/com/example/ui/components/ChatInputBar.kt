@@ -494,6 +494,12 @@ fun ChatInputBar(
                             .widthIn(min = 120.dp)
                             .defaultMinSize(minHeight = 48.dp)
                             .focusRequester(inputFocusRequester)
+                            .then(
+                                rememberOfflineClipboardImagePasteModifier(
+                                    viewModel = null,
+                                    onFallbackLocalImageStaged = { localUri -> onAddMedia(listOf(localUri)) }
+                                )
+                            )
                             .handleEnterToSend(
                                 canSend = { !isSending && !isGenerating },
                                 onSend = onSend

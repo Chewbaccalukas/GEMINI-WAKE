@@ -440,8 +440,11 @@ object VoicePackCloudSyncManager {
         val isRemoteNewer = remote.updatedAtMs > local.updatedAtMs ||
             (local.updatedAtMs == 0L && remote.updatedAtMs > 0L)
 
+        val hasLocalSettingsFile = com.example.util.LocalSettingsAndVoiceStore
+            .resolveStorageFile(appContext)
+            .exists()
         var autoSwitched = false
-        if (isRemoteNewer && remote.activeVoicePersona.isNotBlank()) {
+        if (!hasLocalSettingsFile && isRemoteNewer && remote.activeVoicePersona.isNotBlank()) {
             val currentPersona = AppSettingsManager.getSelectedTtsVoiceName(appContext)
             if (!currentPersona.equals(remote.activeVoicePersona, ignoreCase = true) &&
                 isVoiceOrPackAvailableLocally(appContext, remote.activeVoicePersona)
@@ -459,7 +462,7 @@ object VoicePackCloudSyncManager {
             }
         }
 
-        val updatedLocal = if (isRemoteNewer) {
+        val updatedLocal = if (isRemoteNewer && !hasLocalSettingsFile) {
             val mergedLocal = local.copy(
                 userId = remote.userId.ifBlank { local.userId },
                 activeVoicePersona = if (autoSwitched) remote.activeVoicePersona else local.activeVoicePersona,

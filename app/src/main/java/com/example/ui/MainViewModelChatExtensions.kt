@@ -113,6 +113,11 @@ fun MainViewModel.playMessageAudio(messageId: Long, audioUri: String, title: Str
             activeExoPlaybackLeaseToken = leaseToken
             var started = false
             try {
+                runCatching {
+                    exoPlayer.setPreferredAudioDevice(
+                        com.example.voice.AudioRouteMonitor.resolvePreferredOutputDevice(getApplication())
+                    )
+                }
                 exoPlayer.play()
                 started = true
             } catch (t: Throwable) {
@@ -137,6 +142,11 @@ fun MainViewModel.playMessageAudio(messageId: Long, audioUri: String, title: Str
         exoPlayer.setMediaItem(mediaItem)
         exoPlayer.volume = if (_isAudioMuted.value) 0f else 1f
         exoPlayer.playbackParameters = PlaybackParameters(_playbackSpeed.value)
+        runCatching {
+            exoPlayer.setPreferredAudioDevice(
+                com.example.voice.AudioRouteMonitor.resolvePreferredOutputDevice(getApplication())
+            )
+        }
         exoPlayer.prepare()
         exoPlayer.play()
         startProgressTracker()
@@ -304,8 +314,13 @@ fun MainViewModel.setUseGoogleMaps(enabled: Boolean) {
 }
 
 fun MainViewModel.selectVoice(voice: String) {
-    _selectedVoice.value = voice
-    appPrefs.edit().putString("selected_voice", voice).apply()
+    val cleanVoice = voice.trim().ifBlank { "Fenrir" }
+    _selectedVoice.value = cleanVoice
+    appPrefs.edit().putString("selected_voice", cleanVoice).apply()
+    com.example.util.AppSettingsManager.setSelectedOrionVoicePersona(getApplication(), cleanVoice)
+    com.example.util.LocalSettingsAndVoiceStore.updateAndPersist(getApplication()) { state ->
+        state.copy(selectedNeuralVoiceProfile = cleanVoice)
+    }
 }
 
 fun MainViewModel.testVoice(voice: String) {
@@ -615,9 +630,21 @@ fun MainViewModel.selectChat(chatId: Long?) {
 }
 
 fun MainViewModel.toggleAutoSpeak() {
-    _isAutoSpeakEnabled.value = !_isAutoSpeakEnabled.value
-    if (!_isAutoSpeakEnabled.value) {
+    val next = !_isAutoSpeakEnabled.value
+    _isAutoSpeakEnabled.value = next
+    appPrefs.edit()
+        .putBoolean("auto_speak_enabled", next)
+        .putBoolean("assistant_voice_enabled", next)
+        .apply()
+    com.example.util.AppSettingsManager.setAssistantVoiceEnabled(getApplication(), next)
+    com.example.util.LocalSettingsAndVoiceStore.updateAndPersist(getApplication()) { state ->
+        state.copy(isTtsEnabled = next)
+    }
+    if (!next) {
         streamingVoicePlayer.stop()
+        if (isTextToSpeechManagerInitialized) {
+            textToSpeechManager.stop()
+        }
     }
 }
 
@@ -896,16 +923,26 @@ fun MainViewModel.sendMessage(
     _isGenerating.value = true
     _streamingText.value = ""
     val watchdogThresholdMs = turnWatchdogThresholdMs.coerceAtLeast(1_000L)
-    activeTurnWatchdogJob = viewModelScope.launch {
-        kotlinx.coroutines.delay(watchdogThresholdMs)
-        if (_isGenerating.value) {
-            _isTurnWatchdogPromptVisible.value = true
+    fun armOrResetTurnBannerWatchdog() {
+        activeTurnWatchdogJob?.cancel()
+        _isTurnWatchdogPromptVisible.value = false
+        activeTurnWatchdogJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(watchdogThresholdMs)
+            if (_isGenerating.value) {
+                _isTurnWatchdogPromptVisible.value = true
+            }
         }
     }
+    fun resetTurnWatchdogsForMilestone(milestone: String) {
+        speechRecognitionCoordinator.resetProcessingWatchdog(milestone)
+        armOrResetTurnBannerWatchdog()
+    }
+    armOrResetTurnBannerWatchdog()
     val launchedJob = viewModelScope.launch(Dispatchers.Main.immediate) {
         var resolvedChatId = chatId.takeIf { it > 0L } ?: _currentChatId.value ?: 0L
         val fullResponse = StringBuilder()
         var hadStreamTimeoutOrWatchdogError = false
+        var hadNetworkOrGenerationFailure = false
         try {
             _errorMessage.value = null
             _isGenerating.value = true
@@ -1060,6 +1097,8 @@ fun MainViewModel.sendMessage(
             val effectiveAttachmentSizeBytes = attachment?.sizeBytes?.takeIf { it > 0L }
                 ?: effectiveAttachmentBytes?.size?.toLong()
 
+            resetTurnWatchdogsForMilestone("context_attachment_prepared")
+
             val basePromptText = if (!resolvedSummaryNote.isNullOrBlank() &&
                 effectiveAttachmentMimeType?.startsWith("video/", ignoreCase = true) == true
             ) {
@@ -1205,6 +1244,9 @@ fun MainViewModel.sendMessage(
                 fallbackMessages = fullDbHistory,
                 excludeMessageId = userMsgId
             )
+            com.example.util.LocalPinnedTurnsStore.ensureLoadedSynchronously(getApplication())
+            val persistentPinnedContext = com.example.util.LocalPinnedTurnsStore
+                .buildPersistentPinnedContextBlock(getApplication(), resolvedChatId)
             val initialSanitizedRequest = ChatMemoryBufferManager.prepareSanitizedGeminiRequest(
                 history = activeOutboundHistory,
                 rawUserPrompt = savedUserMsg.sanitizedTextContent,
@@ -1213,13 +1255,15 @@ fun MainViewModel.sendMessage(
                 attachmentBytes = effectiveAttachmentBytes,
                 attachmentUriString = attachment?.uri?.toString(),
                 hasAudioInput = outboundAudioBytes != null,
-                isAttachmentPreExtractedUtf8 = attachment?.isPreExtractedUtf8Text == true
+                isAttachmentPreExtractedUtf8 = attachment?.isPreExtractedUtf8Text == true,
+                pinnedContextBlock = persistentPinnedContext
             )
+            resetTurnWatchdogsForMilestone("chat_buffer_context_assembled")
 
             com.example.voice.NeuralVoiceAudioConverter.clearStagedToolAudio()
             runCatching { streamingVoicePlayer.stop() }
             runCatching { textToSpeechManager.stop() }
-            var hadNetworkOrGenerationFailure = false
+            hadNetworkOrGenerationFailure = false
             var chunksReceived = 0
 
             suspend fun executeSingleStreamPass(requestSpec: com.example.cache.SanitizedGeminiRequest) {
@@ -1230,36 +1274,36 @@ fun MainViewModel.sendMessage(
                 kotlinx.coroutines.withTimeout(com.example.voice.SpeechRecognitionCoordinator.STREAMING_TOTAL_TIMEOUT_MS) {
                     kotlinx.coroutines.coroutineScope {
                         val streamScope = this
-                        var inactivityWatchdogJob: kotlinx.coroutines.Job? = null
-                        val ttftWatchdogJob = streamScope.launch {
-                            kotlinx.coroutines.delay(com.example.voice.SpeechRecognitionCoordinator.PROCESSING_WATCHDOG_TIMEOUT_MS)
-                            if (chunksReceived == 0) {
+                        var activityWatchdogJob: kotlinx.coroutines.Job? = null
+
+                        fun armOrResetStreamActivityWatchdog() {
+                            activityWatchdogJob?.cancel()
+                            val timeoutMs = if (chunksReceived == 0) {
+                                com.example.voice.SpeechRecognitionCoordinator.PROCESSING_WATCHDOG_TIMEOUT_MS
+                            } else {
+                                com.example.voice.SpeechRecognitionCoordinator.STREAMING_INACTIVITY_TIMEOUT_MS
+                            }
+                            activityWatchdogJob = streamScope.launch {
+                                kotlinx.coroutines.delay(timeoutMs)
                                 hadStreamTimeoutOrWatchdogError = true
+                                val timeoutMsg = if (chunksReceived == 0) {
+                                    "Timed out after ${timeoutMs / 1000L} seconds waiting for the first response token from Gemini."
+                                } else {
+                                    "Streaming timed out after ${timeoutMs / 1000L} seconds of inactivity between chunks."
+                                }
                                 streamScope.coroutineContext[kotlinx.coroutines.Job]?.cancel(
-                                    kotlinx.coroutines.CancellationException(
-                                        "Timed out after 15 seconds waiting for the first response token from Gemini."
-                                    )
+                                    kotlinx.coroutines.CancellationException(timeoutMsg)
                                 )
                             }
                         }
 
+                        armOrResetStreamActivityWatchdog()
+
                         fun onChunkArrived() {
                             chunksReceived += 1
                             com.example.util.LatencyTelemetryTracker.onGeminiStreamChunkReceived()
-                            if (chunksReceived == 1) {
-                                ttftWatchdogJob.cancel()
-                                speechRecognitionCoordinator.cancelProcessingWatchdog("first_gemini_chunk_received")
-                            }
-                            inactivityWatchdogJob?.cancel()
-                            inactivityWatchdogJob = streamScope.launch {
-                                kotlinx.coroutines.delay(com.example.voice.SpeechRecognitionCoordinator.STREAMING_INACTIVITY_TIMEOUT_MS)
-                                hadStreamTimeoutOrWatchdogError = true
-                                streamScope.coroutineContext[kotlinx.coroutines.Job]?.cancel(
-                                    kotlinx.coroutines.CancellationException(
-                                        "Streaming timed out after 10 seconds of inactivity between chunks."
-                                    )
-                                )
-                            }
+                            resetTurnWatchdogsForMilestone("streaming_chunk")
+                            armOrResetStreamActivityWatchdog()
                         }
 
                         try {
@@ -1303,8 +1347,7 @@ fun MainViewModel.sendMessage(
                                 _streamingText.value = fullResponse.toString()
                             }
                         } finally {
-                            ttftWatchdogJob.cancel()
-                            inactivityWatchdogJob?.cancel()
+                            activityWatchdogJob?.cancel()
                             com.example.util.LatencyTelemetryTracker.onGeminiStreamCompleted()
                         }
                     }
@@ -1338,7 +1381,8 @@ fun MainViewModel.sendMessage(
                         attachmentBytes = effectiveAttachmentBytes,
                         attachmentUriString = attachment?.uri?.toString(),
                         hasAudioInput = outboundAudioBytes != null,
-                        isAttachmentPreExtractedUtf8 = attachment?.isPreExtractedUtf8Text == true
+                        isAttachmentPreExtractedUtf8 = attachment?.isPreExtractedUtf8Text == true,
+                        pinnedContextBlock = persistentPinnedContext
                     )
                     fullResponse.clear()
                     _streamingText.value = ""
@@ -1385,6 +1429,10 @@ fun MainViewModel.sendMessage(
                         stageChatAndUrlPassively(chat = chat, messages = updatedConversation)
                         syncMessageToCloudIfSignedIn(savedAiMsg)
                         maybeGenerateAutoSummaryForChat(resolvedChatId, updatedConversation)
+                        com.example.profile.AcousticTuningManager.onTurnCompleted(
+                            context = getApplication(),
+                            isVoiceTurn = triggeredByWakeWord
+                        )
                     } else {
                         _streamingText.value = null
                     }
@@ -1435,6 +1483,8 @@ fun MainViewModel.sendMessage(
 
                             com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_speaking")
                             releaseMicAndAudioFocusForWakeHandoffAndTts("tts_speaking", enterProcessing = false)
+                            val speechTitle = chat?.title?.takeIf { it.isNotBlank() }?.let { "Gemini • $it" } ?: "Gemini Speech"
+                            recordActiveSpeechForMiniPlayer(finalAnswer, speechTitle)
                             if (liveConverted != null &&
                                 liveConverted.source == com.example.voice.NeuralAudioSource.GEMINI_CLOUD_ORION
                             ) {
@@ -1459,6 +1509,8 @@ fun MainViewModel.sendMessage(
                         } else {
                             com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_speaking")
                             releaseMicAndAudioFocusForWakeHandoffAndTts("tts_speaking", enterProcessing = false)
+                            val speechTitle = chat?.title?.takeIf { it.isNotBlank() }?.let { "Gemini • $it" } ?: "Gemini Speech"
+                            recordActiveSpeechForMiniPlayer(finalAnswer, speechTitle)
                             textToSpeechManager.speak(finalAnswer, messageId = resolvedAiMessageId)
                         }
                     }
@@ -1586,7 +1638,15 @@ fun MainViewModel.sendMessage(
                 speechRecognitionCoordinator.setProcessingState(false)
                 com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.PROCESSING_TTS)
             } else {
-                completeVoiceTurnAndRearmIfIdle("post_turn_hands_free_wake_rearm")
+                if (hadStreamTimeoutOrWatchdogError || hadNetworkOrGenerationFailure) {
+                    com.example.voice.AudioStateMediator.updateVoiceSessionState(
+                        com.example.voice.VoiceSessionState.IDLE,
+                        source = "turn_timeout_or_failure_recovery"
+                    )
+                    completeVoiceTurnAndRearmIfIdle("turn_timeout_or_failure_recovery")
+                } else {
+                    completeVoiceTurnAndRearmIfIdle("post_turn_hands_free_wake_rearm")
+                }
             }
         }
     }
@@ -1632,7 +1692,20 @@ fun MainViewModel.openChatWithBrowserPageContext(url: String, title: String) {
         else -> ""
     }
     if (prefill.isNotBlank()) {
-        _pendingComposerPrefillText.value = prefill
+        openChatWithPageVisionContext(prefill)
+    } else {
+        openChatWithPageVisionContext("")
+    }
+}
+
+/**
+ * Pass 4: Prefills extracted Page Vision text (`[PAGE VISION CONTEXT]`) into the active chat
+ * composer WITHOUT auto-sending, navigating cleanly into the target chat.
+ */
+fun MainViewModel.openChatWithPageVisionContext(formattedPageVision: String) {
+    val cleanPrefill = formattedPageVision.trim()
+    if (cleanPrefill.isNotBlank()) {
+        _pendingComposerPrefillText.value = cleanPrefill
     }
     val existingChatId = _currentChatId.value?.takeIf { it > 0L }
         ?: allChats.value.firstOrNull { !it.isDeleted && it.isDefaultWakeChat }?.id
@@ -1872,6 +1945,15 @@ fun MainViewModel.deleteMessage(messageId: Long) {
     }
 }
 
+fun MainViewModel.recordActiveSpeechForMiniPlayer(text: String, title: String = "Gemini Speech") {
+    val clean = text.trim()
+    if (clean.isEmpty()) return
+    _activeTtsSpeechText.value = clean
+    _activeTtsSpeechTitle.value = title.ifBlank { "Gemini Speech" }
+    _pausedTtsSpeechText.value = null
+    _miniAudioBarDismissed.value = false
+}
+
 fun MainViewModel.speakMessage(text: String) {
     if (com.example.voice.AudioCommandSanitizer.isSystemOrCommandStatusString(
             text = text,
@@ -1883,6 +1965,8 @@ fun MainViewModel.speakMessage(text: String) {
         return
     }
     if (_voiceEngineMode.value == com.example.voice.VoiceEngineMode.MUTED) return
+    val speechTitle = currentChat.value?.title?.takeIf { it.isNotBlank() }?.let { "Gemini • $it" } ?: "Gemini Speech"
+    recordActiveSpeechForMiniPlayer(text, speechTitle)
     com.example.voice.WakeWordVoiceService.stopAndReleaseServiceAudioRecordSynchronously("tts_speaking")
     releaseMicAndAudioFocusForWakeHandoffAndTts("tts_speaking", enterProcessing = false)
 
@@ -1919,6 +2003,9 @@ fun MainViewModel.speakMessage(text: String) {
 }
 
 fun MainViewModel.stopSpeaking() {
+    _pausedTtsSpeechText.value = null
+    _isOrionPlaybackActive.value = false
+    _isTtsPlaybackActive.value = false
     if (isStreamingVoicePlayerInitialized) {
         streamingVoicePlayer.stop()
     }
@@ -1929,10 +2016,52 @@ fun MainViewModel.stopSpeaking() {
     completeVoiceTurnAndRearmIfIdle("stop_speaking")
 }
 
+fun MainViewModel.toggleMiniAudioPlayPause() {
+    if (_currentlyPlayingMessageId.value != null) {
+        toggleAudioPlayback()
+        return
+    }
+    val speakingNow = _isTtsPlaybackActive.value || _isOrionPlaybackActive.value
+    if (speakingNow) {
+        val textToResume = _activeTtsSpeechText.value.trim().ifBlank { null }
+        _pausedTtsSpeechText.value = textToResume
+        _miniAudioBarDismissed.value = false
+        _isOrionPlaybackActive.value = false
+        _isTtsPlaybackActive.value = false
+        if (isStreamingVoicePlayerInitialized) {
+            streamingVoicePlayer.stop()
+        }
+        if (isTextToSpeechManagerInitialized) {
+            textToSpeechManager.bargeInAndStop()
+        }
+        speechRecognitionCoordinator.unlockTurnProcessingForRearm("mini_audio_pause")
+    } else {
+        val resumeText = _pausedTtsSpeechText.value?.trim().orEmpty()
+        if (resumeText.isNotEmpty()) {
+            _pausedTtsSpeechText.value = null
+            _miniAudioBarDismissed.value = false
+            speakMessage(resumeText)
+        }
+    }
+}
+
+fun MainViewModel.stopAndDismissMiniAudio() {
+    if (_currentlyPlayingMessageId.value != null) {
+        stopMessageAudio()
+    }
+    _miniAudioBarDismissed.value = true
+    _pausedTtsSpeechText.value = null
+    _activeTtsSpeechText.value = ""
+    stopSpeaking()
+}
+
 fun MainViewModel.setVoiceEngineMode(mode: com.example.voice.VoiceEngineMode) {
     val previous = _voiceEngineMode.value
     _voiceEngineMode.value = mode
     appPrefs.edit().putString("voice_engine_mode", mode.name).apply()
+    com.example.util.LocalSettingsAndVoiceStore.updateAndPersist(getApplication()) { state ->
+        state.copy(voiceEngineMode = mode.name)
+    }
     if (mode != com.example.voice.VoiceEngineMode.MUTED) {
         val isOffline = mode == com.example.voice.VoiceEngineMode.SYSTEM_TTS
         com.example.util.AppSettingsManager.setOfflineVoiceSynthesisModeEnabled(getApplication(), isOffline)
@@ -1966,6 +2095,7 @@ fun MainViewModel.playOrionTestSample() {
     }
     val selectedPersona = com.example.util.AppSettingsManager.getSelectedOrionVoicePersona(getApplication())
     val samplePhrase = "Hello from Gemi! Orion $selectedPersona neural voice conversion is online."
+    recordActiveSpeechForMiniPlayer(samplePhrase, "Orion • $selectedPersona")
     viewModelScope.launch {
         val converted = runCatching {
             com.example.voice.NeuralVoiceAudioConverter.convertTextToWav(
@@ -2269,5 +2399,93 @@ fun MainViewModel.requestSmartRepliesForConversation(
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         }
+    }
+}
+
+fun MainViewModel.openChatPdfPreviewFromUri(
+    uriString: String,
+    fileNameHint: String? = null,
+    fallbackBytes: ByteArray? = null
+) {
+    val parsedUri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
+    viewModelScope.launch(Dispatchers.IO) {
+        val result = runCatching {
+            com.example.nexus.engine.PdfPreviewRenderer.openPreviewFromPdfUri(
+                context = getApplication(),
+                uri = parsedUri,
+                displayFileNameHint = fileNameHint,
+                fallbackBytes = fallbackBytes
+            )
+        }
+        result.onSuccess { session ->
+            val previous = _chatPdfPreviewSession.value
+            _chatPdfPreviewSession.value = session
+            previous?.closeCleanup()
+        }.onFailure { err ->
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    err.localizedMessage ?: "Unable to open PDF preview.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+}
+
+fun MainViewModel.openChatPdfPreviewFromFile(
+    file: java.io.File,
+    fileName: String = file.name
+) {
+    viewModelScope.launch(Dispatchers.IO) {
+        val result = runCatching {
+            com.example.nexus.engine.PdfPreviewRenderer.openPreviewFromPdfFile(
+                context = getApplication(),
+                sourceFile = file,
+                displayFileName = fileName
+            )
+        }
+        result.onSuccess { session ->
+            val previous = _chatPdfPreviewSession.value
+            _chatPdfPreviewSession.value = session
+            previous?.closeCleanup()
+        }.onFailure { err ->
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    err.localizedMessage ?: "Unable to open PDF preview.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+}
+
+fun MainViewModel.dismissChatPdfPreview() {
+    val active = _chatPdfPreviewSession.value ?: return
+    _chatPdfPreviewSession.value = null
+    viewModelScope.launch(Dispatchers.IO) {
+        active.closeCleanup()
+    }
+}
+
+fun MainViewModel.stageAttachmentFromPdfWorkbench(payload: AttachmentPayload) {
+    _attachedImageUri.value = null
+    _attachedMediaUris.value = emptyList()
+    _stagedImageUri.value = null
+    _stagedMediaUri.value = null
+    _stagedMediaType.value = null
+    _stagedAttachment.value = payload
+    _attachmentStagingError.value = null
+}
+
+fun MainViewModel.prefillDraftFromPdfWorkbench(snippet: String) {
+    val clean = snippet.trim()
+    if (clean.isEmpty()) return
+    val existing = _pendingComposerPrefillText.value?.trim().orEmpty()
+    _pendingComposerPrefillText.value = if (existing.isEmpty()) {
+        clean
+    } else {
+        "$existing\n\n$clean"
     }
 }

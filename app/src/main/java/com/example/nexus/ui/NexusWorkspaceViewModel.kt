@@ -720,7 +720,7 @@ class NexusWorkspaceViewModel(application: Application) : AndroidViewModel(appli
         }
         return try {
             val sb = StringBuilder()
-            withTimeout(15_000L) {
+            withTimeout(60_000L) {
                 service.streamChatResponse(
                     context = appContext,
                     systemInstruction = "You are an expert technical editor merging conflicting workspace document versions cleanly.",
@@ -1271,6 +1271,20 @@ class NexusWorkspaceViewModel(application: Application) : AndroidViewModel(appli
                     context.startActivity(shareIntent)
                 }
             }
+        }
+    }
+
+    fun stageArbitrarySafExport(
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String
+    ) {
+        pendingSafExportBytes = bytes
+        pendingSafExportLabel = fileName
+        pendingSafExportFormat = if (mimeType.contains("pdf", ignoreCase = true)) {
+            ChatExportFormat.PDF
+        } else {
+            ChatExportFormat.PLAIN_TEXT
         }
     }
 

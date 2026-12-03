@@ -108,6 +108,8 @@ import com.example.studio.clipboard.VideoSnippetClipboardPanel
 import com.example.studio.conflict.DocumentConflictCombineSheet
 import com.example.studio.conflict.DuplicateFileConflictDialog
 import com.example.ui.MainViewModel
+import com.example.ui.prefillDraftFromPdfWorkbench
+import com.example.ui.stageAttachmentFromPdfWorkbench
 import com.example.ui.auth.GoogleAuthManager
 import com.example.ui.components.showAudioGatedSnackbar
 import com.example.util.AppSettingsManager
@@ -135,7 +137,8 @@ fun NexusWorkspaceOverlay(
     mainViewModel: MainViewModel? = null,
     activeChatSessionOverride: ChatSession? = null,
     activeChatMessagesOverride: List<ChatMessage> = emptyList(),
-    onShareIntentOverride: ((Intent) -> Unit)? = null
+    onShareIntentOverride: ((Intent) -> Unit)? = null,
+    renderCollapsedEdgePill: Boolean = true
 ) {
     val context = LocalContext.current
     val posture by nexusViewModel.posture.collectAsStateWithLifecycle()
@@ -430,36 +433,39 @@ fun NexusWorkspaceOverlay(
         }
 
         if (!isTabVisible) {
-            NexusHiddenEdgeSliver(
-                pendingSyncCount = pendingSyncCount,
-                onRestore = {
-                    com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
-                        context = context,
-                        constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
-                        triggerLabel = "Restore Nexus Edge Tab",
-                        view = view
-                    )
-                    nexusViewModel.restoreTabFromSliver()
-                },
-                onDoubleTapReset = handleResetNexusEdgeY,
-                onDragStart = {
-                    isDraggingNexusTab = true
-                    com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
-                        context = context,
-                        constantKind = com.example.haptics.HapticConstantKind.GESTURE_START,
-                        triggerLabel = "Drag Nexus Sliver",
-                        view = view
-                    )
-                },
-                onVerticalDragDelta = handleNexusVerticalDrag,
-                onDragEnd = { isDraggingNexusTab = false },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset { IntOffset(0, resolvedEdgeTabs.nexusOffsetYPx) }
-            )
+            if (renderCollapsedEdgePill) {
+                NexusHiddenEdgeSliver(
+                    pendingSyncCount = pendingSyncCount,
+                    onRestore = {
+                        com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                            context = context,
+                            constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                            triggerLabel = "Restore Nexus Edge Tab",
+                            view = view
+                        )
+                        nexusViewModel.restoreTabFromSliver()
+                    },
+                    onDoubleTapReset = handleResetNexusEdgeY,
+                    onDragStart = {
+                        isDraggingNexusTab = true
+                        com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                            context = context,
+                            constantKind = com.example.haptics.HapticConstantKind.GESTURE_START,
+                            triggerLabel = "Drag Nexus Sliver",
+                            view = view
+                        )
+                    },
+                    onVerticalDragDelta = handleNexusVerticalDrag,
+                    onDragEnd = { isDraggingNexusTab = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset { IntOffset(0, resolvedEdgeTabs.nexusOffsetYPx) }
+                )
+            }
         } else {
         when (posture) {
             NexusOverlayPosture.MINIMIZED_PILL -> {
+                if (renderCollapsedEdgePill) {
                 FloatingMinimizedPill(
                     pendingSyncCount = pendingSyncCount,
                     activeAcousticSlot = activeAcousticVault.activeSlot,
@@ -499,6 +505,7 @@ fun NexusWorkspaceOverlay(
                         .offset { IntOffset(0, resolvedEdgeTabs.nexusOffsetYPx) }
                         .padding(end = 2.dp)
                 )
+                }
             }
 
             NexusOverlayPosture.SWIPE_SHEET_COLLAPSED,
@@ -894,7 +901,26 @@ fun NexusWorkspaceOverlay(
                     onLaunchShareIntent = onShareIntentOverride
                 )
             },
-            onDismiss = nexusViewModel::dismissPdfPreviewModal
+            onDismiss = nexusViewModel::dismissPdfPreviewModal,
+            onSaveSafDocument = { mimeType, suggestedName, bytes ->
+                nexusViewModel.stageArbitrarySafExport(
+                    bytes = bytes,
+                    fileName = suggestedName,
+                    mimeType = mimeType
+                )
+                launchSafCreate(mimeType, suggestedName)
+            },
+            onLaunchShareFileIntent = onShareIntentOverride,
+            onStageAttachmentPayload = mainViewModel?.let { vm ->
+                { payload ->
+                    vm.stageAttachmentFromPdfWorkbench(payload)
+                }
+            },
+            onPrefillDraftText = mainViewModel?.let { vm ->
+                { snippet ->
+                    vm.prefillDraftFromPdfWorkbench(snippet)
+                }
+            }
         )
     }
 

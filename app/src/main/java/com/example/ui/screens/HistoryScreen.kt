@@ -81,10 +81,23 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.PinnedTurnsSheet
 import com.example.ui.components.WakeWordSessionBarChartCard
 import com.example.ui.components.WeeklyActivityHeatmapCard
 import com.example.ui.components.computeWeeklyActivityHeatmap
 import com.example.ui.components.getIconForName
+import com.example.util.LocalPinnedTurnsStore
+import com.example.util.PinnedTurnRecord
 import com.example.util.VoiceCommandHistoryEntry
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -200,9 +213,23 @@ fun HistoryScreen(
     onJumpToMessage: (Long, Long) -> Unit = { chatId, _ -> onNavigateToChat(chatId) },
     onSearchMessages: (suspend (String, String) -> List<ChatMessage>)? = null,
     chatCategoryMap: Map<Long, String> = emptyMap(),
-    availableCategories: List<String> = listOf("Work", "Personal", "Projects", "Research")
+    availableCategories: List<String> = listOf("Work", "Personal", "Projects", "Research"),
+    onInsertPinnedTextIntoDraft: ((chatId: Long, text: String) -> Unit)? = null,
+    onReSendPinnedText: ((chatId: Long, text: String) -> Unit)? = null,
+    onOpenImportExportHub: (() -> Unit)? = null
 ) {
     BackHandler { onBack() }
+
+    val context = LocalContext.current
+    val allPinnedTurns by LocalPinnedTurnsStore.pinnedTurns.collectAsStateWithLifecycle()
+    val pinnedByMessageId = remember(allPinnedTurns) {
+        allPinnedTurns.filter { it.isPinned }.associateBy { it.id }
+    }
+    var showPinnedTurnsSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        LocalPinnedTurnsStore.ensureLoadedSynchronously(context)
+    }
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedTab by rememberSaveable { mutableStateOf(HistoryViewTab.CONVERSATIONS) }
@@ -420,11 +447,29 @@ fun HistoryScreen(
                         }
                     }
                     TextButton(
+                        onClick = { showPinnedTurnsSheet = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("history_pinned_turns_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PushPin,
+                            contentDescription = "Open Pinned Turns",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Pins (${pinnedByMessageId.size})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                    TextButton(
                         onClick = {
-                            if (onOpenBackupExportDialog != null) {
-                                onOpenBackupExportDialog()
-                            } else {
-                                onShareLogsAsJson()
+                            when {
+                                onOpenImportExportHub != null -> onOpenImportExportHub()
+                                onOpenBackupExportDialog != null -> onOpenBackupExportDialog()
+                                else -> onShareLogsAsJson()
                             }
                         },
                         modifier = Modifier
@@ -648,7 +693,28 @@ fun HistoryScreen(
                                         },
                                         onJumpToMessage = onJumpToMessage,
                                         selectedDetailChatId = activeDetailSummary?.chat?.id,
-                                        includeAnalyticsCards = false
+                                        includeAnalyticsCards = false,
+                                        pinnedByMessageId = pinnedByMessageId,
+                                        onTogglePinMessage = { msg ->
+                                            LocalPinnedTurnsStore.togglePinMessage(context, msg)
+                                        },
+                                        onSaveEditedPinNote = { pinId, note ->
+                                            LocalPinnedTurnsStore.updateEditedText(context, pinId, note)
+                                        },
+                                        onInsertPinnedIntoDraft = { chatId, text ->
+                                            if (onInsertPinnedTextIntoDraft != null) {
+                                                onInsertPinnedTextIntoDraft(chatId, text)
+                                            } else {
+                                                onNavigateToChat(chatId)
+                                            }
+                                        },
+                                        onReSendPinnedTurn = { chatId, text ->
+                                            if (onReSendPinnedText != null) {
+                                                onReSendPinnedText(chatId, text)
+                                            } else {
+                                                onNavigateToChat(chatId)
+                                            }
+                                        }
                                     )
                                 }
 
@@ -695,13 +761,79 @@ fun HistoryScreen(
                                 },
                                 onJumpToMessage = onJumpToMessage,
                                 selectedDetailChatId = null,
-                                includeAnalyticsCards = true
+                                includeAnalyticsCards = true,
+                                pinnedByMessageId = pinnedByMessageId,
+                                onTogglePinMessage = { msg ->
+                                    LocalPinnedTurnsStore.togglePinMessage(context, msg)
+                                },
+                                onSaveEditedPinNote = { pinId, note ->
+                                    LocalPinnedTurnsStore.updateEditedText(context, pinId, note)
+                                },
+                                onInsertPinnedIntoDraft = { chatId, text ->
+                                    if (onInsertPinnedTextIntoDraft != null) {
+                                        onInsertPinnedTextIntoDraft(chatId, text)
+                                    } else {
+                                        onNavigateToChat(chatId)
+                                    }
+                                },
+                                onReSendPinnedTurn = { chatId, text ->
+                                    if (onReSendPinnedText != null) {
+                                        onReSendPinnedText(chatId, text)
+                                    } else {
+                                        onNavigateToChat(chatId)
+                                    }
+                                }
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showPinnedTurnsSheet) {
+        val chatsMap = remember(chats) { (chats ?: emptyList()).filterNotNull().associateBy { it.id } }
+        val activePins = remember(allPinnedTurns) { allPinnedTurns.filter { it.isPinned } }
+        val targetChatIdForSheet = selectedDetailChatId
+            ?: activePins.firstOrNull()?.chatId
+            ?: chatsMap.keys.firstOrNull()
+            ?: 0L
+        PinnedTurnsSheet(
+            isOpen = showPinnedTurnsSheet,
+            currentChatId = targetChatIdForSheet,
+            chatsById = chatsMap,
+            allPins = activePins,
+            onDismiss = { showPinnedTurnsSheet = false },
+            onSaveEditedNote = { pinId, edited ->
+                LocalPinnedTurnsStore.updateEditedText(context, pinId, edited)
+            },
+            onInsertIntoDraft = { snippet ->
+                val pin = activePins.firstOrNull { it.effectiveText == snippet }
+                    ?: activePins.firstOrNull()
+                val targetChatId = pin?.chatId ?: targetChatIdForSheet
+                if (targetChatId > 0L) {
+                    if (onInsertPinnedTextIntoDraft != null) {
+                        onInsertPinnedTextIntoDraft(targetChatId, snippet)
+                    } else {
+                        onNavigateToChat(targetChatId)
+                    }
+                }
+            },
+            onReSendPin = { snippet ->
+                val pin = activePins.firstOrNull { it.effectiveText == snippet }
+                    ?: activePins.firstOrNull()
+                val targetChatId = pin?.chatId ?: targetChatIdForSheet
+                if (targetChatId > 0L) {
+                    if (onReSendPinnedText != null) {
+                        onReSendPinnedText(targetChatId, snippet)
+                    } else {
+                        onNavigateToChat(targetChatId)
+                    }
+                }
+            },
+            onUnpin = { pinId -> LocalPinnedTurnsStore.unpinTurn(context, pinId) },
+            onJumpToMessage = onJumpToMessage
+        )
     }
 }
 
@@ -719,7 +851,12 @@ private fun HistoryMainFeedColumn(
     onSelectConversation: (Long) -> Unit,
     onJumpToMessage: (Long, Long) -> Unit,
     selectedDetailChatId: Long?,
-    includeAnalyticsCards: Boolean
+    includeAnalyticsCards: Boolean,
+    pinnedByMessageId: Map<Long, PinnedTurnRecord>,
+    onTogglePinMessage: (ChatMessage) -> Unit,
+    onSaveEditedPinNote: (Long, String) -> Unit,
+    onInsertPinnedIntoDraft: (Long, String) -> Unit,
+    onReSendPinnedTurn: (Long, String) -> Unit
 ) {
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -812,10 +949,16 @@ private fun HistoryMainFeedColumn(
                     key = { index, item -> "msg_${item.id}_${item.chatId}_$index" }
                 ) { _, message ->
                     val chat = current.chatMap[message.chatId]
+                    val pinnedRecord = pinnedByMessageId[message.id]
                     HistoryMessageItem(
                         message = message,
                         chat = chat,
                         searchQuery = searchQuery,
+                        pinnedRecord = pinnedRecord,
+                        onTogglePin = { onTogglePinMessage(message) },
+                        onSaveEditedPinNote = { note -> onSaveEditedPinNote(message.id, note) },
+                        onInsertIntoDraft = { txt -> onInsertPinnedIntoDraft(message.chatId, txt) },
+                        onReSend = { txt -> onReSendPinnedTurn(message.chatId, txt) },
                         onDelete = { onDeleteMessage(message.id) },
                         onClick = { onJumpToMessage(message.chatId, message.id) }
                     )
@@ -1193,11 +1336,17 @@ fun VoiceCommandHistoryCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HistoryMessageItem(
     message: ChatMessage,
     chat: ChatSession?,
     searchQuery: String = "",
+    pinnedRecord: PinnedTurnRecord? = null,
+    onTogglePin: (() -> Unit)? = null,
+    onSaveEditedPinNote: ((String) -> Unit)? = null,
+    onInsertIntoDraft: ((String) -> Unit)? = null,
+    onReSend: ((String) -> Unit)? = null,
     onDelete: () -> Unit,
     onClick: () -> Unit
 ) {
@@ -1224,6 +1373,13 @@ fun HistoryMessageItem(
         return
     }
 
+    val isPinned = pinnedRecord?.isPinned == true
+    val activePinText = pinnedRecord?.effectiveText?.takeIf { it.isNotBlank() } ?: safeContent
+    var isEditingPinNote by remember(message.id) { mutableStateOf(false) }
+    var draftPinNote by remember(message.id, pinnedRecord?.editedText, activePinText) {
+        mutableStateOf(activePinText)
+    }
+
     val safeSender = remember(message.sender) {
         safeText(message.sender, "user")
     }
@@ -1241,7 +1397,10 @@ fun HistoryMessageItem(
             .testTag("history_item_${message.id}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+        border = BorderStroke(
+            width = if (isPinned) 1.5.dp else 1.dp,
+            color = if (isPinned) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)
+        )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -1270,6 +1429,20 @@ fun HistoryMessageItem(
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = accentColor
                     )
+                    if (isPinned) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "Pinned",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
                 Text(
                     text = timeFormatted,
@@ -1310,6 +1483,14 @@ fun HistoryMessageItem(
                             modifier = Modifier.testTag("history_item_text_${message.id}")
                         )
                     }
+                    if (pinnedRecord?.hasEditedNote == true) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Pinned Note: ${pinnedRecord.effectiveText}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     if (message.triggeredByWakeWord && safeContent.isNotBlank()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1328,6 +1509,21 @@ fun HistoryMessageItem(
                         }
                     }
                 }
+                if (onTogglePin != null && message.id > 0L) {
+                    IconButton(
+                        onClick = onTogglePin,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("history_pin_message_button_${message.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PushPin,
+                            contentDescription = if (isPinned) "Unpin turn" else "Pin turn",
+                            tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onDelete,
                     modifier = Modifier
@@ -1340,6 +1536,117 @@ fun HistoryMessageItem(
                         tint = MaterialTheme.colorScheme.error.copy(alpha = 0.6f),
                         modifier = Modifier.size(18.dp)
                     )
+                }
+            }
+
+            if (isPinned && message.id > 0L) {
+                Spacer(modifier = Modifier.height(8.dp))
+                if (isEditingPinNote) {
+                    OutlinedTextField(
+                        value = draftPinNote,
+                        onValueChange = { draftPinNote = it },
+                        label = { Text("Edit Pinned Note") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("history_pin_edit_input_${message.id}")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                draftPinNote = activePinText
+                                isEditingPinNote = false
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Text("Cancel")
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Button(
+                            onClick = {
+                                onSaveEditedPinNote?.invoke(draftPinNote)
+                                isEditingPinNote = false
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("history_pin_edit_save_${message.id}")
+                        ) {
+                            Text("Save Note")
+                        }
+                    }
+                } else {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                draftPinNote = activePinText
+                                isEditingPinNote = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("history_pin_edit_button_${message.id}")
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Edit", style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (onInsertIntoDraft != null) {
+                            OutlinedButton(
+                                onClick = { onInsertIntoDraft(activePinText) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("history_pin_insert_button_${message.id}")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("+ Insert into Draft", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        if (onReSend != null) {
+                            Button(
+                                onClick = { onReSend(activePinText) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("history_pin_resend_button_${message.id}")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Re-Send", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        if (onTogglePin != null) {
+                            TextButton(
+                                onClick = onTogglePin,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("history_pin_unpin_button_${message.id}")
+                            ) {
+                                Text(
+                                    "Unpin",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

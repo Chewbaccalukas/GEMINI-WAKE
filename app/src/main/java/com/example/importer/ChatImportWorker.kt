@@ -90,15 +90,58 @@ class ChatImportWorker(
 
         try {
             val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-            if (com.example.cache.ChatMemoryBufferManager.isPdfAttachment(fileName, rawMime, uri.toString())) {
-                finalErrorMessage = "PDF documents cannot be imported as text chat archives. Please attach $fileName inside a chat."
-                finalStatusMessage = finalErrorMessage
-                return@withContext null
+            val isLikelyPdf = com.example.cache.ChatMemoryBufferManager.isPdfAttachment(fileName, rawMime, uri.toString())
+            val rawText = if (isLikelyPdf) {
+                val pdfBytes = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val baos = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        val maxBytes = com.example.media.DocumentTextExtractor.MAX_PDF_DOCUMENT_BYTES.toInt()
+                        while (total < maxBytes) {
+                            val read = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                            if (read <= 0) break
+                            baos.write(buf, 0, read)
+                            total += read
+                        }
+                        baos.toByteArray()
+                    }
+                }.getOrNull()
+                if (pdfBytes != null && pdfBytes.isNotEmpty()) {
+                    runCatching {
+                        com.example.media.DocumentTextExtractor.extractPdfReadableText(
+                            file = null,
+                            bytes = pdfBytes,
+                            maxChars = com.example.media.DocumentTextExtractor.OFFLINE_ATTACHMENT_MAX_CHARS
+                        )
+                    }.getOrDefault("")
+                } else {
+                    ""
+                }
+            } else {
+                val candidate = streamUriText(uri)
+                if (candidate.trimStart().startsWith("%PDF-")) {
+                    val pdfBytes = runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }.getOrNull()
+                    if (pdfBytes != null && pdfBytes.isNotEmpty()) {
+                        runCatching {
+                            com.example.media.DocumentTextExtractor.extractPdfReadableText(
+                                file = null,
+                                bytes = pdfBytes,
+                                maxChars = com.example.media.DocumentTextExtractor.OFFLINE_ATTACHMENT_MAX_CHARS
+                            )
+                        }.getOrDefault("")
+                    } else {
+                        ""
+                    }
+                } else {
+                    candidate
+                }
             }
-            val rawText = streamUriText(uri)
-            if (rawText.isBlank() || rawText.trimStart().startsWith("%PDF-")) {
-                finalErrorMessage = if (rawText.trimStart().startsWith("%PDF-")) {
-                    "Binary PDF detected. Please attach $fileName inside a chat instead of importing as a text archive."
+            if (rawText.isBlank()) {
+                finalErrorMessage = if (isLikelyPdf) {
+                    "No extractable text layer found in PDF ($fileName). Scanned image-only PDFs can be attached directly inside a chat."
                 } else {
                     "Selected file is empty or unreadable."
                 }

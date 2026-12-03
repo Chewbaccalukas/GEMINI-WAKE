@@ -1805,8 +1805,14 @@ fun MainViewModel.setMasterVolume(volume: Float) {
 
 fun MainViewModel.setAssistantVoiceEnabled(enabled: Boolean) {
     _isAutoSpeakEnabled.value = enabled
-    appPrefs.edit().putBoolean("assistant_voice_enabled", enabled).apply()
+    appPrefs.edit()
+        .putBoolean("assistant_voice_enabled", enabled)
+        .putBoolean("auto_speak_enabled", enabled)
+        .apply()
     AppSettingsManager.setAssistantVoiceEnabled(getApplication(), enabled)
+    com.example.util.LocalSettingsAndVoiceStore.updateAndPersist(getApplication()) { state ->
+        state.copy(isTtsEnabled = enabled)
+    }
 }
 
 fun MainViewModel.setAssistantVoiceVolume(volume: Float) {

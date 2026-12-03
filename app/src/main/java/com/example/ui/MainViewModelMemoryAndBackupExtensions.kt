@@ -152,12 +152,31 @@ fun MainViewModel.togglePinnedMessage(messageId: Long): Boolean {
 }
 
 /**
+ * Clears all transient UI error banners, attachment staging errors, Google/Firebase auth errors,
+ * Adaptive Sync worker error summaries, and resets FAILED `SyncQueueOperationEntity` rows back to QUEUED.
+ */
+fun MainViewModel.clearAllErrors(clearCoordinatorToo: Boolean = true) {
+    _errorMessage.value = null
+    clearAttachmentStagingError()
+    _cloudVaultStatusMessage.value = null
+    if (clearCoordinatorToo) {
+        com.example.util.SyncErrorAndFlushCoordinator.clearAllErrorsEverywhere(
+            context = getApplication(),
+            triggerFlushAfterReset = false,
+            reason = "flush_ram_or_clear_all"
+        )
+    }
+}
+
+/**
  * One-Tap Flush / Empty RAM Buffer control:
  * Clears both the in-memory rolling/active turn buffer AND transient disk cache files back to 0
- * transient turns without deleting saved Room SQLite chats.
+ * transient turns without deleting saved Room SQLite chats, and clears transient sync/UI errors.
  */
 fun MainViewModel.flushRamAndTransientDiskBuffer(): Int {
-    return bufferManager.flushRamAndTransientDiskBuffer(_currentChatId.value)
+    val flushed = bufferManager.flushRamAndTransientDiskBuffer(_currentChatId.value)
+    clearAllErrors(clearCoordinatorToo = true)
+    return flushed
 }
 
 /**
@@ -261,11 +280,14 @@ fun MainViewModel.clearAttachedImage() {
     val clearedUri = _attachedImageUri.value
     if (clearedUri != null &&
         isSystemClipboardMonitorInitialized &&
-        (lastAutoStagedClipboardImageUri == clearedUri || systemClipboardMonitor.snapshot.value?.imageUri == clearedUri)
+        (lastAutoStagedClipboardImageUri == clearedUri ||
+            lastStagedSourceClipboardUri != null ||
+            systemClipboardMonitor.snapshot.value?.imageUri == clearedUri)
     ) {
         systemClipboardMonitor.markCurrentImageClipDismissed()
     }
     lastAutoStagedClipboardImageUri = null
+    lastStagedSourceClipboardUri = null
     _attachedImageUri.value = null
     _attachedMediaUris.value = emptyList()
     _stagedMediaUri.value = null
@@ -280,26 +302,91 @@ fun MainViewModel.clearAttachedImage() {
     }
 }
 
-// Inspects Android's ClipboardManager.primaryClip for an image MIME type (image/png, image/jpeg, image/webp, image/heic).
-// Respects explicit user dismiss when triggered automatically on focus/resume; bypasses suppression when tapped manually.
+fun MainViewModel.stageClipboardImageUri(
+    uri: Uri,
+    context: android.content.Context = getApplication(),
+    mimeTypeHint: String? = null,
+    forceFromUserAction: Boolean = true
+): Boolean {
+    return try {
+        lastStagedSourceClipboardUri = uri
+        lastAutoStagedClipboardImageUri = if (forceFromUserAction) null else uri
+        activeStageFileJob?.cancel()
+        _isStagingAttachment.value = true
+        lastStageFileFailedUnacknowledged = false
+        _attachmentStagingError.value = null
+        _errorMessage.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val copyResult = com.example.media.MediaAttachmentManager.copyClipboardImageToOfflineAttachments(
+                    context = context,
+                    uri = uri,
+                    mimeTypeHint = mimeTypeHint
+                )
+                when (copyResult) {
+                    is com.example.media.CachedCopyResult.Success -> {
+                        val localUri = copyResult.uri
+                        val updatedMedia = (_attachedMediaUris.value + localUri).distinct().take(3)
+                        _attachedMediaUris.value = updatedMedia
+                        _attachedImageUri.value = localUri
+                        stageFile(localUri, context)
+                    }
+                    is com.example.media.CachedCopyResult.TooLarge -> {
+                        val maxMb = copyResult.limitBytes / (1024L * 1024L)
+                        lastStageFileFailedUnacknowledged = true
+                        _attachmentStagingError.value = "Clipboard image exceeds the $maxMb MB limit."
+                        _isStagingAttachment.value = false
+                    }
+                    is com.example.media.CachedCopyResult.Error -> {
+                        lastStageFileFailedUnacknowledged = true
+                        _attachmentStagingError.value = "Could not paste clipboard image: ${copyResult.message}"
+                        _isStagingAttachment.value = false
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastStageFileFailedUnacknowledged = true
+                _attachmentStagingError.value = "Could not paste clipboard image: ${t.localizedMessage ?: t.message ?: "Unreadable URI"}"
+                _isStagingAttachment.value = false
+            }
+        }
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+// Inspects Android's ClipboardManager.primaryClipDescription for an image/* MIME type (PNG, JPEG, WEBP, HEIC, GIF).
+// Copies the content:// stream via ContentResolver into filesDir/offline_attachments and stages it into the preview tray.
 fun MainViewModel.checkAndStageClipboardImage(
     context: android.content.Context = getApplication(),
     forceFromUserAction: Boolean = true
 ): Boolean {
     return try {
         systemClipboardMonitor.startListening()
+        val clipboardManager = com.example.util.ClipboardHelper.resolveClipboardManager(context)
+        val descHasImage = clipboardManager?.primaryClipDescription?.hasMimeType("image/*") == true
         val snapshot = systemClipboardMonitor.syncNow(
             reason = if (forceFromUserAction) "user_paste_clipboard_image" else "auto_clipboard_sync"
         )
-        val imageUri = snapshot?.imageUri
-            ?: com.example.util.ClipboardHelper.findReadableImageUri(context)
-            ?: return false
+        val snapshotHasImageMime = snapshot?.mimeTypes?.any { it.startsWith("image/", ignoreCase = true) } == true
+        if (!descHasImage && !snapshotHasImageMime && !com.example.util.ClipboardHelper.hasClipboardImage(context)) {
+            if (snapshot?.imageUri == null) return false
+        }
+        val uriWithMime = com.example.util.ClipboardHelper.findReadableImageWithMime(context)
+        val imageUri = uriWithMime?.first ?: snapshot?.imageUri ?: return false
+        val mimeHint = uriWithMime?.second ?: snapshot?.mimeTypes?.firstOrNull { it.startsWith("image/", ignoreCase = true) }
         if (!forceFromUserAction && snapshot != null && !systemClipboardMonitor.shouldAutoStageImage(snapshot)) {
             return false
         }
-        if (_attachedImageUri.value != imageUri) {
-            lastAutoStagedClipboardImageUri = if (forceFromUserAction) null else imageUri
-            stageAttachedImageUri(imageUri, context)
+        if (_attachedImageUri.value != imageUri && lastStagedSourceClipboardUri != imageUri) {
+            return stageClipboardImageUri(
+                uri = imageUri,
+                context = context,
+                mimeTypeHint = mimeHint,
+                forceFromUserAction = forceFromUserAction
+            )
         }
         true
     } catch (_: Exception) {
@@ -360,20 +447,48 @@ fun MainViewModel.stageFile(uri: Uri, context: android.content.Context) {
                 else -> com.example.media.DocumentTextExtractor.MAX_NON_PDF_DOCUMENT_BYTES
             }
 
-            // 2. Bounded, timeout-guarded copy into app-private cache while capturing 64-byte header
-            val copyResult = kotlinx.coroutines.withTimeoutOrNull(
-                com.example.media.DocumentTextExtractor.STREAM_COPY_TIMEOUT_MS
-            ) {
-                com.example.media.MediaAttachmentManager.copyUriToPrivateCacheBounded(
-                    context = context,
-                    uri = uri,
-                    originalFileName = fileName,
-                    maxBytes = maxCopyBytes
+            // 2. Bounded, timeout-guarded copy into app-private filesDir/offline_attachments/ (or reuse if already staged there)
+            val existingOfflineFile = if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+                val candidate = java.io.File(uri.path!!)
+                val offlineDirPath = runCatching {
+                    com.example.media.MediaAttachmentManager.getOfflineAttachmentsDir(context).canonicalPath
+                }.getOrNull()
+                val candidateParentPath = runCatching { candidate.parentFile?.canonicalPath }.getOrNull()
+                if (candidate.exists() && candidate.isFile && offlineDirPath != null && candidateParentPath == offlineDirPath) {
+                    candidate
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+
+            val copyResult = if (existingOfflineFile != null) {
+                val header = existingOfflineFile.inputStream().use { input ->
+                    val buf = ByteArray(64)
+                    val read = input.read(buf)
+                    if (read <= 0) ByteArray(0) else buf.copyOf(read)
+                }
+                com.example.media.CachedCopyResult.Success(
+                    uri = Uri.fromFile(existingOfflineFile),
+                    byteCount = existingOfflineFile.length(),
+                    headerBytes = header
                 )
-            } ?: run {
-                lastStageFileFailedUnacknowledged = true
-                _attachmentStagingError.value = "Timed out reading $fileName from storage provider."
-                return@launch
+            } else {
+                kotlinx.coroutines.withTimeoutOrNull(
+                    com.example.media.DocumentTextExtractor.STREAM_COPY_TIMEOUT_MS
+                ) {
+                    com.example.media.MediaAttachmentManager.copyUriToOfflineAttachmentsBounded(
+                        context = context,
+                        uri = uri,
+                        originalFileName = fileName,
+                        maxBytes = maxCopyBytes
+                    )
+                } ?: run {
+                    lastStageFileFailedUnacknowledged = true
+                    _attachmentStagingError.value = "Timed out reading $fileName from storage provider."
+                    return@launch
+                }
             }
 
             val (resolvedUri, headerBytes, copiedByteCount) = when (copyResult) {
@@ -533,54 +648,58 @@ fun MainViewModel.stageFile(uri: Uri, context: android.content.Context) {
                 else -> inferredMime
             }
 
-            val isTextDocExtraction = !isPdf && !isImage && !isAudio && !isVideo
-            val payloadBytes = if (isTextDocExtraction) {
-                val extractedText = kotlinx.coroutines.withTimeoutOrNull(
+            val cachedLocalFile = resolvedUri.path?.let { java.io.File(it) }?.takeIf { it.exists() }
+            val shouldAttemptTextExtraction = !isImage && !isAudio && !isVideo
+            var extractedDocumentText = ""
+            if (shouldAttemptTextExtraction) {
+                val extractedOrNull = kotlinx.coroutines.withTimeoutOrNull(
                     com.example.media.DocumentTextExtractor.STREAM_COPY_TIMEOUT_MS
                 ) {
                     com.example.media.DocumentTextExtractor.extractReadableText(
                         bytes = rawBytes,
                         fileName = fileName,
                         mimeType = finalMime,
-                        maxChars = 200_000
+                        maxChars = com.example.media.DocumentTextExtractor.OFFLINE_ATTACHMENT_MAX_CHARS,
+                        localFile = cachedLocalFile
                     )
-                } ?: run {
+                }
+                if (extractedOrNull == null) {
                     runCatching { tempCachedFileToCleanOnReject?.delete() }
                     lastStageFileFailedUnacknowledged = true
                     _attachmentStagingError.value = "Timed out extracting readable text from $fileName."
                     return@launch
                 }
-                if (extractedText.isBlank()) {
+                extractedDocumentText = extractedOrNull
+                if (!isPdf && extractedDocumentText.isBlank()) {
                     runCatching { tempCachedFileToCleanOnReject?.delete() }
                     lastStageFileFailedUnacknowledged = true
                     _attachmentStagingError.value = "Could not extract readable text from $fileName."
                     return@launch
                 }
-                if (finalMime.isBlank() || finalMime.equals("application/octet-stream", ignoreCase = true)) {
+                if (!isPdf && (finalMime.isBlank() || finalMime.equals("application/octet-stream", ignoreCase = true))) {
                     finalMime = "text/plain"
                 }
-                extractedText.toByteArray(Charsets.UTF_8)
+            }
+
+            val hasPreExtractedUtf8Text = shouldAttemptTextExtraction && extractedDocumentText.isNotBlank()
+            val payloadBytes = if (hasPreExtractedUtf8Text) {
+                extractedDocumentText.toByteArray(Charsets.UTF_8)
             } else {
                 rawBytes
             }
 
-            val isTextDoc = isTextDocExtraction && (
-                ChatMemoryBufferManager.isTextDocumentAttachment(fileName, finalMime, resolvedUri.toString()) ||
-                    finalMime.startsWith("text/", ignoreCase = true)
-                )
-
             val serializationMode = when {
+                isPdf && hasPreExtractedUtf8Text -> "PDF_TEXT_INLINE"
                 isPdf -> "PDF_INLINE"
                 isImage -> "IMAGE_INLINE"
                 isAudio -> "AUDIO_INLINE"
                 isVideo -> "VIDEO_INLINE"
-                isTextDoc -> "UTF8_TEXT_PART"
                 else -> "UTF8_TEXT_PART"
             }
 
             android.util.Log.d("AttachmentBuild", "[Attachment-Build] name=$fileName, mime=$finalMime, rawSize=${rawBytes.size}, payloadSize=${payloadBytes.size}, mode=$serializationMode")
 
-            if (isPdf && rawBytes.size > ChatMemoryBufferManager.MAX_INLINE_MULTIMODAL_BYTES) {
+            if (isPdf && !hasPreExtractedUtf8Text && rawBytes.size > ChatMemoryBufferManager.MAX_INLINE_MULTIMODAL_BYTES) {
                 runCatching { tempCachedFileToCleanOnReject?.delete() }
                 lastStageFileFailedUnacknowledged = true
                 _attachmentStagingError.value = "PDF ($fileName) exceeds Gemini's 20 MB multimodal attachment limit."
@@ -603,7 +722,7 @@ fun MainViewModel.stageFile(uri: Uri, context: android.content.Context) {
                 mimeType = finalMime,
                 bytes = payloadBytes,
                 sizeBytes = rawBytes.size.toLong(),
-                isPreExtractedUtf8Text = isTextDocExtraction
+                isPreExtractedUtf8Text = hasPreExtractedUtf8Text
             )
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 runCatching {
@@ -641,11 +760,14 @@ fun MainViewModel.clearStagedAttachment() {
     val clearedUri = _attachedImageUri.value ?: _stagedAttachment.value?.uri
     if (clearedUri != null &&
         isSystemClipboardMonitorInitialized &&
-        (lastAutoStagedClipboardImageUri == clearedUri || systemClipboardMonitor.snapshot.value?.imageUri == clearedUri)
+        (lastAutoStagedClipboardImageUri == clearedUri ||
+            lastStagedSourceClipboardUri != null ||
+            systemClipboardMonitor.snapshot.value?.imageUri == clearedUri)
     ) {
         systemClipboardMonitor.markCurrentImageClipDismissed()
     }
     lastAutoStagedClipboardImageUri = null
+    lastStagedSourceClipboardUri = null
     _stagedAttachment.value = null
     _attachedImageUri.value = null
     _attachedMediaUris.value = emptyList()

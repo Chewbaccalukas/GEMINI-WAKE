@@ -96,18 +96,23 @@ object OfflineLocalGeminiEngine {
             }.trim()
         }
 
+        val extractedDocResponse = buildOfflineDocumentAnalysisResponse(cleanPrompt, activeModelTier)
+        if (extractedDocResponse != null) {
+            return extractedDocResponse
+        }
+
         if (!attachmentMimeType.isNullOrBlank()) {
             return buildString {
                 appendLine("**[Offline On-Device Mode · ${activeModelTier.shortBadge}]**")
                 appendLine()
                 appendLine(
-                    "Attachment (`$attachmentMimeType`) staged locally. Cloud multimodal inspection is paused while Offline Mode is active."
+                    "Attachment (`$attachmentMimeType`) saved offline in app-private storage. Cloud multimodal inspection is paused while Offline Mode is active."
                 )
                 if (cleanPrompt.isNotBlank()) {
                     appendLine()
                     appendLine("Logged your note: \"${cleanPrompt.take(240)}\"")
                 }
-                append("Switch the quick-access toggle to **Online** whenever you want cloud Gemini to analyze the attachment.")
+                append("Switch the quick-access toggle to **Online** whenever you want cloud Gemini to analyze binary/scanned media.")
             }.trim()
         }
 
@@ -221,6 +226,55 @@ object OfflineLocalGeminiEngine {
         )
 
         return SmartReplyEngine.sanitizeAndDeduplicateChips(candidates, fingerprint)
+    }
+
+    private fun buildOfflineDocumentAnalysisResponse(
+        cleanPrompt: String,
+        tier: GeminiModelTier
+    ): String? {
+        val markerRegex = Regex(
+            """Please read and summarize the attached document \(([^)]+)\):\s*\n\n""",
+            RegexOption.IGNORE_CASE
+        )
+        val match = markerRegex.find(cleanPrompt) ?: return null
+        val docName = match.groupValues[1].ifBlank { "attachment" }
+        val userQuestion = cleanPrompt.substring(0, match.range.first).trim()
+        val body = cleanPrompt.substring(match.range.last + 1).trim()
+        if (body.isBlank()) return null
+
+        val lines = body.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toList()
+        val queryTokens = tokenizeMeaningful(userQuestion)
+        val matchedLines = if (queryTokens.isNotEmpty()) {
+            lines.map { line ->
+                val lineTokens = tokenizeMeaningful(line)
+                val hits = queryTokens.count { q -> lineTokens.any { l -> l == q || (l.length >= 4 && l.contains(q)) } }
+                line to hits
+            }
+                .filter { it.second > 0 }
+                .sortedByDescending { it.second }
+                .take(4)
+                .map { it.first }
+        } else {
+            emptyList()
+        }
+        val previewLines = (matchedLines.ifEmpty { lines.take(5) })
+
+        return buildString {
+            appendLine("**[Offline On-Device Document Analysis · ${tier.shortBadge}]**")
+            appendLine()
+            appendLine("Read **$docName** locally (${body.length} chars extracted, ${lines.size} line(s)):")
+            previewLines.forEach { line ->
+                appendLine("• ${line.take(220)}")
+            }
+            if (lines.size > previewLines.size) {
+                appendLine("• _(${lines.size - previewLines.size} more local lines preserved offline)_")
+            }
+            appendLine()
+            append("When online, send again or continue asking about **$docName** for full cloud Gemini synthesis.")
+        }.trim()
     }
 
     private fun buildLocalSummaryResponse(

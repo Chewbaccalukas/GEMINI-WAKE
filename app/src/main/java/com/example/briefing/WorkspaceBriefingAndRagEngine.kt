@@ -57,8 +57,8 @@ fun interface BriefingHttpTransport {
 
 class OkHttpBriefingTransport(
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
         .build()
 ) : BriefingHttpTransport {
     override suspend fun execute(

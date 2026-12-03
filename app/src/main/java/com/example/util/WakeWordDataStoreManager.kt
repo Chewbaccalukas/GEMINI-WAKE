@@ -328,6 +328,14 @@ object WakeWordDataStoreManager {
             sensitivityThreshold = coercedSensitivity,
             targetChatId = currentChatId
         )
+        LocalSettingsAndVoiceStore.updateAndPersist(appContext) { state ->
+            state.copy(
+                autoCalibration = state.autoCalibration.copy(
+                    micGainSensitivity = coercedSensitivity,
+                    wakeSensitivityThreshold = coercedSensitivity
+                )
+            )
+        }
         return coercedSensitivity
     }
 
@@ -453,6 +461,15 @@ object WakeWordDataStoreManager {
                     preferences[KEY_CUSTOM_WAKE_WORD_SENSITIVITY] = effective
                 }
             }
+        }
+        LocalSettingsAndVoiceStore.updateAndPersist(appContext) { state ->
+            state.copy(
+                autoCalibration = state.autoCalibration.copy(
+                    micGainSensitivity = effective,
+                    wakeSensitivityThreshold = effective,
+                    lastChangeSummary = safeConfig.lastReasoningSummary
+                )
+            )
         }
         return safeConfig
     }
@@ -716,6 +733,34 @@ object WakeWordDataStoreManager {
                     preferences.remove(KEY_WIZARD_NOISY_FLOOR_DBFS)
                     preferences.remove(KEY_WIZARD_SUGGESTED_BIAS_OFFSET)
                     preferences.remove(KEY_WIZARD_COMPLETED_AT_MS)
+                }
+            }
+        }
+    }
+
+    suspend fun resetCalibrationAndSensitivitySettingsToDefaults(context: Context) {
+        val appContext = context.applicationContext ?: context
+        resetSensitivityWizardForTest(appContext)
+        _customWakeWordState.value = DEFAULT_CUSTOM_WAKE_WORD
+        _wakeWordSensitivityState.value = DEFAULT_WAKE_WORD_SENSITIVITY
+        _wakeSensitivityConfigState.value = WakeSensitivityConfig()
+        runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(1500L) {
+                resolveDataStore(appContext).edit { preferences ->
+                    preferences.remove(KEY_CUSTOM_WAKE_WORD_PHRASE)
+                    preferences.remove(KEY_VOICE_SENSITIVITY)
+                    preferences.remove(KEY_CUSTOM_WAKE_WORD_SENSITIVITY)
+                    preferences.remove(KEY_WAKE_WORD_DETECTION_SENSITIVITY)
+                    preferences.remove(KEY_SCREEN_OFF_BATTERY_SAVER_ENABLED)
+                    preferences.remove(KEY_AI_AUTO_SENSITIVITY_ENABLED)
+                    preferences.remove(KEY_MANUAL_SENSITIVITY_THRESHOLD)
+                    preferences.remove(KEY_AI_TARGET_SENSITIVITY)
+                    preferences.remove(KEY_AI_SENSITIVITY_BIAS_OFFSET)
+                    preferences.remove(KEY_LAST_WORKING_CALIBRATED_SENSITIVITY)
+                    preferences.remove(KEY_AI_SENSITIVITY_STATUS)
+                    preferences.remove(KEY_AI_SENSITIVITY_REASONING)
+                    preferences.remove(KEY_AI_SENSITIVITY_CALIBRATED_AT_MS)
+                    preferences.remove(KEY_AI_SENSITIVITY_FAILURE_MSG)
                 }
             }
         }

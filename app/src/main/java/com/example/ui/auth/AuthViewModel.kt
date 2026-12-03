@@ -108,6 +108,7 @@ class AuthViewModel(
 
     init {
         auth?.addAuthStateListener(authStateListener)
+        AuthRepository.initialize()
     }
 
     /**
@@ -282,31 +283,18 @@ class AuthViewModel(
      * (without clearing Credential Manager storage) so Google account switching works cleanly
      * on the Samsung Galaxy Note 20 5G (`SM-N981U`).
      */
-    @Suppress("DEPRECATION")
     fun signOut(
         context: Context,
         onSignedOut: () -> Unit = {}
     ) {
-        try {
-            auth?.signOut()
-        } catch (e: Exception) {
-            Log.w(TAG, "FirebaseAuth.signOut failed: ${e.message}")
-        }
         _currentUser.value = null
         _googleAccountName.value = null
         _googleAccountEmail.value = null
-        GoogleAuthManager.resetInMemorySessionState()
-
-        try {
-            getGoogleSignInClient(context.applicationContext)
-                .signOut()
-                .addOnCompleteListener {
-                    onSignedOut()
-                }
-        } catch (e: Exception) {
-            Log.w(TAG, "GoogleSignInClient.signOut completed with fallback: ${e.message}")
-            onSignedOut()
-        }
+        AuthRepository.signOutAsync(
+            context = context,
+            clearCredentialState = false,
+            onSignedOut = onSignedOut
+        )
     }
 
     override fun onCleared() {

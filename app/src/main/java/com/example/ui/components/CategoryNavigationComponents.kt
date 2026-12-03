@@ -623,7 +623,8 @@ fun CollapsibleSideCategoryFilterBar(
     onReassignCurrentChatCategory: ((String) -> Unit)? = null,
     testTagPrefix: String = "home",
     topSafeMargin: Dp = 64.dp,
-    bottomSafeMargin: Dp = 64.dp
+    bottomSafeMargin: Dp = 64.dp,
+    renderCollapsedEdgePill: Boolean = true
 ) {
     val activeCategoryLabel = selectedCategory?.takeIf { it.isNotBlank() } ?: "All"
 
@@ -722,6 +723,7 @@ fun CollapsibleSideCategoryFilterBar(
                 label = "SideCategoryFilterBarTransition"
             ) { collapsed ->
                 if (collapsed) {
+                    if (renderCollapsedEdgePill) {
                     // Collapsed tappable + vertically draggable pill docked at the right edge of the screen
                     val badgeColor = categoryAccentColor(
                         if (activeCategoryLabel.equals("All", ignoreCase = true)) currentChatCategory else activeCategoryLabel
@@ -836,6 +838,7 @@ fun CollapsibleSideCategoryFilterBar(
                                 color = androidx.compose.ui.graphics.Color(0xFFE2E8F0)
                             )
                         }
+                    }
                     }
                 } else {
                     // Expanded small labeled filter chip bar on the right side

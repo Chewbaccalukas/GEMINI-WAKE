@@ -464,8 +464,10 @@
     <string name="in_app_browser_refresh_cd">Reload current web page</string>
     <string name="in_app_browser_share_cd">Share web link</string>
     <string name="in_app_browser_close_cd">Close in-app browser</string>
-    <string name="in_app_browser_ask_gemi_label">Ask Gemi about page</string>
+    <string name="in_app_browser_ask_gemi_label">Page Vision → Chat</string>
     <string name="in_app_browser_open_external_cd">Open page in external browser</string>
+    <string name="in_app_browser_bookmarks_cd">Open contextual browser bookmarks</string>
+    <string name="in_app_browser_toggle_bookmark_cd">Toggle bookmark for current page</string>
     <string name="active_turn_watchdog_cancel_label">Taking &gt;12s · Tap to cancel</string>
     <string name="active_turn_watchdog_cancel_cd">Cancel slow AI turn</string>
 
@@ -899,7 +901,7 @@
     <string name="adaptive_sync_dialog_title">Adaptive Sync &amp; Power</string>
     <string name="adaptive_sync_manual_override_notice_format" formatted="false">Low-Battery Notice: Battery is at %d%% (&lt;15%%) or Battery Saver is active. Manual Flush &amp; Sync will temporarily override the pause to push %d pending Room change(s) to Firestore.</string>
     <string name="adaptive_sync_flush_override_button">Flush &amp; Sync (Override)</string>
-    <string name="adaptive_sync_flush_normal_button">Flush &amp; Sync</string>
+    <string name="adaptive_sync_flush_normal_button">Flush to Cloud Now</string>
     <string name="adaptive_sync_low_power_dismiss_cd">Dismiss Low Power reminder prompt</string>
     <string name="settings_volume_boost_title">Volume Boost (+3 dB)</string>
     <string name="settings_volume_boost_subtitle">Amplify neural TTS speech output by an extra +3 dB for noisy environments (saved in DataStore)</string>
@@ -933,4 +935,16 @@
     <string name="widget_quick_voice_dictate_cd">Open Gemi and start instant voice dictation</string>
     <string name="widget_quick_voice_live">Live Vision</string>
     <string name="widget_quick_voice_live_cd">Launch Gemini Live Voice and Camera Studio</string>
+    <string name="background_sync_failed_snackbar">%1$s paused after 3 attempts. Saved safely offline on device.</string>
+
+    <!-- Pass 5: Page-Range PDF Split & Text/Markdown Extract -->
+    <string name="pdf_workbench_section_title">Split &amp; Extract Range</string>
+    <string name="pdf_workbench_mode_split_pdf">Split PDF (.pdf)</string>
+    <string name="pdf_workbench_mode_extract_text">Extract Text</string>
+    <string name="pdf_workbench_start_page_label">Start</string>
+    <string name="pdf_workbench_end_page_label">End</string>
+    <string name="pdf_workbench_range_expr_label">Page range (e.g. 1-3, 5, 8-10)</string>
+    <string name="pdf_workbench_preset_this_page">This Page (%1$d)</string>
+    <string name="pdf_workbench_preset_all_pages">All (1–%1$d)</string>
+    <string name="pdf_workbench_open_split_button">Open &amp; Split PDF</string>
 </resources>

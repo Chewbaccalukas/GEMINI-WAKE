@@ -132,9 +132,28 @@ object ClipboardHelper {
         }
     }
 
+    fun hasClipboardImage(context: Context): Boolean {
+        return runOnMainLooperOrFallback {
+            runCatching {
+                val clipboard = resolveClipboardManager(context) ?: return@runCatching false
+                clipboard.primaryClipDescription?.hasMimeType("image/*") == true ||
+                    clipboard.primaryClip?.description?.hasMimeType("image/*") == true
+            }.getOrDefault(false)
+        }
+    }
+
     fun findReadableImageUri(context: Context): Uri? {
         return runOnMainLooperOrFallback {
             inspectSnapshotInternal(context, sequenceId = 0L, sourceReason = "find_image_uri")?.imageUri
+        }
+    }
+
+    fun findReadableImageWithMime(context: Context): Pair<Uri, String?>? {
+        return runOnMainLooperOrFallback {
+            val snap = inspectSnapshotInternal(context, sequenceId = 0L, sourceReason = "find_image_with_mime")
+            val uri = snap?.imageUri ?: return@runOnMainLooperOrFallback null
+            val mime = snap.mimeTypes.firstOrNull { it.startsWith("image/", ignoreCase = true) }
+            uri to mime
         }
     }
 
@@ -158,30 +177,34 @@ object ClipboardHelper {
             if (!clipboard.hasPrimaryClip() && clipboard.primaryClip == null) {
                 return null
             }
+            val desc: ClipDescription? = clipboard.primaryClipDescription ?: clipboard.primaryClip?.description
+            val descriptionHasImage = desc?.hasMimeType("image/*") == true
             val clip = clipboard.primaryClip ?: return null
             if (clip.itemCount <= 0) {
                 return null
             }
 
-            val desc: ClipDescription? = clip.description ?: clipboard.primaryClipDescription
-            val mimeTypes = if (desc != null) {
-                (0 until desc.mimeTypeCount).mapNotNull { idx ->
-                    runCatching { desc.getMimeType(idx) }.getOrNull()
+            val resolvedDesc: ClipDescription? = clip.description ?: desc
+            val mimeTypes = if (resolvedDesc != null) {
+                (0 until resolvedDesc.mimeTypeCount).mapNotNull { idx ->
+                    runCatching { resolvedDesc.getMimeType(idx) }.getOrNull()
                 }
             } else {
                 emptyList()
             }
 
-            val hasImageMime = mimeTypes.any { rawMime ->
-                val mime = rawMime.lowercase(Locale.US)
-                mime == "image/png" ||
-                    mime == "image/jpeg" ||
-                    mime == "image/jpg" ||
-                    mime == "image/webp" ||
-                    mime == "image/heic" ||
-                    mime == "image/heif" ||
-                    mime.startsWith("image/")
-            }
+            val hasImageMime = descriptionHasImage ||
+                resolvedDesc?.hasMimeType("image/*") == true ||
+                mimeTypes.any { rawMime ->
+                    val mime = rawMime.lowercase(Locale.US)
+                    mime == "image/png" ||
+                        mime == "image/jpeg" ||
+                        mime == "image/jpg" ||
+                        mime == "image/webp" ||
+                        mime == "image/heic" ||
+                        mime == "image/heif" ||
+                        mime.startsWith("image/")
+                }
 
             var resolvedText: String? = null
             var matchedImageUri: Uri? = null

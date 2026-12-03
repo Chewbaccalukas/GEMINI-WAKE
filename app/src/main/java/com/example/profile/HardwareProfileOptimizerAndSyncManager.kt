@@ -406,13 +406,37 @@ object HardwareProfileOptimizerAndSyncManager {
             rawJson = prefs[profilePrefKey(targetKey)],
             fallbackKey = targetKey
         )
-        val (checkedEnvelope, rolledBackOnBoot) = evaluateColdBootCrashSentinel(
+        val localStore = com.example.util.LocalSettingsAndVoiceStore.ensureLoadedSynchronously(appCtx)
+        val hasLocalCalibrationOverride = decodeOutcome.recoveredFromCorruptJson ||
+            (prefs[profilePrefKey(targetKey)].isNullOrBlank() && localStore.updatedAtMs > 0L)
+        val hydratedEnvelope = if (hasLocalCalibrationOverride) {
+            val restoredStatus = runCatching {
+                ProfileVerificationState.valueOf(localStore.autoCalibration.probationStatus)
+            }.getOrDefault(ProfileVerificationState.STABLE_LKG)
+            val restoredParams = decodeOutcome.envelope.activeParameters.copy(
+                rmsNoiseGateDb = localStore.autoCalibration.rmsNoiseGateDb,
+                silenceThresholdMs = localStore.autoCalibration.silenceThresholdMs,
+                wakeSensitivityThreshold = localStore.autoCalibration.wakeSensitivityThreshold
+            ).sanitizeFinite(targetKey)
+            decodeOutcome.envelope.copy(
+                manualHardwareOverride = manualOverride,
+                status = restoredStatus,
+                activeParameters = restoredParams,
+                probationVoiceTurnsCompleted = localStore.autoCalibration.probationCount.coerceIn(0, 5),
+                lastChangeSummary = localStore.autoCalibration.lastChangeSummary.ifBlank {
+                    decodeOutcome.envelope.lastChangeSummary
+                }
+            )
+        } else {
             decodeOutcome.envelope.copy(manualHardwareOverride = manualOverride)
-        )
+        }
+        val (checkedEnvelope, rolledBackOnBoot) = evaluateColdBootCrashSentinel(hydratedEnvelope)
         _activeEnvelope.value = checkedEnvelope
         initialized = true
         if (decodeOutcome.recoveredFromCorruptJson || rolledBackOnBoot) {
             persistEnvelopeInternal(appCtx, checkedEnvelope)
+        } else {
+            AcousticTuningManager.syncFromEnvelope(appCtx, checkedEnvelope)
         }
         mirrorParametersToRuntimeSettings(appCtx, checkedEnvelope.activeParameters)
     }
@@ -831,6 +855,7 @@ object HardwareProfileOptimizerAndSyncManager {
         )
         _activeEnvelope.value = rolled
         mirrorParametersToRuntimeSettings(appCtx, rolled.activeParameters)
+        AcousticTuningManager.syncFromEnvelope(appCtx, rolled)
         scope.launch {
             persistEnvelopeInternal(appCtx, rolled)
             pushLkgToFirestoreIfSignedIn(appCtx, rolled)
@@ -908,7 +933,7 @@ object HardwareProfileOptimizerAndSyncManager {
                 val prompt = "Hardware=${current.hardwareKey.name}, RoomIntent=${current.roomAcousticsIntent.name}, " +
                     "MeasuredFloorDbfs=${dspResult.measuredFloorDbfs}, CurrentGateDb=${current.activeParameters.rmsNoiseGateDb}, " +
                     "CurrentSilenceMs=${current.activeParameters.silenceThresholdMs}. Suggest safe micro-deltas."
-                val response = withTimeout(15_000L) { aiTuningModel.generateContent(prompt) }
+                val response = withTimeout(60_000L) { aiTuningModel.generateContent(prompt) }
                 val jsonText = response.text
                 if (!jsonText.isNullOrBlank()) {
                     val parsed = JSONObject(jsonText)
@@ -983,6 +1008,23 @@ object HardwareProfileOptimizerAndSyncManager {
         val encoded = HardwareProfileModels.encodeEnvelopeToJson(clean)
         context.deviceProfilesDataStore.edit { prefs ->
             prefs[profilePrefKey(clean.hardwareKey)] = encoded
+        }
+        com.example.util.LocalSettingsAndVoiceStore.updateAndPersist(context, mirrorToCloud = false) { current ->
+            val pCount = if (clean.status == ProfileVerificationState.PROBATION) {
+                clean.probationVoiceTurnsCompleted.coerceIn(0, 5)
+            } else {
+                0
+            }
+            current.copy(
+                autoCalibration = current.autoCalibration.copy(
+                    rmsNoiseGateDb = clean.activeParameters.rmsNoiseGateDb,
+                    silenceThresholdMs = clean.activeParameters.silenceThresholdMs,
+                    wakeSensitivityThreshold = clean.activeParameters.wakeSensitivityThreshold,
+                    probationCount = pCount,
+                    probationStatus = clean.status.name,
+                    lastChangeSummary = clean.lastChangeSummary
+                )
+            )
         }
     }
 
