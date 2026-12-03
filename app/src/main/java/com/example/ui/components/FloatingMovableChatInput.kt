@@ -60,8 +60,10 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +74,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -103,9 +106,14 @@ fun FloatingMovableChatInput(
     isCollapsedToDot: Boolean,
     onToggleCollapseToDot: () -> Unit,
     onDockToBottomBar: () -> Unit,
-    offsetX: Float,
-    offsetY: Float,
-    onDragDelta: (Float, Float) -> Unit,
+    offsetX: Float = 0f,
+    offsetY: Float = 0f,
+    onDragDelta: (Float, Float) -> Unit = { _, _ -> },
+    normalizedAnchorX: Float? = null,
+    normalizedAnchorY: Float? = null,
+    containerWidthPx: Int = 0,
+    containerHeightPx: Int = 0,
+    onAnchorChange: ((Float, Float) -> Unit)? = null,
     accentColor: Color,
     networkState: NetworkConnectionState,
     onRefreshNetwork: () -> Unit = {},
@@ -132,11 +140,43 @@ fun FloatingMovableChatInput(
     inputFocusRequester: FocusRequester = remember { FocusRequester() },
     modifier: Modifier = Modifier
 ) {
+    var childWidthPx by remember { mutableIntStateOf(0) }
+    var childHeightPx by remember { mutableIntStateOf(0) }
+
+    val maxSpanX = (containerWidthPx - childWidthPx).coerceAtLeast(0)
+    val maxSpanY = (containerHeightPx - childHeightPx).coerceAtLeast(0)
+    val useNormalizedAnchor = normalizedAnchorX != null &&
+        normalizedAnchorY != null &&
+        containerWidthPx > 0 &&
+        containerHeightPx > 0
+    val resolvedOffsetXPx = if (useNormalizedAnchor) {
+        (normalizedAnchorX!!.coerceIn(0f, 1f) * maxSpanX).roundToInt().coerceIn(0, maxSpanX)
+    } else {
+        offsetX.roundToInt()
+    }
+    val resolvedOffsetYPx = if (useNormalizedAnchor) {
+        (normalizedAnchorY!!.coerceIn(0f, 1f) * maxSpanY).roundToInt().coerceIn(0, maxSpanY)
+    } else {
+        offsetY.roundToInt()
+    }
+
+    val latestNormX by rememberUpdatedState(normalizedAnchorX ?: 0f)
+    val latestNormY by rememberUpdatedState(normalizedAnchorY ?: 0f)
+    val latestContainerW by rememberUpdatedState(containerWidthPx)
+    val latestContainerH by rememberUpdatedState(containerHeightPx)
+    val latestMaxSpanX by rememberUpdatedState(maxSpanX)
+    val latestMaxSpanY by rememberUpdatedState(maxSpanY)
+    val latestOnAnchorChange by rememberUpdatedState(onAnchorChange)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+
     Box(
         modifier = modifier
-            .navigationBarsPadding()
-            .imePadding()
-            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+            .then(if (useNormalizedAnchor) Modifier else Modifier.navigationBarsPadding().imePadding())
+            .offset { IntOffset(resolvedOffsetXPx, resolvedOffsetYPx) }
+            .onSizeChanged { sz ->
+                childWidthPx = sz.width
+                childHeightPx = sz.height
+            }
             .testTag("floating_movable_chat_container")
     ) {
         if (isCollapsedToDot) {
@@ -159,10 +199,29 @@ fun FloatingMovableChatInput(
                     )
                     .border(2.dp, Color.White.copy(alpha = 0.85f), CircleShape)
                     .pointerInput(Unit) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            onDragDelta(dragAmount.x, dragAmount.y)
-                        }
+                        var dragNormX = 0f
+                        var dragNormY = 0f
+                        detectDragGestures(
+                            onDragStart = {
+                                dragNormX = latestNormX.coerceIn(0f, 1f)
+                                dragNormY = latestNormY.coerceIn(0f, 1f)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val anchorCb = latestOnAnchorChange
+                                if (anchorCb != null && latestContainerW > 0 && latestContainerH > 0) {
+                                    if (latestMaxSpanX > 0) {
+                                        dragNormX = (dragNormX + dragAmount.x / latestMaxSpanX.toFloat()).coerceIn(0f, 1f)
+                                    }
+                                    if (latestMaxSpanY > 0) {
+                                        dragNormY = (dragNormY + dragAmount.y / latestMaxSpanY.toFloat()).coerceIn(0f, 1f)
+                                    }
+                                    anchorCb(dragNormX, dragNormY)
+                                } else {
+                                    latestOnDragDelta(dragAmount.x, dragAmount.y)
+                                }
+                            }
+                        )
                     }
                     .clickable { onToggleCollapseToDot() }
                     .testTag("floating_input_anchor_dot"),
@@ -206,31 +265,57 @@ fun FloatingMovableChatInput(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .pointerInput(Unit) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        onDragDelta(dragAmount.x, dragAmount.y)
-                                    }
+                                    var dragNormX = 0f
+                                    var dragNormY = 0f
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            dragNormX = latestNormX.coerceIn(0f, 1f)
+                                            dragNormY = latestNormY.coerceIn(0f, 1f)
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            val anchorCb = latestOnAnchorChange
+                                            if (anchorCb != null && latestContainerW > 0 && latestContainerH > 0) {
+                                                if (latestMaxSpanX > 0) {
+                                                    dragNormX = (dragNormX + dragAmount.x / latestMaxSpanX.toFloat()).coerceIn(0f, 1f)
+                                                }
+                                                if (latestMaxSpanY > 0) {
+                                                    dragNormY = (dragNormY + dragAmount.y / latestMaxSpanY.toFloat()).coerceIn(0f, 1f)
+                                                }
+                                                anchorCb(dragNormX, dragNormY)
+                                            } else {
+                                                latestOnDragDelta(dragAmount.x, dragAmount.y)
+                                            }
+                                        }
+                                    )
                                 }
                         ) {
-                            // Interactive Anchor Dot
+                            // Interactive Anchor Dot (>= 48dp hit box, 28dp visual dot)
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(accentColor.copy(alpha = 0.22f))
-                                    .border(2.dp, accentColor, CircleShape)
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
                                     .clickable { onToggleCollapseToDot() }
                                     .testTag("floating_input_anchor_dot"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(10.dp)
+                                        .size(28.dp)
                                         .clip(CircleShape)
-                                        .background(accentColor)
-                                )
+                                        .background(accentColor.copy(alpha = 0.22f))
+                                        .border(2.dp, accentColor, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(accentColor)
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Icon(
                                 imageVector = Icons.Default.OpenWith,
                                 contentDescription = "Drag anchor dot to move",
@@ -463,7 +548,8 @@ fun FloatingMovableChatInput(
                                 IconButton(
                                     onClick = { viewModel?.clearStagedPastedText() },
                                     modifier = Modifier
-                                        .size(24.dp)
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .minimumInteractiveComponentSize()
                                         .testTag("floating_clear_staged_text_button")
                                 ) {
                                     Icon(

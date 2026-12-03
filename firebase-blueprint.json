@@ -601,6 +601,76 @@
         "userId", "clipId", "sourceHardwareKey", "clipKind", "previewLabel",
         "ivB64", "cipherB64", "createdAtMs", "createdAt", "updatedAt"
       ]
+    },
+    "SharedWorkspaceDoc": {
+      "title": "SharedWorkspaceDoc",
+      "description": "Shared three-app hardware mesh workspace linking Gemi Wake up, Tellinor, and Obsidian Quill across Note 20 5G and IdeaTab Gen 2.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "title": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId", "ownerUid", "title", "memberUids", "createdAt", "updatedAt"
+      ]
+    },
+    "EditorPresenceDoc": {
+      "title": "EditorPresenceDoc",
+      "description": "Three-app hardware mesh node presence document advertising Gemi Wake up as CAPTURE_NODE alongside Tellinor and Obsidian Quill.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "hardwareKey": { "type": "string", "enum": ["SAMSUNG_SM_N981U", "LENOVO_TB336FU", "GENERAL_ANDROID"] },
+        "packageName": { "type": "string" },
+        "nodeRole": { "type": "string", "enum": ["CAPTURE_NODE", "VOICE_BRIDGE", "EDITOR_NODE", "MOBILE_COMPANION"] },
+        "deviceLabel": { "type": "string" },
+        "isOnline": { "type": "boolean" },
+        "activeWorkspaceId": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "lastCommandPrefix": { "type": "string" },
+        "lastHeartbeatMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "hardwareKey", "packageName", "nodeRole", "deviceLabel",
+        "isOnline", "activeWorkspaceId", "lastHeartbeatMs", "createdAt", "updatedAt"
+      ]
+    },
+    "AgentTaskDoc": {
+      "title": "AgentTaskDoc",
+      "description": "Cross-device or offline hardware mesh task enqueued by CAPTURE_NODE for Obsidian Quill or Tellinor.",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string" },
+        "userId": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "sourcePackage": { "type": "string" },
+        "sourceNodeRole": { "type": "string", "enum": ["CAPTURE_NODE", "VOICE_BRIDGE", "EDITOR_NODE"] },
+        "targetPackage": { "type": "string" },
+        "hardwareKey": { "type": "string", "enum": ["SAMSUNG_SM_N981U", "LENOVO_TB336FU", "GENERAL_ANDROID"] },
+        "commandType": { "type": "string", "enum": ["STAGE_PROPOSAL", "ENQUEUE_TASK", "CONTEXT_HANDOFF"] },
+        "status": { "type": "string", "enum": ["PENDING", "CLAIMED", "STAGED", "APPLIED", "FAILED", "REJECTED"] },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "documentId": { "type": "string" },
+        "blockId": { "type": "string" },
+        "correlationId": { "type": "string" },
+        "resultMessage": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "taskId", "userId", "workspaceId", "sourcePackage", "sourceNodeRole", "targetPackage",
+        "hardwareKey", "commandType", "status", "title", "body", "correlationId",
+        "createdAtMs", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -711,6 +781,36 @@
         "$ref": "#/entities/E2eeClipboardDoc"
       },
       "description": "Per-user E2EE Universal Clipboard items shared across Note 20 5G and IdeaTab Gen 2."
+    },
+    "/users/{userId}/editorPresence/{hardwareKey}": {
+      "schema": {
+        "$ref": "#/entities/EditorPresenceDoc"
+      },
+      "description": "Per-user hardware mesh CAPTURE_NODE presence across Note 20 5G and IdeaTab Gen 2."
+    },
+    "/users/{userId}/agentTasks/{taskId}": {
+      "schema": {
+        "$ref": "#/entities/AgentTaskDoc"
+      },
+      "description": "Per-user queued mesh agent tasks (STAGE_PROPOSAL, ENQUEUE_TASK, CONTEXT_HANDOFF)."
+    },
+    "/sharedWorkspaces/{workspaceId}": {
+      "schema": {
+        "$ref": "#/entities/SharedWorkspaceDoc"
+      },
+      "description": "Shared hardware mesh workspace root gated by memberUids."
+    },
+    "/sharedWorkspaces/{workspaceId}/editorPresence/{hardwareKey}": {
+      "schema": {
+        "$ref": "#/entities/EditorPresenceDoc"
+      },
+      "description": "Shared workspace CAPTURE_NODE / VOICE_BRIDGE / EDITOR_NODE presence gated by memberUids."
+    },
+    "/sharedWorkspaces/{workspaceId}/agentTasks/{taskId}": {
+      "schema": {
+        "$ref": "#/entities/AgentTaskDoc"
+      },
+      "description": "Shared workspace queued mesh agent tasks gated by memberUids."
     }
   }
 }

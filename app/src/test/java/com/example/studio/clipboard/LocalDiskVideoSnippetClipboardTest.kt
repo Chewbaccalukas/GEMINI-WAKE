@@ -333,8 +333,8 @@ class LocalDiskVideoSnippetClipboardTest {
 
     @Test
     fun `NexusWorkspaceOverlay Clips tab and VideoSnippetClipboardPanel execute trim, reorder, Drive badge, undo, and delete on 412x915dp`() {
-        assertEquals(59, BuildConfig.VERSION_CODE)
-        assertEquals("58.1", BuildConfig.VERSION_NAME)
+        assertEquals(73, BuildConfig.VERSION_CODE)
+        assertEquals("73.0", BuildConfig.VERSION_NAME)
 
         val clipboard = LocalDiskVideoSnippetClipboard(
             context = context,

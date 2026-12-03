@@ -1992,6 +1992,15 @@ fun SettingsScreen(
                                         .padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    val coarseLocationLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                                        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+                                    ) { granted ->
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            if (granted) "Approximate location context enabled." else "Approximate location remains optional.",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1999,11 +2008,11 @@ fun SettingsScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "Location & Background Audio Routing Stability",
+                                                text = "Optional Approximate Location Context",
                                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                             )
                                             Text(
-                                                text = "Location access is required for background stability and audio routing. The app continues working normally if granted Only This Time or denied.",
+                                                text = "Optional coarse location context for environment-aware audio profiles. Core wake-word listening and audio routing work normally when not granted.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -2013,19 +2022,24 @@ fun SettingsScreen(
                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                                 color = when (locationPermissionState) {
                                                     com.example.voice.PermissionGuard.LocationPermissionState.PRECISE_GRANTED -> Color(0xFF10B981)
-                                                    com.example.voice.PermissionGuard.LocationPermissionState.APPROXIMATE_ONLY -> Color(0xFFF59E0B)
-                                                    com.example.voice.PermissionGuard.LocationPermissionState.DENIED -> MaterialTheme.colorScheme.error
+                                                    com.example.voice.PermissionGuard.LocationPermissionState.APPROXIMATE_ONLY -> Color(0xFF10B981)
+                                                    com.example.voice.PermissionGuard.LocationPermissionState.DENIED -> MaterialTheme.colorScheme.onSurfaceVariant
                                                 },
                                                 modifier = Modifier.testTag("settings_location_permission_status_label")
                                             )
                                         }
-                                        if (locationPermissionState != com.example.voice.PermissionGuard.LocationPermissionState.PRECISE_GRANTED) {
+                                        if (locationPermissionState == com.example.voice.PermissionGuard.LocationPermissionState.DENIED) {
                                             Spacer(modifier = Modifier.width(8.dp))
                                             OutlinedButton(
-                                                onClick = onRequestLocationPermissions,
-                                                modifier = Modifier.testTag("settings_request_location_permission_button")
+                                                onClick = {
+                                                    coarseLocationLauncher.launch(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                                                },
+                                                modifier = Modifier
+                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("settings_request_location_permission_button")
                                             ) {
-                                                Text("Grant Location")
+                                                Text("Grant Coarse")
                                             }
                                         }
                                     }

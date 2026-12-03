@@ -2549,6 +2549,20 @@ class MainViewModel(
         com.example.util.SyncErrorAndFlushCoordinator.onFlushActiveCloudCallback = {
             flushActiveChatToCloud(null)
         }
+        com.example.mesh.MeshPreferencesStore.ensureInitialized(getApplication())
+        com.example.mesh.MeshCommandDispatcher.refreshPeerStatus(getApplication())
+        viewModelScope.launch {
+            _currentUserUid.collect { uid ->
+                if (!uid.isNullOrBlank()) {
+                    com.example.mesh.MeshCloudSyncRepository.publishCaptureNodePresence(
+                        context = getApplication(),
+                        isOnline = true
+                    )
+                } else {
+                    com.example.mesh.MeshCloudSyncRepository.stopRealtimeObservers()
+                }
+            }
+        }
     }
 
     internal fun tearDownForTest() {
@@ -2558,6 +2572,7 @@ class MainViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        com.example.mesh.MeshCloudSyncRepository.stopRealtimeObservers()
         com.example.util.SyncErrorAndFlushCoordinator.onClearUiErrorsCallback = null
         com.example.util.SyncErrorAndFlushCoordinator.onFlushActiveCloudCallback = null
         activeTurnWatchdogJob?.cancel()

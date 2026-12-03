@@ -14,11 +14,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Device Hardware, Coarse Location Context & Wake Lock -->
+    <!-- Device Hardware, Optional Coarse Location Context & Wake Lock -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Optional Hardware Biometric Prompt Support for Note 20 5G One UI Vault -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
@@ -26,6 +25,11 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Nexus Bridge Inter-App Host Chat Bridge Permission -->
     <uses-permission android:name="com.aistudio.nexusbridge.permission.HOST_CHAT_BRIDGE" />
+    <!-- Three-App Hardware Mesh Signature IPC Permission (Gemi Wake <-> Tellinor <-> Obsidian Quill) -->
+    <permission
+        android:name="com.aistudio.obsidianquill.permission.MESH_IPC"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.aistudio.obsidianquill.permission.MESH_IPC" />
     <!-- Explicitly strip AD_ID so transitive SDKs never introduce advertising identifiers -->
     <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
     <!-- Note: File & media access uses zero-permission Storage Access Framework (OpenDocument / CreateDocument)
@@ -71,12 +75,33 @@
         <package android:name="com.android.chrome" />
         <package android:name="com.aistudio.nexusbridge.qxzvpl" />
         <package android:name="com.aistudio.voxbridge.nqxrvk" />
+        <package android:name="com.aistudio.obsidianquill" />
         <provider android:authorities="com.aistudio.nexusbridge.qxzvpl.provider" />
         <intent>
             <action android:name="com.aistudio.nexusbridge.BIND_HOST_CHAT_SERVICE" />
         </intent>
         <intent>
             <action android:name="com.aistudio.tellinor.ACTION_PROJECT_COUPLER" />
+        </intent>
+        <intent>
+            <action android:name="com.aistudio.obsidianquill.action.MESH_ENVELOPE" />
+        </intent>
+        <intent>
+            <action android:name="com.aistudio.obsidianquill.action.MESH_RESULT" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data
+                android:host="mesh"
+                android:scheme="obsidianquill" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data
+                android:host="mesh"
+                android:scheme="gemiwake" />
         </intent>
     </queries>
 
@@ -108,9 +133,17 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <category android:name="android.intent.category.LAUNCHER" tools:node="remove" />
-                <data android:scheme="http" />
-                <data android:scheme="https" />
+                <data
+                    android:host="mesh"
+                    android:scheme="obsidianquill" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="mesh"
+                    android:scheme="gemiwake" />
             </intent-filter>
             <intent-filter>
                 <action android:name="com.aistudio.tellinor.ACTION_PROJECT_COUPLER" />
@@ -161,6 +194,15 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <receiver
+            android:name=".mesh.MeshResultReceiver"
+            android:exported="true"
+            android:permission="com.aistudio.obsidianquill.permission.MESH_IPC">
+            <intent-filter>
+                <action android:name="com.aistudio.obsidianquill.action.MESH_RESULT" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".heartbeat.HeartbeatAlarmReceiver"

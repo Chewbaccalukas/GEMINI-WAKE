@@ -366,23 +366,30 @@ fun ChatInputBar(
                                 }
                             }
 
-                            // S-Pen / Touch friendly Remove Button (Top-Right)
+                            // S-Pen / Touch friendly Remove Button (Top-Right >= 48dp hit target)
                             Box(
                                 modifier = Modifier
-                                    .size(24.dp)
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
                                     .align(Alignment.TopEnd)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.error)
                                     .clickable { onRemoveMedia(uri) }
                                     .testTag("remove_attachment_$index"),
-                                contentAlignment = Alignment.Center
+                                contentAlignment = Alignment.TopEnd
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Remove attachment",
-                                    tint = MaterialTheme.colorScheme.onError,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.error),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Remove attachment",
+                                        tint = MaterialTheme.colorScheme.onError,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                             }
                         }
                     }

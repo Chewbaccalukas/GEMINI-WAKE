@@ -920,6 +920,329 @@ test("HandoffSessionDoc & E2eeClipboardDoc: enforces Note 20 5G <-> IdeaTab Gen 
   await assertSucceeds(noteHandoffRef.delete());
 });
 
+function buildValidEditorPresencePayload(
+  userId = ALICE_UID,
+  hardwareKey = "SAMSUNG_SM_N981U",
+  activeWorkspaceId = "",
+  memberUids = null,
+  createdTime = new Date(Date.now() - 2000),
+  updatedTime = new Date(Date.now() - 1000)
+) {
+  const payload = {
+    userId,
+    hardwareKey,
+    packageName: "com.aistudio.geminiwake.vztrkq",
+    nodeRole: "CAPTURE_NODE",
+    deviceLabel: hardwareKey === "LENOVO_TB336FU" ? "Lenovo IdeaTab Gen 2" : "Samsung Galaxy Note 20 5G",
+    isOnline: true,
+    activeWorkspaceId,
+    lastCommandPrefix: "Log fault:",
+    lastHeartbeatMs: 1730000500000,
+    createdAt: createdTime,
+    updatedAt: updatedTime,
+  };
+  if (memberUids !== null) {
+    payload.memberUids = memberUids;
+  }
+  return payload;
+}
+
+function buildValidAgentTaskPayload(
+  userId = ALICE_UID,
+  taskId = "task_fault_01",
+  workspaceId = "",
+  memberUids = null,
+  createdTime = new Date(Date.now() - 2000),
+  updatedTime = new Date(Date.now() - 1000)
+) {
+  const payload = {
+    taskId,
+    userId,
+    workspaceId,
+    sourcePackage: "com.aistudio.geminiwake.vztrkq",
+    sourceNodeRole: "CAPTURE_NODE",
+    targetPackage: "com.aistudio.obsidianquill",
+    hardwareKey: "SAMSUNG_SM_N981U",
+    commandType: "STAGE_PROPOSAL",
+    status: "PENDING",
+    title: "Log fault: SpeechRecognizer AudioRecord contention",
+    body: "Staged fault proposal from SM-N981U mic capture pipeline.",
+    correlationId: "corr_fault_01",
+    createdAtMs: 1730000500000,
+    createdAt: createdTime,
+    updatedAt: updatedTime,
+  };
+  if (memberUids !== null) {
+    payload.memberUids = memberUids;
+  }
+  return payload;
+}
+
+test("CAPTURE_NODE Personal Mesh: enforces owner isolation, status lifecycle, terminal lock, and Red Team checks on /users/{uid}/editorPresence and /users/{uid}/agentTasks", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const createdTime = new Date(Date.now() - 3000);
+  const updatedTime = new Date(Date.now() - 500);
+
+  // 1. Personal EditorPresence (Note 20 5G + IdeaTab Gen 2)
+  const notePresenceRef = aliceDb.collection("users").doc(ALICE_UID).collection("editorPresence").doc("SAMSUNG_SM_N981U");
+  const tabPresenceRef = aliceDb.collection("users").doc(ALICE_UID).collection("editorPresence").doc("LENOVO_TB336FU");
+  await assertSucceeds(notePresenceRef.set(buildValidEditorPresencePayload(ALICE_UID, "SAMSUNG_SM_N981U", "", null, createdTime, createdTime)));
+  await assertSucceeds(tabPresenceRef.set(buildValidEditorPresencePayload(ALICE_UID, "LENOVO_TB336FU", "", null, createdTime, createdTime)));
+  await assertSucceeds(notePresenceRef.get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("editorPresence").get());
+  await assertSucceeds(
+    notePresenceRef.update({
+      isOnline: false,
+      lastCommandPrefix: "Spec decision:",
+      lastHeartbeatMs: 1730000550000,
+      updatedAt: updatedTime,
+    })
+  );
+
+  // Reject unauthenticated, cross-user, shadow key, and immutable createdAt tampering
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("editorPresence").doc("SAMSUNG_SM_N981U").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("editorPresence").doc("SAMSUNG_SM_N981U").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("editorPresence").get());
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("editorPresence").doc("GENERAL_ANDROID").set({
+      ...buildValidEditorPresencePayload(ALICE_UID, "GENERAL_ANDROID", "", null, createdTime, createdTime),
+      extraShadow: true,
+    })
+  );
+  await assertFails(
+    notePresenceRef.update({
+      createdAt: new Date(Date.now() - 100),
+      updatedAt: updatedTime,
+    })
+  );
+
+  // 2. Personal AgentTasks lifecycle: must start PENDING, allow STAGED -> APPLIED, then lock terminal status
+  const taskRef = aliceDb.collection("users").doc(ALICE_UID).collection("agentTasks").doc("task_fault_01");
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("agentTasks").doc("task_bad_status").set({
+      ...buildValidAgentTaskPayload(ALICE_UID, "task_bad_status", "", null, createdTime, createdTime),
+      status: "APPLIED",
+    })
+  );
+  await assertSucceeds(taskRef.set(buildValidAgentTaskPayload(ALICE_UID, "task_fault_01", "", null, createdTime, createdTime)));
+  await assertSucceeds(taskRef.get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("agentTasks").where("status", "==", "PENDING").get());
+
+  await assertSucceeds(
+    taskRef.update({
+      status: "STAGED",
+      documentId: "doc_arch_01",
+      blockId: "blk_99",
+      resultMessage: "Staged in stagedAgentProposal",
+      updatedAt: updatedTime,
+    })
+  );
+  await assertSucceeds(
+    taskRef.update({
+      status: "APPLIED",
+      resultMessage: "Applied by Obsidian Quill",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  // Once terminal (APPLIED), further mutations must fail
+  await assertFails(
+    taskRef.update({
+      status: "PENDING",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Cross-user & future timestamp denial on agentTasks
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("agentTasks").doc("task_fault_01").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("agentTasks").get());
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("agentTasks").doc("task_future").set(
+      buildValidAgentTaskPayload(ALICE_UID, "task_future", "", null, new Date(Date.now() + 60000), new Date(Date.now() + 60000))
+    )
+  );
+
+  await assertSucceeds(taskRef.delete());
+  await assertSucceeds(tabPresenceRef.delete());
+  await assertSucceeds(notePresenceRef.delete());
+});
+
+test("Shared Workspace Mesh: enforces memberUids isolation on /sharedWorkspaces/{workspaceId}, editorPresence, and agentTasks", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const malloryDb = testEnv.authenticatedContext("mallory_999").firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const workspaceId = "ws_workbench_01";
+  const createdTime = new Date(Date.now() - 3000);
+  const updatedTime = new Date(Date.now() - 500);
+  const members = [ALICE_UID, BOB_UID];
+
+  // 1. Alice creates shared workspace with Bob as co-member
+  const wsRef = aliceDb.collection("sharedWorkspaces").doc(workspaceId);
+  await assertSucceeds(
+    wsRef.set({
+      workspaceId,
+      ownerUid: ALICE_UID,
+      title: "Three-App Hardware Mesh",
+      memberUids: members,
+      createdAt: createdTime,
+      updatedAt: createdTime,
+    })
+  );
+  await assertSucceeds(bobDb.collection("sharedWorkspaces").doc(workspaceId).get());
+  await assertSucceeds(
+    bobDb.collection("sharedWorkspaces").where("memberUids", "array-contains", BOB_UID).get()
+  );
+  // Collaborator self-join requires lookup by exact workspaceId, while collection list remains member-gated
+  await assertSucceeds(malloryDb.collection("sharedWorkspaces").doc(workspaceId).get());
+  await assertFails(malloryDb.collection("sharedWorkspaces").get());
+  await assertFails(malloryDb.collection("sharedWorkspaces").where("memberUids", "array-contains", ALICE_UID).get());
+  await assertFails(unauthDb.collection("sharedWorkspaces").doc(workspaceId).get());
+
+  // Non-member cannot spoof membership inside subcollection docs because parent memberUids check blocks them
+  await assertFails(
+    malloryDb.collection("sharedWorkspaces").doc(workspaceId).collection("editorPresence").doc("GENERAL_ANDROID").set(
+      buildValidEditorPresencePayload("mallory_999", "GENERAL_ANDROID", workspaceId, [ALICE_UID, BOB_UID, "mallory_999"], createdTime, createdTime)
+    )
+  );
+  await assertFails(
+    malloryDb.collection("sharedWorkspaces").doc(workspaceId).collection("agentTasks").doc("task_spoof_ws").set(
+      buildValidAgentTaskPayload("mallory_999", "task_spoof_ws", workspaceId, [ALICE_UID, BOB_UID, "mallory_999"], createdTime, createdTime)
+    )
+  );
+
+  // 2. Shared EditorPresence (Alice publishes Note 20 CAPTURE_NODE; Bob lists & reads)
+  const presenceRef = aliceDb.collection("sharedWorkspaces").doc(workspaceId).collection("editorPresence").doc("SAMSUNG_SM_N981U");
+  await assertSucceeds(
+    presenceRef.set(buildValidEditorPresencePayload(ALICE_UID, "SAMSUNG_SM_N981U", workspaceId, members, createdTime, createdTime))
+  );
+  await assertSucceeds(
+    bobDb.collection("sharedWorkspaces").doc(workspaceId).collection("editorPresence")
+      .where("memberUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(
+    malloryDb.collection("sharedWorkspaces").doc(workspaceId).collection("editorPresence").doc("SAMSUNG_SM_N981U").get()
+  );
+
+  // Reject missing memberUids on shared workspace path
+  await assertFails(
+    aliceDb.collection("sharedWorkspaces").doc(workspaceId).collection("editorPresence").doc("LENOVO_TB336FU").set(
+      buildValidEditorPresencePayload(ALICE_UID, "LENOVO_TB336FU", workspaceId, null, createdTime, createdTime)
+    )
+  );
+
+  // 3. Shared AgentTask: Alice enqueues PENDING task, Bob (co-member EDITOR_NODE) claims & stages it; Mallory denied
+  const sharedTaskRef = aliceDb.collection("sharedWorkspaces").doc(workspaceId).collection("agentTasks").doc("task_ws_01");
+  await assertSucceeds(
+    sharedTaskRef.set(buildValidAgentTaskPayload(ALICE_UID, "task_ws_01", workspaceId, members, createdTime, createdTime))
+  );
+  await assertSucceeds(
+    bobDb.collection("sharedWorkspaces").doc(workspaceId).collection("agentTasks")
+      .where("memberUids", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("sharedWorkspaces").doc(workspaceId).collection("agentTasks").doc("task_ws_01").update({
+      status: "STAGED",
+      documentId: "doc_shared_7",
+      blockId: "blk_14",
+      resultMessage: "Staged on IdeaTab Obsidian Quill",
+      updatedAt: updatedTime,
+    })
+  );
+  await assertFails(
+    malloryDb.collection("sharedWorkspaces").doc(workspaceId).collection("agentTasks").doc("task_ws_01").get()
+  );
+  await assertFails(
+    malloryDb.collection("sharedWorkspaces").doc(workspaceId).collection("agentTasks").doc("task_ws_01").update({
+      status: "REJECTED",
+      updatedAt: updatedTime,
+    })
+  );
+  // Bob cannot delete Alice's task, but Alice (author/owner) can
+  await assertFails(bobDb.collection("sharedWorkspaces").doc(workspaceId).collection("agentTasks").doc("task_ws_01").delete());
+  await assertSucceeds(sharedTaskRef.delete());
+  await assertSucceeds(presenceRef.delete());
+  await assertSucceeds(wsRef.delete());
+});
+
+test("Shared Workspace Self-Join & Gemi Up 5-Device Compatibility: supports collaborator self-join and AMAZON_FIRE_HD_10_11TH / ANBERNIC_RG353V", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext("carol_789").firestore();
+  const workspaceId = "ws_join_mesh_02";
+  const createdTime = new Date(Date.now() - 4000);
+  const updatedTime = new Date(Date.now() - 1000);
+
+  // 1. Alice creates workspace with only herself
+  const wsRef = aliceDb.collection("sharedWorkspaces").doc(workspaceId);
+  await assertSucceeds(
+    wsRef.set({
+      workspaceId,
+      ownerUid: ALICE_UID,
+      title: "Gemi Up + Wake Mesh",
+      memberUids: [ALICE_UID],
+      createdAt: createdTime,
+      updatedAt: createdTime,
+    })
+  );
+
+  // 2. Bob fails if trying to hijack title or inject another UID on join
+  await assertFails(
+    bobDb.collection("sharedWorkspaces").doc(workspaceId).update({
+      title: "Hijacked Workspace",
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: updatedTime,
+    })
+  );
+  await assertFails(
+    bobDb.collection("sharedWorkspaces").doc(workspaceId).update({
+      memberUids: [ALICE_UID, BOB_UID, "carol_789"],
+      updatedAt: updatedTime,
+    })
+  );
+
+  // 3. Bob validly self-joins by appending only his UID, then publishes Gemi Up hardware keys
+  await assertSucceeds(
+    bobDb.collection("sharedWorkspaces").doc(workspaceId).update({
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: updatedTime,
+    })
+  );
+  // Carol cannot bypass parent membership before self-joining
+  await assertFails(
+    carolDb.collection("sharedWorkspaces").doc(workspaceId).collection("editorPresence").doc("ANBERNIC_RG353V").set(
+      buildValidEditorPresencePayload("carol_789", "ANBERNIC_RG353V", workspaceId, [ALICE_UID, BOB_UID, "carol_789"], createdTime, updatedTime)
+    )
+  );
+  // Once Bob is a parent member, Bob can publish Fire HD 10 / RG353V presence and tasks
+  const joinedMembers = [ALICE_UID, BOB_UID];
+  await assertSucceeds(
+    bobDb.collection("sharedWorkspaces").doc(workspaceId).collection("editorPresence").doc("AMAZON_FIRE_HD_10_11TH").set(
+      buildValidEditorPresencePayload(BOB_UID, "AMAZON_FIRE_HD_10_11TH", workspaceId, joinedMembers, createdTime, updatedTime)
+    )
+  );
+  await assertSucceeds(
+    bobDb.collection("sharedWorkspaces").doc(workspaceId).collection("agentTasks").doc("task_fire_01").set({
+      ...buildValidAgentTaskPayload(BOB_UID, "task_fire_01", workspaceId, joinedMembers, createdTime, updatedTime),
+      hardwareKey: "ANBERNIC_RG353V",
+    })
+  );
+
+  // 4. Alice can write personal DeviceProfileDoc & E2eeClipboardDoc with AMAZON_FIRE_HD_10_11TH & ANBERNIC_RG353V
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("device_profiles").doc("AMAZON_FIRE_HD_10_11TH").set(
+      buildValidDeviceProfilePayload(ALICE_UID, "AMAZON_FIRE_HD_10_11TH", updatedTime)
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("e2ee_clipboard").doc("clip_rg353v_01").set({
+      ...buildValidClipboardPayload(ALICE_UID, "clip_rg353v_01", createdTime, updatedTime),
+      sourceHardwareKey: "ANBERNIC_RG353V",
+    })
+  );
+});
+
 
 
 

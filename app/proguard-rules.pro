@@ -26,24 +26,36 @@
 # 2. Application Data Models, Room Entities, DAOs & Firestore POJOs
 # ==============================================================================
 # Keep all application data models, Room entities, and enums
+-keep class com.example.data.** { *; }
 -keep class com.example.data.model.** { *; }
 -keep class com.example.data.firebase.** { *; }
--keep class com.example.data.dao.** { *; }
--keep class com.example.data.db.** { *; }
 
 # Keep Adventure Game & Presence models, entities, and DAOs
 -keep class com.example.game.** { *; }
 
+# Keep Hardware Mesh IPC contracts, envelopes, ACK receivers, and Cloud Sync models
+-keep class com.example.mesh.** { *; }
+
 # Keep AI, Bridge, Cache, Coupler, Heartbeat, Importer, Media, Reminder, Voice & Workspace data structures
 -keep class com.example.ai.** { *; }
 -keep class com.example.bridge.** { *; }
+-keep class com.example.briefing.** { *; }
 -keep class com.example.cache.** { *; }
+-keep class com.example.continuity.** { *; }
 -keep class com.example.coupler.** { *; }
 -keep class com.example.heartbeat.** { *; }
 -keep class com.example.importer.** { *; }
+-keep class com.example.live.** { *; }
 -keep class com.example.media.** { *; }
+-keep class com.example.navigation.** { *; }
 -keep class com.example.reminder.** { *; }
+-keep class com.example.screenshot.** { *; }
+-keep class com.example.stylus.** { *; }
+-keep class com.example.sync.** { *; }
 -keep class com.example.voice.** { *; }
+-keep class com.example.widget.** { *; }
+-keep class com.example.workbench.** { *; }
+-keep class com.example.ui.workbench.** { *; }
 -keep class com.example.workspace.** { *; }
 -keep class com.example.analytics.** { *; }
 -keep class com.example.haptics.** { *; }
@@ -54,9 +66,7 @@
 -keep class com.example.nexus.** { *; }
 -keep class com.example.security.** { *; }
 -keep class com.example.ui.theme.** { *; }
--keep class com.example.ui.components.DiagnosticsUnifiedLogExporter** { *; }
--keep class com.example.util.VoiceCrashlyticsMonitor** { *; }
--keep class com.example.util.StudioStorageLogHelper** { *; }
+-keep class com.example.util.** { *; }
 
 # Keep Android Services, BroadcastReceivers, and WorkManager Workers
 -keep public class * extends android.app.Service
@@ -94,7 +104,10 @@
     @com.google.firebase.firestore.ServerTimestamp <methods>;
 }
 -keep class com.google.firebase.** { *; }
+-keep class com.google.firebase.ai.** { *; }
+-keep class com.google.ai.** { *; }
 -dontwarn com.google.firebase.**
+-dontwarn com.google.ai.**
 
 # ==============================================================================
 # 5. Google API Client & Google Workspace (Drive v3 / Docs v1) Rules
@@ -128,6 +141,7 @@
 # ==============================================================================
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
 
+-keep class kotlinx.serialization.** { *; }
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
 }

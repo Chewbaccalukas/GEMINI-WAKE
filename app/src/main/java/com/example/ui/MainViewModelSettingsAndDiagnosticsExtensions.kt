@@ -735,7 +735,54 @@ internal fun MainViewModel.completeVoiceNavigationMutexResume(committedRoute: St
  * and transient-guarded external URL commands via [voiceCommandDispatcher].
  * Returns true if a dedicated voice command was handled, or false if the transcript should be sent as a prompt.
  */
+fun MainViewModel.tryExecuteHardwareMeshVoiceCommand(
+    rawTranscript: String,
+    targetChatId: Long? = _currentChatId.value
+): Boolean {
+    val activeWakePhrases = (
+        allChats.value.mapNotNull { it.wakeWord.takeIf { w -> w.isNotBlank() } } +
+            wakeWordManager.getActiveChats().mapNotNull { it.wakeWord.takeIf { w -> w.isNotBlank() } } +
+            allWakeWords.value.filter { it.isEnabled }.map { it.phrase }
+        ).distinct()
+    val strippedTranscript = com.example.voice.VoiceCommandDispatcher.stripLeadingWakeWordPrefix(
+        rawTranscript = rawTranscript,
+        customWakeWords = activeWakePhrases
+    ).ifBlank { rawTranscript }
+    val match = com.example.mesh.MeshCommandDispatcher.tryParseVoiceCommand(strippedTranscript)
+        ?: com.example.mesh.MeshCommandDispatcher.tryParseVoiceCommand(rawTranscript)
+        ?: return false
+
+    val appCtx = getApplication<android.app.Application>()
+    com.example.voice.AudioCommandSanitizer.playVoiceCommandHaptic(
+        appCtx,
+        "Mesh: ${match.matchedPrefix}"
+    )
+    val outcome = com.example.mesh.MeshCommandDispatcher.dispatchMatchedVoiceCommand(
+        context = appCtx,
+        match = match,
+        activeChatId = targetChatId ?: _currentChatId.value
+    )
+    com.example.analytics.WakeAndCommandAnalyticsManager.recordCommandExecution(
+        context = appCtx,
+        commandText = rawTranscript,
+        actionSummary = "Mesh ${match.commandType.name}: ${match.matchedPrefix}",
+        routeOrTarget = "mesh/${match.commandType.name}",
+        matchedWakePhrase = match.matchedPrefix,
+        success = true
+    )
+    wakeWordManager.setStatusMessage(outcome.confirmationMessage)
+    android.widget.Toast.makeText(appCtx, outcome.confirmationMessage, android.widget.Toast.LENGTH_SHORT).show()
+    if (_isAutoSpeakEnabled.value) {
+        speakMessage("${match.matchedPrefix.trimEnd(':')} staged for hardware mesh")
+    }
+    completeVoiceCommandAndRearm("hardware_mesh_command")
+    return true
+}
+
 fun MainViewModel.executeInChatVoiceActionCommand(rawTranscript: String, targetChatId: Long? = _currentChatId.value): Boolean {
+    if (tryExecuteHardwareMeshVoiceCommand(rawTranscript, targetChatId)) {
+        return true
+    }
     val routerAction = com.example.voice.VoiceActionCommandRouter.parseCommand(rawTranscript)
     if (routerAction is com.example.voice.VoiceActionCommandAction.VoiceGestureTrigger) {
         val shortcut = routerAction.shortcut

@@ -20,6 +20,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -838,6 +839,7 @@ class MainActivity : FragmentActivity() {
 
                                                     if (isFirstFrameRendered && (currentScreen is Screen.Home || currentScreen is Screen.Chat)) {
                                                         val railEdgeScope = rememberCoroutineScope()
+                                                        val isCleanModeEnabledNow by viewModel.cleanMainScreenModeEnabled.collectAsStateWithLifecycle()
                                                         val nexusPostureNow by nexusWorkspaceViewModel.posture.collectAsStateWithLifecycle()
                                                         val nexusTabVisNow by nexusWorkspaceViewModel.isTabVisible.collectAsStateWithLifecycle()
                                                         val nexusPendingSync by nexusWorkspaceViewModel.pendingSyncCount.collectAsStateWithLifecycle()
@@ -853,19 +855,23 @@ class MainActivity : FragmentActivity() {
                                                             }
                                                         }
 
-                                                        com.example.nexus.ui.NexusQuickAccessBarHost(
-                                                            mainViewModel = viewModel,
-                                                            nexusViewModel = nexusWorkspaceViewModel,
-                                                            currentScreen = currentScreen,
-                                                            effectiveTheme = effectiveTheme
-                                                        )
-                                                        if (!showIdeaTabSplitPane) {
-                                                            com.example.nexus.ui.NexusWorkspaceOverlay(
-                                                                nexusViewModel = nexusWorkspaceViewModel,
-                                                                speechCoordinator = viewModel.speechRecognitionCoordinator,
+                                                        if (!isCleanModeEnabledNow) {
+                                                            com.example.nexus.ui.NexusQuickAccessBarHost(
                                                                 mainViewModel = viewModel,
-                                                                renderCollapsedEdgePill = false
+                                                                nexusViewModel = nexusWorkspaceViewModel,
+                                                                currentScreen = currentScreen,
+                                                                effectiveTheme = effectiveTheme
                                                             )
+                                                        }
+                                                        if (!showIdeaTabSplitPane) {
+                                                            if (!isCleanModeEnabledNow) {
+                                                                com.example.nexus.ui.NexusWorkspaceOverlay(
+                                                                    nexusViewModel = nexusWorkspaceViewModel,
+                                                                    speechCoordinator = viewModel.speechRecognitionCoordinator,
+                                                                    mainViewModel = viewModel,
+                                                                    renderCollapsedEdgePill = false
+                                                                )
+                                                            }
                                                             com.example.ui.components.UnifiedDockableEdgeRailHost(
                                                                 pendingSyncCount = nexusPendingSync,
                                                                 pinnedTurnsCount = railPinnedCount,
@@ -887,6 +893,9 @@ class MainActivity : FragmentActivity() {
                                                                                     com.example.nexus.ui.NexusOverlayPosture.MINIMIZED_PILL
                                                                                 )
                                                                             }
+                                                                        }
+                                                                        com.example.util.EdgeTabActionType.WORKBENCH -> {
+                                                                            com.example.ui.workbench.WorkbenchOverlayController.openHubSheet()
                                                                         }
                                                                         com.example.util.EdgeTabActionType.CATEGORIES -> {
                                                                             com.example.ui.components.GlobalDrawerController.requestToggleCategoriesPanel()
@@ -946,22 +955,6 @@ class MainActivity : FragmentActivity() {
                                                                     }
                                                                 },
                                                                 testTagPrefix = "global"
-                                                            )
-                                                        }
-                                                        androidx.compose.material3.SmallFloatingActionButton(
-                                                            onClick = { com.example.ui.workbench.WorkbenchOverlayController.openHubSheet() },
-                                                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                            modifier = Modifier
-                                                                .align(Alignment.BottomEnd)
-                                                                .navigationBarsPadding()
-                                                                .padding(end = 14.dp, bottom = 92.dp)
-                                                                .minimumInteractiveComponentSize()
-                                                                .testTag("workbench_hub_fab_pill")
-                                                        ) {
-                                                            androidx.compose.material3.Icon(
-                                                                imageVector = Icons.Default.Workspaces,
-                                                                contentDescription = "Open Workbench 5-Pillar Hub"
                                                             )
                                                         }
                                                     }
@@ -1733,7 +1726,35 @@ class MainActivity : FragmentActivity() {
             val dataUri = intent.data
             if (dataUri != null) {
                 val scheme = dataUri.scheme?.lowercase()
-                if (scheme == "http" || scheme == "https") {
+                if (com.example.mesh.MeshContracts.isSupportedMeshDeepLinkScheme(scheme) &&
+                    dataUri.host.equals(com.example.mesh.MeshContracts.HOST_MESH, ignoreCase = true)
+                ) {
+                    val meshEnvelope = com.example.mesh.MeshCommandDispatcher.handleIncomingMeshDeepLinkIntent(this, intent)
+                    val wsFromInvite = meshEnvelope?.workspaceId?.trim().orEmpty()
+                    if (wsFromInvite.isNotBlank()) {
+                        com.example.mesh.MeshPreferencesStore.setActiveWorkspaceId(this, wsFromInvite)
+                        lifecycleScope.launch {
+                            com.example.mesh.MeshCloudSyncRepository.publishCaptureNodePresence(
+                                context = applicationContext,
+                                isOnline = true,
+                                lastCommandPrefix = "Workspace Join",
+                                workspaceIdOverride = wsFromInvite
+                            )
+                        }
+                    }
+                    val targetChat = meshEnvelope?.chatId
+                    if (targetChat != null && targetChat > 0L) {
+                        viewModel.openChat(targetChat)
+                    } else {
+                        viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
+                        viewModel.navigateToScreen(Screen.Settings)
+                    }
+                    Toast.makeText(
+                        this,
+                        "Hardware Mesh handoff: ${meshEnvelope?.title ?: "${scheme}://mesh"}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else if (scheme == "http" || scheme == "https") {
                     val urlString = dataUri.toString()
                     viewModel.recordIncomingExternalLink(urlString)
                     incomingExternalWebUrl.value = urlString
@@ -2447,16 +2468,7 @@ fun MainApp(
     }
 
     fun launchRequiredPermissionsRequest() {
-        val permsToRequest = mutableListOf(
-            Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.CAMERA,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        requiredPermissionsLauncher.launch(permsToRequest.toTypedArray())
+        requiredPermissionsLauncher.launch(com.example.voice.PermissionGuard.buildStartupPermissionsArray())
     }
 
     fun handleResetPermissions() {
@@ -4005,6 +4017,10 @@ private fun MainGlobalDrawersAndAlertsLayer(
     val navigationGateState by viewModel.navigationGateState.collectAsStateWithLifecycle()
     val inAppVisualAlert by com.example.voice.AudioStateMediator.inAppVisualAlert.collectAsStateWithLifecycle()
     val audioDiscipline by com.example.voice.AudioStateMediator.disciplineState.collectAsStateWithLifecycle()
+    val cleanMainScreenModeEnabled by viewModel.cleanMainScreenModeEnabled.collectAsStateWithLifecycle()
+    val showOverlayStatusPills = !cleanMainScreenModeEnabled &&
+        currentScreen !is Screen.Settings &&
+        currentScreen !is Screen.HiddenSyncDiagnostics
 
     LaunchedEffect(adventureStateForOverlay.pendingOfflineSyncCount) {
         com.example.util.RoomFirestoreSyncStatusMonitor.updateAdventurePendingCount(
@@ -4023,7 +4039,7 @@ private fun MainGlobalDrawersAndAlertsLayer(
             isOfflineLocalOnlyMode = offlineQuestQueueingEnabled,
             pendingQueuedCount = adventureStateForOverlay.pendingOfflineSyncCount,
             onToggleSyncMode = { viewModel.toggleOfflineQuestQueueingMode() },
-            visible = true,
+            visible = showOverlayStatusPills,
             activityState = overlayVoiceActivityState,
             gateState = navigationGateState,
             onToggleActivityListening = { viewModel.toggleActivityListeningPauseResume() },
@@ -4046,7 +4062,7 @@ private fun MainGlobalDrawersAndAlertsLayer(
                 viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.DIAGNOSTICS)
                 onNavigate(Screen.Settings)
             },
-            visible = true
+            visible = showOverlayStatusPills
         )
 
         androidx.compose.foundation.layout.Column(

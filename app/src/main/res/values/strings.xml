@@ -947,4 +947,20 @@
     <string name="pdf_workbench_preset_this_page">This Page (%1$d)</string>
     <string name="pdf_workbench_preset_all_pages">All (1–%1$d)</string>
     <string name="pdf_workbench_open_split_button">Open &amp; Split PDF</string>
+
+    <!-- Three-App Hardware Mesh (CAPTURE_NODE) -->
+    <string name="mesh_diag_card_title">Hardware Mesh &amp; Workspace IPC</string>
+    <string name="mesh_diag_card_subtitle">CAPTURE_NODE voice dispatcher across Gemi Wake, Tellinor &amp; Obsidian Quill</string>
+    <string name="mesh_diag_badge_capture_node">CAPTURE_NODE</string>
+    <string name="mesh_diag_workspace_id_label">Shared Workspace ID (blank = Personal)</string>
+    <string name="mesh_diag_save_workspace_button">Save ID</string>
+    <string name="mesh_diag_clear_workspace_button">Personal</string>
+    <string name="mesh_diag_cloud_fallback_title">Cloud AgentTasks Fallback</string>
+    <string name="mesh_diag_cloud_fallback_subtitle">Mirror envelopes to Firestore agentTasks for offline or cross-device routing</string>
+    <string name="mesh_diag_publish_heartbeat_button">Publish Heartbeat</string>
+    <string name="mesh_diag_send_ping_button">Test Mesh Ping</string>
+    <string name="mesh_diag_open_quill_deeplink_button">Open obsidianquill://mesh</string>
+    <string name="mesh_diag_test_spillover_button">Test &gt;64 KB Spillover</string>
+    <string name="mesh_diag_copy_workspace_id_button">Copy Workspace ID</string>
+    <string name="mesh_diag_copy_invite_link_button">Copy Invite Link</string>
 </resources>

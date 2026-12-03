@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -70,6 +71,7 @@ import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Workspaces
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -305,7 +307,8 @@ fun HomeScreen(
     miniAudioState: com.example.ui.components.MiniAudioPlayerUiState = com.example.ui.components.MiniAudioPlayerUiState(),
     onToggleMiniAudioPlayPause: () -> Unit = {},
     onStopAndDismissMiniAudio: () -> Unit = {},
-    renderCategoryCollapsedEdgePill: Boolean = true
+    renderCategoryCollapsedEdgePill: Boolean = true,
+    onOpenWorkbenchHub: () -> Unit = { com.example.ui.workbench.WorkbenchOverlayController.openHubSheet() }
 ) {
     val context = LocalContext.current
     val globalGeminiModelTier by com.example.util.AppSettingsManager.geminiModelTier.collectAsState()
@@ -640,6 +643,7 @@ fun HomeScreen(
             }
     ) {
     val isCompactLandscape = com.example.ui.components.isCompactPhoneLandscape(maxWidth, maxHeight)
+    val isCompactPhoneWidth = maxWidth < 600.dp
 
     val homeSecondaryControlsBlock: @Composable () -> Unit = {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -857,16 +861,22 @@ fun HomeScreen(
                                             },
                                             maxLines = 1
                                         )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Icon(
-                                            imageVector = Icons.Default.Clear,
-                                            contentDescription = "Remove $recentTerm from recent searches",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        Spacer(modifier = Modifier.width(2.dp))
+                                        Box(
+                                            contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .size(14.dp)
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                .minimumInteractiveComponentSize()
                                                 .clickable { onDeleteSearchHistoryQuery(recentTerm) }
                                                 .testTag("delete_search_history_chip_${recentTerm.lowercase().replace(" ", "_")}")
-                                        )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Clear,
+                                                contentDescription = "Remove $recentTerm from recent searches",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -874,7 +884,10 @@ fun HomeScreen(
                                 TextButton(
                                     onClick = onClearSearchHistory,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier.testTag("clear_all_search_history_button")
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("clear_all_search_history_button")
                                 ) {
                                     Text(
                                         text = "Clear",
@@ -1032,7 +1045,9 @@ fun HomeScreen(
                             }
                         }
 
-                        com.example.ui.components.TopBarClockTrackerDrawerButton()
+                        if (!isCompactPhoneWidth) {
+                            com.example.ui.components.TopBarClockTrackerDrawerButton()
+                        }
 
                         val settingsHaptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                         Box(
@@ -1061,23 +1076,31 @@ fun HomeScreen(
                             )
                         }
 
-                        // Clean Mode Toggle Button (Always visible >= 48.dp)
-                        IconButton(
-                            onClick = { onToggleCleanMode(!cleanMainScreenModeEnabled) },
-                            modifier = Modifier.size(48.dp).testTag("clean_mode_toggle_button")
-                        ) {
-                            Icon(
-                                imageVector = if (cleanMainScreenModeEnabled) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "Toggle main screen UI overlays",
-                                tint = if (cleanMainScreenModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        if (!isCompactPhoneWidth) {
+                            // Clean Mode Toggle Button (Inline on >= 600dp tablets; overflow menu on < 600dp phones)
+                            IconButton(
+                                onClick = { onToggleCleanMode(!cleanMainScreenModeEnabled) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("clean_mode_toggle_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (cleanMainScreenModeEnabled) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "Toggle main screen UI overlays",
+                                    tint = if (cleanMainScreenModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
 
                         // Top-Bar 3-Dot Overflow Drop-Down Menu
                         Box {
                             IconButton(
                                 onClick = { showOverflowMenu = true },
-                                modifier = Modifier.testTag("home_overflow_menu_button")
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("home_overflow_menu_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MoreVert,
@@ -1093,6 +1116,70 @@ fun HomeScreen(
                                     cornerRadius = 12.dp
                                 )
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Workbench 5-Pillar Hub") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Workspaces,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("home_menu_workbench_hub"),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenWorkbenchHub()
+                                    }
+                                )
+                                if (isCompactPhoneWidth) {
+                                    DropdownMenuItem(
+                                        text = { Text("Clocks & Trackers Drawer") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.AccessTime,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("home_menu_clock_tracker_drawer"),
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            com.example.ui.components.GlobalDrawerController.openRightQuickActionDrawer()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (cleanMainScreenModeEnabled) {
+                                                    "Show Overlays (Exit Clean Mode)"
+                                                } else {
+                                                    "Clean Mode (Hide Overlays)"
+                                                }
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (cleanMainScreenModeEnabled) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("clean_mode_toggle_button"),
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onToggleCleanMode(!cleanMainScreenModeEnabled)
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Diagnostic Log") },
                                     leadingIcon = {

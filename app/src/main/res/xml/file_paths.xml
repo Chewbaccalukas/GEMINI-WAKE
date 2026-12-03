@@ -3,4 +3,5 @@
     <cache-path name="shared_exports" path="exports/" />
     <cache-path name="cache" path="." />
     <files-path name="files" path="." />
+    <files-path name="mesh_handoff" path="mesh_handoff/" />
 </paths>

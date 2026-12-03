@@ -159,8 +159,8 @@ class VoiceGestureFeatureTest {
     @Test
     fun testVersionCodeAndRoomVersionInvariants() {
 
-        assertEquals(59, com.example.BuildConfig.VERSION_CODE)
-        assertEquals("58.1", com.example.BuildConfig.VERSION_NAME)
+        assertEquals(73, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("73.0", com.example.BuildConfig.VERSION_NAME)
         val memDb = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.db.AppDatabase::class.java)
             .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
             .build()

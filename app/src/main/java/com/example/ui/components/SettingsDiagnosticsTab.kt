@@ -337,9 +337,16 @@ fun SettingsDiagnosticsTabContent(
         query = globalSearchQuery,
         selectedCategory = selectedCategory
     )
+    val showHardwareMeshCard = SettingsSearchMatcher.matchesDiagnosticsCard(
+        cardTitleAndKeywords = "hardware mesh workspace ipc capture_node obsidian quill tellinor agentTasks editorPresence log fault spec decision stage proposal uri spillover",
+        cardCategories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.UI_DISPLAY),
+        query = globalSearchQuery,
+        selectedCategory = selectedCategory
+    )
     val anyDiagnosticsCardVisible = showBridge60mDashboardCard ||
         showPacketFlowCard ||
         showPlayStoreCard ||
+        showHardwareMeshCard ||
         showVoicePackSyncCard ||
         showCommandHistory20Card ||
         showCrashlyticsCard ||
@@ -534,6 +541,12 @@ fun SettingsDiagnosticsTabContent(
         if (showPacketFlowCard) {
             item(key = "diagnostics_animated_packet_flow_card") {
                 AnimatedBridgeFirestorePacketFlowCard()
+            }
+        }
+
+        if (showHardwareMeshCard) {
+            item(key = "diagnostics_hardware_mesh_card") {
+                HardwareMeshDiagnosticsCard()
             }
         }
 

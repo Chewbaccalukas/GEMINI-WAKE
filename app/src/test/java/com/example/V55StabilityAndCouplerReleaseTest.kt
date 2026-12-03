@@ -96,8 +96,8 @@ class V55StabilityAndCouplerReleaseTest {
     @Test
     fun versionBump_isV55_andRoomSchemaRemainsV29() {
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
-        assertEquals(59, BuildConfig.VERSION_CODE)
-        assertEquals("58.1", BuildConfig.VERSION_NAME)
+        assertEquals(73, BuildConfig.VERSION_CODE)
+        assertEquals("73.0", BuildConfig.VERSION_NAME)
 
         val memDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()

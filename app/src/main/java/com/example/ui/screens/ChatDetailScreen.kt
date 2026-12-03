@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,10 +46,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -81,10 +85,13 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Workspaces
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.foundation.Image
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import android.graphics.BitmapFactory
 import com.example.voice.HandsFreeVoiceState
 import androidx.compose.material3.Button
@@ -501,8 +508,10 @@ fun ChatDetailScreen(
     var selectedChatCategoryFilter by remember(chat.id, chatCategory) { mutableStateOf<String?>(chatCategory) }
     var isInputFloating by remember(chat.id) { mutableStateOf(false) }
     var isFloatingCollapsedToDot by remember(chat.id) { mutableStateOf(false) }
-    var floatingOffsetX by remember(chat.id) { mutableStateOf(24f) }
-    var floatingOffsetY by remember(chat.id) { mutableStateOf(160f) }
+    var floatingAnchorX by remember(chat.id) { mutableStateOf(0.08f) }
+    var floatingAnchorY by remember(chat.id) { mutableStateOf(0.68f) }
+    var floatingContainerWidthPx by remember(chat.id) { mutableIntStateOf(0) }
+    var floatingContainerHeightPx by remember(chat.id) { mutableIntStateOf(0) }
     var isComposerInputFocused by remember(chat.id) { mutableStateOf(false) }
     val composerFocusRequester = remember(chat.id) { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -1608,6 +1617,15 @@ fun ChatDetailScreen(
                                 },
                                 modifier = Modifier.testTag("top_bar_clock_tracker_drawer_button")
                             )
+                            DropdownMenuItem(
+                                text = { Text("Workbench 5-Pillar Hub") },
+                                leadingIcon = { Icon(Icons.Default.Workspaces, contentDescription = null) },
+                                onClick = {
+                                    showHeaderOverflowMenu = false
+                                    com.example.ui.workbench.WorkbenchOverlayController.openHubSheet()
+                                },
+                                modifier = Modifier.testTag("chat_overflow_workbench_hub_item")
+                            )
                         }
                     }
                 },
@@ -2395,7 +2413,9 @@ fun ChatDetailScreen(
                                     }
                                     IconButton(
                                         onClick = onDismissTriggerBanner,
-                                        modifier = Modifier.size(24.dp)
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .minimumInteractiveComponentSize()
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
@@ -2498,27 +2518,29 @@ fun ChatDetailScreen(
                                         IconButton(
                                             onClick = { onCompleteReminder(reminder.id) },
                                             modifier = Modifier
-                                                .size(28.dp)
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                .minimumInteractiveComponentSize()
                                                 .testTag("complete_reminder_${reminder.id}")
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Check,
                                                 contentDescription = "Complete reminder ${reminder.taskText}",
                                                 tint = Color(0xFF10B981),
-                                                modifier = Modifier.size(16.dp)
+                                                modifier = Modifier.size(18.dp)
                                             )
                                         }
                                         IconButton(
                                             onClick = { onDeleteReminder(reminder.id) },
                                             modifier = Modifier
-                                                .size(28.dp)
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                .minimumInteractiveComponentSize()
                                                 .testTag("delete_reminder_${reminder.id}")
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
                                                 contentDescription = "Delete reminder ${reminder.taskText}",
                                                 tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(15.dp)
+                                                modifier = Modifier.size(17.dp)
                                             )
                                         }
                                     }
@@ -2565,9 +2587,10 @@ fun ChatDetailScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         FilledTonalButton(
                             onClick = { onConfirmReminderCandidate(pendingReminderCandidate) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .height(32.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
                                 .testTag("confirm_chat_reminder_button")
                         ) {
                             Icon(
@@ -2584,7 +2607,8 @@ fun ChatDetailScreen(
                         IconButton(
                             onClick = onDismissReminderCandidate,
                             modifier = Modifier
-                                .size(28.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
                                 .testTag("dismiss_chat_reminder_button")
                         ) {
                             Icon(
@@ -2652,7 +2676,8 @@ fun ChatDetailScreen(
                         IconButton(
                             onClick = { onSpeakText(chat.greetingMessage) },
                             modifier = Modifier
-                                .size(32.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
                                 .testTag("speak_chat_greeting_button")
                         ) {
                             Icon(
@@ -2665,7 +2690,8 @@ fun ChatDetailScreen(
                         IconButton(
                             onClick = onEditChat,
                             modifier = Modifier
-                                .size(32.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
                                 .testTag("edit_chat_greeting_button")
                         ) {
                             Icon(
@@ -2782,7 +2808,9 @@ fun ChatDetailScreen(
                                     fallbackAdventureState = fallbackAdventureState.copy(isSaveSentinelAlertVisible = false)
                                 }
                             },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -3039,109 +3067,122 @@ fun ChatDetailScreen(
             }
 
             if (isInputFloating) {
-                FloatingMovableChatInput(
-                    inputText = inputText,
-                    onInputChange = { updated ->
-                        if (updated.text != inputText.text) {
-                            viewModel?.onComposerManualInputDuringDictation()
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .imePadding()
+                        .onSizeChanged { sz ->
+                            floatingContainerWidthPx = sz.width
+                            floatingContainerHeightPx = sz.height
                         }
-                        if (updated.text.length > 4000) {
-                            viewModel?.stagePastedText(updated.text)
-                            inputText = TextFieldValue("")
-                        } else {
-                            inputText = updated
-                        }
-                    },
-                    onSend = {
-                        val rawTyped = inputText.text.trim().ifBlank { draftSpokenText.trim() }
-                        val staged = viewModel?.stagedPastedText?.value
-                        val messageToSend = if (!staged.isNullOrBlank()) {
-                            if (rawTyped.isNotBlank()) "$rawTyped\n\n```\n$staged\n```" else staged
-                        } else {
-                            rawTyped
-                        }
-                        val hasMedia = attachedImageUri != null ||
-                            stagedAttachment != null ||
-                            (viewModel?.attachedMediaUris?.value?.isNotEmpty() == true)
-                        if ((messageToSend.isNotBlank() || hasMedia || isVoiceRecording) && !isSending && !isGenerating) {
-                            isSending = true
-                            inputText = TextFieldValue("")
-                            viewModel?.clearStagedPastedText()
-                            onSendMessage(messageToSend)
-                            isSending = false
-                        }
-                    },
-                    onStopDictationFromSilencePrompt = {
-                        val preserved = viewModel?.stopDictationFromSilencePrompt().orEmpty()
-                        if (preserved.isNotBlank() && inputText.text.isBlank()) {
-                            inputText = TextFieldValue(
-                                text = preserved,
-                                selection = androidx.compose.ui.text.TextRange(preserved.length)
-                            )
-                        }
-                    },
-                    onSendFromSilencePrompt = {
-                        val messageToSend = inputText.text.trim().ifBlank { draftSpokenText.trim() }
-                        if (viewModel != null) {
-                            inputText = TextFieldValue("")
-                            viewModel.sendDictationFromSilencePrompt(messageToSend)
-                        } else if (messageToSend.isNotBlank() && !isSending) {
-                            isSending = true
-                            inputText = TextFieldValue("")
-                            onSendMessage(messageToSend)
-                            isSending = false
-                        }
-                    },
-                    isGenerating = isGenerating,
-                    isSending = isSending,
-                    isStagingAttachment = effectiveIsStagingAttachment,
-                    attachmentStagingError = effectiveAttachmentStagingError,
-                    onDismissAttachmentStagingError = onDismissAttachmentStagingError,
-                    isCollapsedToDot = isFloatingCollapsedToDot,
-                    onToggleCollapseToDot = { isFloatingCollapsedToDot = !isFloatingCollapsedToDot },
-                    onDockToBottomBar = {
-                        isInputFloating = false
-                        isFloatingCollapsedToDot = false
-                    },
-                    offsetX = floatingOffsetX,
-                    offsetY = floatingOffsetY,
-                    onDragDelta = { dx, dy ->
-                        floatingOffsetX = (floatingOffsetX + dx).coerceAtLeast(0f)
-                        floatingOffsetY = (floatingOffsetY + dy).coerceAtLeast(0f)
-                    },
-                    accentColor = accentColor,
-                    networkState = networkState,
-                    onRefreshNetwork = onRefreshNetwork,
-                    stagedAttachment = stagedAttachment,
-                    onTakePhoto = onTakePhoto,
-                    onBrowseFiles = onBrowseFiles,
-                    isInChatDictationActive = isInChatDictationActive,
-                    viewModel = viewModel,
-                    onStartVoiceRecording = {
-                        if (viewModel != null) {
-                            viewModel.onUserTappedInChatMicButton()
-                        } else {
-                            onToggleInChatDictation()
-                        }
-                    },
-                    onToggleInChatDictation = {
-                        if (viewModel != null) {
-                            viewModel.onUserTappedInChatMicButton()
-                        } else {
-                            onToggleInChatDictation()
-                        }
-                    },
-                    onTextInputFocusChanged = { focused ->
-                        isComposerInputFocused = focused
-                        if (focused) {
-                            viewModel?.dismissInChatAcousticWarningBanner()
-                        }
-                        onTextInputFocusChanged(focused)
-                    },
-                    isWakeWordListening = isWakeWordListening || isHandsFreeActive,
-                    isSleepMode = isSleepMode,
-                    inputFocusRequester = composerFocusRequester
-                )
+                ) {
+                    FloatingMovableChatInput(
+                        inputText = inputText,
+                        onInputChange = { updated ->
+                            if (updated.text != inputText.text) {
+                                viewModel?.onComposerManualInputDuringDictation()
+                            }
+                            if (updated.text.length > 4000) {
+                                viewModel?.stagePastedText(updated.text)
+                                inputText = TextFieldValue("")
+                            } else {
+                                inputText = updated
+                            }
+                        },
+                        onSend = {
+                            val rawTyped = inputText.text.trim().ifBlank { draftSpokenText.trim() }
+                            val staged = viewModel?.stagedPastedText?.value
+                            val messageToSend = if (!staged.isNullOrBlank()) {
+                                if (rawTyped.isNotBlank()) "$rawTyped\n\n```\n$staged\n```" else staged
+                            } else {
+                                rawTyped
+                            }
+                            val hasMedia = attachedImageUri != null ||
+                                stagedAttachment != null ||
+                                (viewModel?.attachedMediaUris?.value?.isNotEmpty() == true)
+                            if ((messageToSend.isNotBlank() || hasMedia || isVoiceRecording) && !isSending && !isGenerating) {
+                                isSending = true
+                                inputText = TextFieldValue("")
+                                viewModel?.clearStagedPastedText()
+                                onSendMessage(messageToSend)
+                                isSending = false
+                            }
+                        },
+                        onStopDictationFromSilencePrompt = {
+                            val preserved = viewModel?.stopDictationFromSilencePrompt().orEmpty()
+                            if (preserved.isNotBlank() && inputText.text.isBlank()) {
+                                inputText = TextFieldValue(
+                                    text = preserved,
+                                    selection = androidx.compose.ui.text.TextRange(preserved.length)
+                                )
+                            }
+                        },
+                        onSendFromSilencePrompt = {
+                            val messageToSend = inputText.text.trim().ifBlank { draftSpokenText.trim() }
+                            if (viewModel != null) {
+                                inputText = TextFieldValue("")
+                                viewModel.sendDictationFromSilencePrompt(messageToSend)
+                            } else if (messageToSend.isNotBlank() && !isSending) {
+                                isSending = true
+                                inputText = TextFieldValue("")
+                                onSendMessage(messageToSend)
+                                isSending = false
+                            }
+                        },
+                        isGenerating = isGenerating,
+                        isSending = isSending,
+                        isStagingAttachment = effectiveIsStagingAttachment,
+                        attachmentStagingError = effectiveAttachmentStagingError,
+                        onDismissAttachmentStagingError = onDismissAttachmentStagingError,
+                        isCollapsedToDot = isFloatingCollapsedToDot,
+                        onToggleCollapseToDot = { isFloatingCollapsedToDot = !isFloatingCollapsedToDot },
+                        onDockToBottomBar = {
+                            isInputFloating = false
+                            isFloatingCollapsedToDot = false
+                        },
+                        normalizedAnchorX = floatingAnchorX,
+                        normalizedAnchorY = floatingAnchorY,
+                        containerWidthPx = floatingContainerWidthPx,
+                        containerHeightPx = floatingContainerHeightPx,
+                        onAnchorChange = { nextX, nextY ->
+                            floatingAnchorX = nextX.coerceIn(0f, 1f)
+                            floatingAnchorY = nextY.coerceIn(0f, 1f)
+                        },
+                        accentColor = accentColor,
+                        networkState = networkState,
+                        onRefreshNetwork = onRefreshNetwork,
+                        stagedAttachment = stagedAttachment,
+                        onTakePhoto = onTakePhoto,
+                        onBrowseFiles = onBrowseFiles,
+                        isInChatDictationActive = isInChatDictationActive,
+                        viewModel = viewModel,
+                        onStartVoiceRecording = {
+                            if (viewModel != null) {
+                                viewModel.onUserTappedInChatMicButton()
+                            } else {
+                                onToggleInChatDictation()
+                            }
+                        },
+                        onToggleInChatDictation = {
+                            if (viewModel != null) {
+                                viewModel.onUserTappedInChatMicButton()
+                            } else {
+                                onToggleInChatDictation()
+                            }
+                        },
+                        onTextInputFocusChanged = { focused ->
+                            isComposerInputFocused = focused
+                            if (focused) {
+                                viewModel?.dismissInChatAcousticWarningBanner()
+                            }
+                            onTextInputFocusChanged(focused)
+                        },
+                        isWakeWordListening = isWakeWordListening || isHandsFreeActive,
+                        isSleepMode = isSleepMode,
+                        inputFocusRequester = composerFocusRequester
+                    )
+                }
             }
 
             if (world3DState.isFloatingHudVisible) {

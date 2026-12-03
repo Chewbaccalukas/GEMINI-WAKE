@@ -28,6 +28,7 @@ enum class EdgeDockSide {
 
 enum class EdgeTabActionType(val defaultLabel: String) {
     NEXUS("Nexus"),
+    WORKBENCH("Workbench"),
     CATEGORIES("Categories"),
     IN_APP_BROWSER("Browser"),
     BOOKMARKS("Bookmarks"),
@@ -104,6 +105,7 @@ data class EdgeRailConfig(
     companion object {
         const val DEFAULT_RAIL_NORM_Y = 0.34f
         const val BUILTIN_NEXUS_ID = "builtin_nexus"
+        const val BUILTIN_WORKBENCH_ID = "builtin_workbench"
         const val BUILTIN_CATEGORIES_ID = "builtin_categories"
         const val BUILTIN_BROWSER_ID = "builtin_browser"
         const val BUILTIN_PINNED_ID = "builtin_pinned"
@@ -118,12 +120,20 @@ data class EdgeRailConfig(
                 createdAtMs = 1L
             ),
             CustomEdgeTabItem(
+                id = BUILTIN_WORKBENCH_ID,
+                label = "Workbench",
+                actionType = EdgeTabActionType.WORKBENCH,
+                isBuiltIn = true,
+                orderIndex = 1,
+                createdAtMs = 2L
+            ),
+            CustomEdgeTabItem(
                 id = BUILTIN_CATEGORIES_ID,
                 label = "Categories",
                 actionType = EdgeTabActionType.CATEGORIES,
                 isBuiltIn = true,
-                orderIndex = 1,
-                createdAtMs = 2L
+                orderIndex = 2,
+                createdAtMs = 3L
             ),
             CustomEdgeTabItem(
                 id = BUILTIN_BROWSER_ID,
@@ -131,16 +141,16 @@ data class EdgeRailConfig(
                 actionType = EdgeTabActionType.IN_APP_BROWSER,
                 targetValue = "https://www.google.com",
                 isBuiltIn = true,
-                orderIndex = 2,
-                createdAtMs = 3L
+                orderIndex = 3,
+                createdAtMs = 4L
             ),
             CustomEdgeTabItem(
                 id = BUILTIN_PINNED_ID,
                 label = "Pinned",
                 actionType = EdgeTabActionType.PINNED_TURNS,
                 isBuiltIn = true,
-                orderIndex = 3,
-                createdAtMs = 4L
+                orderIndex = 4,
+                createdAtMs = 5L
             )
         )
 

@@ -31,7 +31,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Workspaces
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -118,8 +121,8 @@ fun UnifiedDockableEdgeRailHost(
     pinnedTurnsCount: Int = 0,
     activeCategoryLabel: String = "All",
     onTriggerTabAction: (CustomEdgeTabItem) -> Unit,
-    topSafeMargin: Dp = 64.dp,
-    bottomSafeMargin: Dp = 84.dp,
+    topSafeMargin: Dp = 72.dp,
+    bottomSafeMargin: Dp = 96.dp,
     testTagPrefix: String = "global",
     modifier: Modifier = Modifier
 ) {
@@ -148,7 +151,10 @@ fun UnifiedDockableEdgeRailHost(
         val containerHeightPx = with(density) { maxHeight.roundToPx() }.coerceAtLeast(160)
         val topSafePx = with(density) { topSafeMargin.roundToPx() }
         val bottomSafePx = with(density) { bottomSafeMargin.roundToPx() }
-        val safeTabHeightPx = measuredHeightPx.coerceIn(48, (containerHeightPx * 0.65f).roundToInt().coerceAtLeast(48))
+        val maxExpandedHeightDp = with(density) {
+            (containerHeightPx - topSafePx - bottomSafePx).coerceAtLeast(160).toDp()
+        }
+        val safeTabHeightPx = measuredHeightPx.coerceIn(48, (containerHeightPx - topSafePx - bottomSafePx).coerceAtLeast(48))
         val minY = topSafePx.coerceAtLeast(0)
         val maxY = (containerHeightPx - bottomSafePx - safeTabHeightPx).coerceAtLeast(minY)
         val effectiveNormY = (if (isDraggingRail) liveNormY else config.normalizedY).coerceIn(0f, 1f)
@@ -263,6 +269,7 @@ fun UnifiedDockableEdgeRailHost(
                         shadowElevation = 6.dp,
                         modifier = Modifier
                             .widthIn(min = 56.dp, max = 92.dp)
+                            .heightIn(max = maxExpandedHeightDp)
                             .testTag("${testTagPrefix}_edge_rail_expanded")
                     ) {
                         Column(
@@ -317,54 +324,62 @@ fun UnifiedDockableEdgeRailHost(
 
                             HorizontalDivider(color = EdgeRailCyanAccent.copy(alpha = 0.2f))
 
-                            config.tabs.sortedBy { it.orderIndex }.forEach { tab ->
-                                val badgeSuffix = when (tab.actionType) {
-                                    EdgeTabActionType.NEXUS -> if (pendingSyncCount > 0) " ($pendingSyncCount)" else ""
-                                    EdgeTabActionType.PINNED_TURNS -> if (pinnedTurnsCount > 0) " ($pinnedTurnsCount)" else ""
-                                    EdgeTabActionType.CATEGORIES -> if (!activeCategoryLabel.equals("All", true)) " · ${activeCategoryLabel.take(4)}" else ""
-                                    else -> ""
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color(0xFF141B29),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                        .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            HapticFeedbackManager.triggerUiGestureTick(
-                                                context = context,
-                                                constantKind = HapticConstantKind.CLOCK_TICK,
-                                                triggerLabel = "Edge Tab ${tab.label}",
-                                                view = view
-                                            )
-                                            onTriggerTabAction(tab)
-                                        }
-                                        .testTag("${testTagPrefix}_edge_tab_${tab.id}")
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                config.tabs.sortedBy { it.orderIndex }.forEach { tab ->
+                                    val badgeSuffix = when (tab.actionType) {
+                                        EdgeTabActionType.NEXUS -> if (pendingSyncCount > 0) " ($pendingSyncCount)" else ""
+                                        EdgeTabActionType.PINNED_TURNS -> if (pinnedTurnsCount > 0) " ($pinnedTurnsCount)" else ""
+                                        EdgeTabActionType.CATEGORIES -> if (!activeCategoryLabel.equals("All", true)) " · ${activeCategoryLabel.take(4)}" else ""
+                                        else -> ""
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xFF141B29),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                HapticFeedbackManager.triggerUiGestureTick(
+                                                    context = context,
+                                                    constantKind = HapticConstantKind.CLOCK_TICK,
+                                                    triggerLabel = "Edge Tab ${tab.label}",
+                                                    view = view
+                                                )
+                                                onTriggerTabAction(tab)
+                                            }
+                                            .testTag("${testTagPrefix}_edge_tab_${tab.id}")
                                     ) {
-                                        Icon(
-                                            imageVector = iconForEdgeTabAction(tab.actionType),
-                                            contentDescription = tab.label,
-                                            tint = EdgeRailCyanAccent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = "${tab.label}$badgeSuffix",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.Medium
-                                            ),
-                                            color = Color(0xFFE2E8F0),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = iconForEdgeTabAction(tab.actionType),
+                                                contentDescription = tab.label,
+                                                tint = EdgeRailCyanAccent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = "${tab.label}$badgeSuffix",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                ),
+                                                color = Color(0xFFE2E8F0),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -423,6 +438,7 @@ fun UnifiedDockableEdgeRailHost(
 
 private fun iconForEdgeTabAction(actionType: EdgeTabActionType): ImageVector = when (actionType) {
     EdgeTabActionType.NEXUS -> Icons.Default.AutoAwesome
+    EdgeTabActionType.WORKBENCH -> Icons.Default.Workspaces
     EdgeTabActionType.CATEGORIES -> Icons.Default.Folder
     EdgeTabActionType.IN_APP_BROWSER -> Icons.Default.Public
     EdgeTabActionType.BOOKMARKS -> Icons.Default.Bookmark

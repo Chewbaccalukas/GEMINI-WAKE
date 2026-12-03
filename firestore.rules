@@ -21,6 +21,20 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidHardwareKey(key) {
+      return key is string &&
+             (key == 'SAMSUNG_SM_N981U' ||
+              key == 'LENOVO_TB336FU' ||
+              key == 'AMAZON_FIRE_HD_10_11TH' ||
+              key == 'ANBERNIC_RG353V' ||
+              key == 'GENERAL_ANDROID');
+    }
+
+    function isSharedWorkspaceMember(workspaceId) {
+      return exists(/databases/$(database)/documents/sharedWorkspaces/$(workspaceId)) &&
+             request.auth.uid in get(/databases/$(database)/documents/sharedWorkspaces/$(workspaceId)).data.memberUids;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -668,7 +682,7 @@ service cloud.firestore {
              data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.hardwareKey is string &&
              data.hardwareKey == hardwareKey &&
-             (data.hardwareKey == 'LENOVO_TB336FU' || data.hardwareKey == 'SAMSUNG_SM_N981U' || data.hardwareKey == 'GENERAL_ANDROID') &&
+             isValidHardwareKey(data.hardwareKey) &&
              data.profileSchemaVersion is int && data.profileSchemaVersion >= 1 && data.profileSchemaVersion <= 10 &&
              data.profileRevision is int && data.profileRevision >= 0 &&
              data.lkgEpochMs is int && data.lkgEpochMs >= 0 &&
@@ -861,7 +875,7 @@ service cloud.firestore {
              data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.hardwareKey is string &&
              data.hardwareKey == hardwareKey &&
-             (data.hardwareKey == 'LENOVO_TB336FU' || data.hardwareKey == 'SAMSUNG_SM_N981U' || data.hardwareKey == 'GENERAL_ANDROID') &&
+             isValidHardwareKey(data.hardwareKey) &&
              data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 80 &&
              data.voiceSessionState is string &&
              (data.voiceSessionState == 'IDLE' || data.voiceSessionState == 'LISTENING' || data.voiceSessionState == 'PROCESSING_TTS') &&
@@ -933,7 +947,7 @@ service cloud.firestore {
              data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.hardwareKey is string &&
              data.hardwareKey == hardwareKey &&
-             (data.hardwareKey == 'LENOVO_TB336FU' || data.hardwareKey == 'SAMSUNG_SM_N981U' || data.hardwareKey == 'GENERAL_ANDROID') &&
+             isValidHardwareKey(data.hardwareKey) &&
              data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 80 &&
              data.activeChatId is int && data.activeChatId >= 0 &&
              data.activeChatTitle is string && data.activeChatTitle.size() <= 200 &&
@@ -997,7 +1011,7 @@ service cloud.firestore {
              data.clipId == clipId &&
              data.clipId.size() >= 1 && data.clipId.size() <= 128 &&
              data.sourceHardwareKey is string &&
-             (data.sourceHardwareKey == 'LENOVO_TB336FU' || data.sourceHardwareKey == 'SAMSUNG_SM_N981U' || data.sourceHardwareKey == 'GENERAL_ANDROID') &&
+             isValidHardwareKey(data.sourceHardwareKey) &&
              data.clipKind is string &&
              (data.clipKind == 'TEXT' || data.clipKind == 'STAGED_CHIP' || data.clipKind == 'DICTATION_DRAFT' || data.clipKind == 'CODE_SNIPPET') &&
              data.previewLabel is string && data.previewLabel.size() >= 1 && data.previewLabel.size() <= 160 &&
@@ -1044,6 +1058,332 @@ service cloud.firestore {
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(userId) && isValidId(clipId);
+    }
+
+    // Validation Blueprint 17: SharedWorkspaceDoc (/sharedWorkspaces/{workspaceId})
+    function isValidSharedWorkspaceDoc(data, workspaceId) {
+      return data.workspaceId is string &&
+             data.workspaceId == workspaceId &&
+             isValidId(data.workspaceId) &&
+             data.ownerUid is string &&
+             data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 && data.memberUids.size() <= 16 &&
+             data.ownerUid in data.memberUids &&
+             request.auth.uid in data.memberUids &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Validation Blueprint 18: EditorPresenceDoc (personal + sharedWorkspaces)
+    function isValidEditorPresenceDoc(data, expectedOwnerUid, hardwareKey, expectedWorkspaceId, requireMembers) {
+      return data.userId is string &&
+             data.userId == expectedOwnerUid &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.hardwareKey is string &&
+             data.hardwareKey == hardwareKey &&
+             isValidHardwareKey(data.hardwareKey) &&
+             data.packageName is string && data.packageName.size() >= 3 && data.packageName.size() <= 128 &&
+             data.nodeRole is string &&
+             (data.nodeRole == 'CAPTURE_NODE' || data.nodeRole == 'VOICE_BRIDGE' || data.nodeRole == 'EDITOR_NODE' || data.nodeRole == 'MOBILE_COMPANION') &&
+             data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 80 &&
+             data.isOnline is bool &&
+             data.activeWorkspaceId is string && data.activeWorkspaceId.size() <= 128 &&
+             (expectedWorkspaceId == '' || data.activeWorkspaceId == expectedWorkspaceId) &&
+             (!requireMembers || (
+               data.memberUids is list &&
+               data.memberUids.size() >= 1 && data.memberUids.size() <= 16 &&
+               request.auth.uid in data.memberUids
+             )) &&
+             (requireMembers || !('memberUids' in data) || data.memberUids == null || (
+               data.memberUids is list &&
+               data.memberUids.size() >= 1 && data.memberUids.size() <= 16 &&
+               request.auth.uid in data.memberUids
+             )) &&
+             (!('lastCommandPrefix' in data) || data.lastCommandPrefix == null || (data.lastCommandPrefix is string && data.lastCommandPrefix.size() <= 64)) &&
+             data.lastHeartbeatMs is int && data.lastHeartbeatMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Validation Blueprint 19: AgentTaskDoc (personal + sharedWorkspaces)
+    function isValidAgentTaskDoc(data, expectedOwnerUid, taskId, expectedWorkspaceId, requireMembers) {
+      return data.taskId is string &&
+             data.taskId == taskId &&
+             isValidId(data.taskId) &&
+             data.userId is string &&
+             data.userId == expectedOwnerUid &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.workspaceId is string && data.workspaceId.size() <= 128 &&
+             data.workspaceId == expectedWorkspaceId &&
+             (!requireMembers || (
+               data.memberUids is list &&
+               data.memberUids.size() >= 1 && data.memberUids.size() <= 16 &&
+               request.auth.uid in data.memberUids
+             )) &&
+             (requireMembers || !('memberUids' in data) || data.memberUids == null || (
+               data.memberUids is list &&
+               data.memberUids.size() >= 1 && data.memberUids.size() <= 16 &&
+               request.auth.uid in data.memberUids
+             )) &&
+             data.sourcePackage is string && data.sourcePackage.size() >= 3 && data.sourcePackage.size() <= 128 &&
+             data.sourceNodeRole is string &&
+             (data.sourceNodeRole == 'CAPTURE_NODE' || data.sourceNodeRole == 'VOICE_BRIDGE' || data.sourceNodeRole == 'EDITOR_NODE') &&
+             data.targetPackage is string && data.targetPackage.size() >= 3 && data.targetPackage.size() <= 128 &&
+             data.hardwareKey is string &&
+             isValidHardwareKey(data.hardwareKey) &&
+             data.commandType is string &&
+             (data.commandType == 'STAGE_PROPOSAL' || data.commandType == 'ENQUEUE_TASK' || data.commandType == 'CONTEXT_HANDOFF') &&
+             data.status is string &&
+             (data.status == 'PENDING' || data.status == 'CLAIMED' || data.status == 'STAGED' || data.status == 'APPLIED' || data.status == 'FAILED' || data.status == 'REJECTED') &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 65536 &&
+             (!('documentId' in data) || data.documentId == null || (data.documentId is string && data.documentId.size() <= 128)) &&
+             (!('blockId' in data) || data.blockId == null || (data.blockId is string && data.blockId.size() <= 128)) &&
+             data.correlationId is string && data.correlationId.size() >= 1 && data.correlationId.size() <= 128 &&
+             (!('resultMessage' in data) || data.resultMessage == null || (data.resultMessage is string && data.resultMessage.size() <= 500)) &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isTerminalAgentTaskStatus(status) {
+      return status == 'APPLIED' || status == 'FAILED' || status == 'REJECTED';
+    }
+
+    // 16a. Per-User Hardware Mesh EditorPresence (/users/{userId}/editorPresence/{hardwareKey})
+    match /users/{userId}/editorPresence/{hardwareKey} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(hardwareKey);
+      allow list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(hardwareKey) &&
+                       incoming().keys().hasAll([
+                         'userId', 'hardwareKey', 'packageName', 'nodeRole', 'deviceLabel',
+                         'isOnline', 'activeWorkspaceId', 'lastHeartbeatMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'hardwareKey', 'packageName', 'nodeRole', 'deviceLabel',
+                         'isOnline', 'activeWorkspaceId', 'memberUids', 'lastCommandPrefix',
+                         'lastHeartbeatMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidEditorPresenceDoc(incoming(), userId, hardwareKey, '', false);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(hardwareKey) &&
+                       isValidEditorPresenceDoc(incoming(), userId, hardwareKey, '', false) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'hardwareKey', 'packageName', 'nodeRole', 'deviceLabel',
+                         'isOnline', 'activeWorkspaceId', 'memberUids', 'lastCommandPrefix',
+                         'lastHeartbeatMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().userId == existing().userId &&
+                       incoming().hardwareKey == existing().hardwareKey &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'packageName', 'nodeRole', 'deviceLabel', 'isOnline',
+                         'activeWorkspaceId', 'memberUids', 'lastCommandPrefix',
+                         'lastHeartbeatMs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(hardwareKey);
+    }
+
+    // 16b. Per-User Queued Mesh AgentTasks (/users/{userId}/agentTasks/{taskId})
+    match /users/{userId}/agentTasks/{taskId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(taskId);
+      allow list: if isOwner(userId) && isValidId(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(taskId) &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll([
+                         'taskId', 'userId', 'workspaceId', 'sourcePackage', 'sourceNodeRole',
+                         'targetPackage', 'hardwareKey', 'commandType', 'status', 'title', 'body',
+                         'correlationId', 'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'taskId', 'userId', 'workspaceId', 'memberUids', 'sourcePackage',
+                         'sourceNodeRole', 'targetPackage', 'hardwareKey', 'commandType', 'status',
+                         'title', 'body', 'documentId', 'blockId', 'correlationId', 'resultMessage',
+                         'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAgentTaskDoc(incoming(), userId, taskId, '', false);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidId(taskId) &&
+                       !isTerminalAgentTaskStatus(existing().status) &&
+                       isValidAgentTaskDoc(incoming(), userId, taskId, '', false) &&
+                       incoming().keys().hasOnly([
+                         'taskId', 'userId', 'workspaceId', 'memberUids', 'sourcePackage',
+                         'sourceNodeRole', 'targetPackage', 'hardwareKey', 'commandType', 'status',
+                         'title', 'body', 'documentId', 'blockId', 'correlationId', 'resultMessage',
+                         'createdAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().taskId == existing().taskId &&
+                       incoming().userId == existing().userId &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().correlationId == existing().correlationId &&
+                       incoming().createdAtMs == existing().createdAtMs &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'documentId', 'blockId', 'resultMessage', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(taskId);
+    }
+
+    // 17. Shared Hardware Mesh Workspaces (/sharedWorkspaces/{workspaceId})
+    match /sharedWorkspaces/{workspaceId} {
+      allow get: if isSignedIn() && isValidId(workspaceId);
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(workspaceId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'workspaceId', 'ownerUid', 'title', 'memberUids', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'workspaceId', 'ownerUid', 'title', 'memberUids', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSharedWorkspaceDoc(incoming(), workspaceId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(workspaceId) &&
+                       isValidSharedWorkspaceDoc(incoming(), workspaceId) &&
+                       incoming().keys().hasOnly([
+                         'workspaceId', 'ownerUid', 'title', 'memberUids', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (
+                           existing().ownerUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'memberUids', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           !(request.auth.uid in existing().memberUids) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           request.auth.uid in incoming().memberUids
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(workspaceId) &&
+                       existing().ownerUid == request.auth.uid;
+
+      // 17a. Shared Workspace EditorPresence (/sharedWorkspaces/{workspaceId}/editorPresence/{hardwareKey})
+      match /editorPresence/{hardwareKey} {
+        allow get, list: if isSignedIn() &&
+                            isSharedWorkspaceMember(workspaceId) &&
+                            request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(hardwareKey) &&
+                         isSharedWorkspaceMember(workspaceId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'hardwareKey', 'packageName', 'nodeRole', 'deviceLabel',
+                           'isOnline', 'activeWorkspaceId', 'memberUids', 'lastHeartbeatMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'hardwareKey', 'packageName', 'nodeRole', 'deviceLabel',
+                           'isOnline', 'activeWorkspaceId', 'memberUids', 'lastCommandPrefix',
+                           'lastHeartbeatMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidEditorPresenceDoc(incoming(), request.auth.uid, hardwareKey, workspaceId, true);
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(hardwareKey) &&
+                         isSharedWorkspaceMember(workspaceId) &&
+                         request.auth.uid in existing().memberUids &&
+                         isValidEditorPresenceDoc(incoming(), existing().userId, hardwareKey, workspaceId, true) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'hardwareKey', 'packageName', 'nodeRole', 'deviceLabel',
+                           'isOnline', 'activeWorkspaceId', 'memberUids', 'lastCommandPrefix',
+                           'lastHeartbeatMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().userId == existing().userId &&
+                         incoming().hardwareKey == existing().hardwareKey &&
+                         incoming().activeWorkspaceId == existing().activeWorkspaceId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'packageName', 'nodeRole', 'deviceLabel', 'isOnline',
+                           'memberUids', 'lastCommandPrefix', 'lastHeartbeatMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(hardwareKey) &&
+                         existing().userId == request.auth.uid;
+      }
+
+      // 17b. Shared Workspace Queued AgentTasks (/sharedWorkspaces/{workspaceId}/agentTasks/{taskId})
+      match /agentTasks/{taskId} {
+        allow get, list: if isSignedIn() &&
+                            isSharedWorkspaceMember(workspaceId) &&
+                            request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(taskId) &&
+                         isSharedWorkspaceMember(workspaceId) &&
+                         incoming().status == 'PENDING' &&
+                         incoming().keys().hasAll([
+                           'taskId', 'userId', 'workspaceId', 'memberUids', 'sourcePackage',
+                           'sourceNodeRole', 'targetPackage', 'hardwareKey', 'commandType',
+                           'status', 'title', 'body', 'correlationId', 'createdAtMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'taskId', 'userId', 'workspaceId', 'memberUids', 'sourcePackage',
+                           'sourceNodeRole', 'targetPackage', 'hardwareKey', 'commandType',
+                           'status', 'title', 'body', 'documentId', 'blockId', 'correlationId',
+                           'resultMessage', 'createdAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidAgentTaskDoc(incoming(), request.auth.uid, taskId, workspaceId, true);
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(taskId) &&
+                         isSharedWorkspaceMember(workspaceId) &&
+                         request.auth.uid in existing().memberUids &&
+                         !isTerminalAgentTaskStatus(existing().status) &&
+                         isValidAgentTaskDoc(incoming(), existing().userId, taskId, workspaceId, true) &&
+                         incoming().keys().hasOnly([
+                           'taskId', 'userId', 'workspaceId', 'memberUids', 'sourcePackage',
+                           'sourceNodeRole', 'targetPackage', 'hardwareKey', 'commandType',
+                           'status', 'title', 'body', 'documentId', 'blockId', 'correlationId',
+                           'resultMessage', 'createdAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().taskId == existing().taskId &&
+                         incoming().userId == existing().userId &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().correlationId == existing().correlationId &&
+                         incoming().createdAtMs == existing().createdAtMs &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'documentId', 'blockId', 'resultMessage', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(taskId) &&
+                         existing().userId == request.auth.uid;
+      }
     }
   }
 }

@@ -18,8 +18,8 @@ android {
     applicationId = "com.aistudio.geminiwake.vztrkq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 72
-    versionName = "72.0"
+    versionCode = 73
+    versionName = "73.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -45,7 +45,7 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
       isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
@@ -234,7 +234,7 @@ dependencies {
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
   compilerOptions {
-    freeCompilerArgs.add("-Xbackend-threads=0")
+    freeCompilerArgs.add("-Xbackend-threads=2")
     if (name.contains("Release", ignoreCase = true)) {
       freeCompilerArgs.addAll(
         "-Xno-param-assertions",

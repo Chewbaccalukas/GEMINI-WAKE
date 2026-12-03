@@ -891,6 +891,26 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
         return false
     }
 
+    val matchedMeshCandidate = rawList.firstOrNull { candidate ->
+        val stripped = com.example.voice.VoiceCommandDispatcher.stripLeadingWakeWordPrefix(
+            rawTranscript = candidate,
+            customWakeWords = activeWakeWordsForHistory
+        ).ifBlank { candidate }
+        com.example.mesh.MeshCommandDispatcher.tryParseVoiceCommand(stripped) != null ||
+            com.example.mesh.MeshCommandDispatcher.tryParseVoiceCommand(candidate) != null
+    }
+    if (matchedMeshCandidate != null) {
+        wakeWordManager.updateLastHeardText(matchedMeshCandidate)
+        if (isFinal) {
+            tryExecuteHardwareMeshVoiceCommand(
+                rawTranscript = matchedMeshCandidate,
+                targetChatId = _currentChatId.value
+            )
+            return true
+        }
+        return false
+    }
+
     val matchedNavigationOrCategoryCandidate = rawList.firstOrNull { candidate ->
         val action = voiceCommandDispatcher.parseCommand(
             rawTranscript = candidate,

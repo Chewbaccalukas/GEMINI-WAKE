@@ -318,21 +318,16 @@ object PermissionGuard {
     }
 
     /**
-     * Structured location permission state to gracefully support Precise, Approximate/One-Time,
-     * and Denied states without crashing or blocking core audio features.
+     * Structured location permission state to gracefully support Coarse/One-Time
+     * and Denied states without requiring `ACCESS_FINE_LOCATION` or blocking core audio features.
      */
     enum class LocationPermissionState(val displayLabel: String) {
-        PRECISE_GRANTED("Precise & Approximate Location Granted"),
-        APPROXIMATE_ONLY("Approximate / One-Time Location Granted"),
-        DENIED("Location Not Granted (Optional for Audio Routing)")
+        PRECISE_GRANTED("Location Granted (Audio Context Ready)"),
+        APPROXIMATE_ONLY("Approximate Location Granted (Audio Context Ready)"),
+        DENIED("Location Not Granted (Optional)")
     }
 
-    fun hasFineLocationPermission(context: Context): Boolean {
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-    }
+    fun hasFineLocationPermission(context: Context): Boolean = false
 
     fun hasCoarseLocationPermission(context: Context): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -342,28 +337,25 @@ object PermissionGuard {
     }
 
     fun hasAnyLocationPermission(context: Context): Boolean {
-        return hasFineLocationPermission(context) || hasCoarseLocationPermission(context)
+        return hasCoarseLocationPermission(context)
     }
 
     fun checkLocationPermissionState(context: Context): LocationPermissionState {
-        return when {
-            hasFineLocationPermission(context) -> LocationPermissionState.PRECISE_GRANTED
-            hasCoarseLocationPermission(context) -> LocationPermissionState.APPROXIMATE_ONLY
-            else -> LocationPermissionState.DENIED
+        return if (hasCoarseLocationPermission(context)) {
+            LocationPermissionState.APPROXIMATE_ONLY
+        } else {
+            LocationPermissionState.DENIED
         }
     }
 
     /**
      * Builds the array of runtime permissions requested at startup or when the user triggers
-     * the permissions prompt in MainActivity / Settings (including `ACCESS_FINE_LOCATION` and
-     * `ACCESS_COARSE_LOCATION` alongside Microphone, Camera, and Notifications).
+     * core permissions in MainActivity / Settings (`RECORD_AUDIO` and API 33+ `POST_NOTIFICATIONS`).
+     * Camera and coarse location are requested strictly on demand when their features are used.
      */
     fun buildStartupPermissionsArray(): Array<String> {
         val list = mutableListOf(
-            Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.CAMERA,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
+            Manifest.permission.RECORD_AUDIO
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             list.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -393,8 +385,7 @@ object PermissionGuard {
             when (perm) {
                 Manifest.permission.RECORD_AUDIO -> "Microphone (RECORD_AUDIO)"
                 Manifest.permission.POST_NOTIFICATIONS -> "Notifications (POST_NOTIFICATIONS)"
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION -> "Location (Required for background stability and audio routing)"
+                Manifest.permission.ACCESS_COARSE_LOCATION -> "Approximate Location (Optional)"
                 else -> perm.substringAfterLast('.')
             }
         }.distinct()

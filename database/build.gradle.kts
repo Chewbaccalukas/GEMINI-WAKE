@@ -80,6 +80,6 @@ tasks.configureEach {
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
   compilerOptions {
-    freeCompilerArgs.add("-Xbackend-threads=0")
+    freeCompilerArgs.add("-Xbackend-threads=2")
   }
 }

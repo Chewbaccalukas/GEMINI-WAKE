@@ -97,8 +97,8 @@ class V44PdfMultimodalClearChannelAndWakeGlowTest {
 
     @Test
     fun v44Invariants_andBinaryPdfMultimodalAttachmentAndBadgeFlow() {
-        assertEquals(59, BuildConfig.VERSION_CODE)
-        assertEquals("58.1", BuildConfig.VERSION_NAME)
+        assertEquals(73, BuildConfig.VERSION_CODE)
+        assertEquals("73.0", BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
 
         val memDb = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)

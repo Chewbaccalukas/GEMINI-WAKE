@@ -1,7 +1,7 @@
 {
   "active_version": {
-    "versionCode": 72,
-    "versionName": "72.0",
+    "versionCode": 73,
+    "versionName": "73.0",
     "roomVersion": 29,
     "applicationId": "com.aistudio.geminiwake.vztrkq",
     "namespace": "com.example",
@@ -9,8 +9,8 @@
     "postTtsSettleBufferMs": 300
   },
   "known_good_baseline": {
-    "versionCode": 71,
-    "versionName": "71.0",
+    "versionCode": 72,
+    "versionName": "72.0",
     "roomVersion": 29
   },
   "do_not_touch": [
