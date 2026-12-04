@@ -804,6 +804,327 @@ object HapticLightPreferenceRepository {
         }
     }
 
+    private const val HAPTIC_VAULT_CACHE_FILE_NAME = "haptic_cloud_vault_v74.json"
+
+    fun resolveHapticVaultCacheFile(context: Context): java.io.File {
+        val appContext = context.applicationContext ?: context
+        return java.io.File(appContext.filesDir, HAPTIC_VAULT_CACHE_FILE_NAME)
+    }
+
+    /**
+     * Builds a sanitized [HapticVaultBackupPayload] snapshot from the active [HapticLightConfig].
+     */
+    fun buildHapticVaultBackupPayload(
+        context: Context,
+        sourceHardwareKeyOverride: String? = null
+    ): HapticVaultBackupPayload {
+        val current = _configState.value
+        val detectedHw = sourceHardwareKeyOverride?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+            ?: com.example.profile.HardwareTargetKey.detectFromBuild(
+                smallestScreenWidthDp = context.resources?.configuration?.smallestScreenWidthDp ?: 412
+            ).name
+        val sanitizedRhythms = current.customRhythmLibrary.mapNotNull { sanitizeCustomRhythmForVault(it) }
+        val sanitizedOffsets = current.deviceHapticOffsetProfiles.entries.associate { (k, profile) ->
+            val cleanKey = k.trim().uppercase().ifBlank { profile.profileKey.trim().uppercase() }
+            cleanKey to profile.copy(
+                profileKey = cleanKey,
+                latencyOffsetMs = profile.latencyOffsetMs.coerceIn(
+                    HapticLightConfig.MIN_VAULT_TOTAL_OFFSET_MS,
+                    HapticLightConfig.MAX_VAULT_TOTAL_OFFSET_MS
+                )
+            )
+        }
+        return HapticVaultBackupPayload(
+            schemaVersion = 74,
+            exportedAtEpochMs = System.currentTimeMillis(),
+            sourceHardwareKey = detectedHw,
+            selectedCustomRhythmId = current.selectedCustomWakeRhythmId,
+            customRhythms = sanitizedRhythms,
+            deviceOffsetProfiles = sanitizedOffsets,
+            routeLatencyDeltasMs = mapOf(
+                "BUILTIN_MIC" to com.example.voice.AudioStateMediator.ROUTE_DELTA_BUILTIN_OR_WIRED_MS,
+                "WIRED_HEADSET" to com.example.voice.AudioStateMediator.ROUTE_DELTA_BUILTIN_OR_WIRED_MS,
+                "USB_AUDIO" to com.example.voice.AudioStateMediator.ROUTE_DELTA_USB_AUDIO_MS,
+                "BLUETOOTH_AUDIO" to com.example.voice.AudioStateMediator.ROUTE_DELTA_BLUETOOTH_AUDIO_MS
+            )
+        )
+    }
+
+    /**
+     * Serializes the active Haptic Rhythm Library and Device Offset Profiles to JSON and writes
+     * a local Cloud Vault snapshot file (`filesDir/haptic_cloud_vault_v74.json`).
+     */
+    fun exportHapticVaultBackupJson(
+        context: Context,
+        sourceHardwareKeyOverride: String? = null
+    ): String {
+        val payload = buildHapticVaultBackupPayload(context, sourceHardwareKeyOverride)
+        val root = JSONObject()
+            .put("schemaVersion", payload.schemaVersion)
+            .put("exportedAtEpochMs", payload.exportedAtEpochMs)
+            .put("sourceHardwareKey", payload.sourceHardwareKey)
+            .put("selectedCustomRhythmId", payload.selectedCustomRhythmId)
+            .put("customRhythms", org.json.JSONArray(encodeCustomRhythmLibraryJson(payload.customRhythms)))
+            .put("deviceOffsetProfiles", JSONObject(encodeDeviceOffsetProfilesJson(payload.deviceOffsetProfiles)))
+        val routesObj = JSONObject()
+        payload.routeLatencyDeltasMs.forEach { (k, v) -> routesObj.put(k, v) }
+        root.put("routeLatencyDeltasMs", routesObj)
+        val jsonString = root.toString()
+        runCatching {
+            resolveHapticVaultCacheFile(context).writeText(jsonString)
+        }
+        return jsonString
+    }
+
+    fun getCachedHapticVaultBackupJson(context: Context): String? {
+        return runCatching {
+            val file = resolveHapticVaultCacheFile(context)
+            if (file.exists()) file.readText().takeIf { it.isNotBlank() } else null
+        }.getOrNull()
+    }
+
+    private fun sanitizeCustomRhythmForVault(rhythm: CustomHapticRhythm): CustomHapticRhythm? {
+        val cleanId = rhythm.id.trim()
+        if (cleanId.isEmpty()) return null
+        val cleanName = rhythm.name.trim().take(64).ifBlank { "Custom Rhythm" }
+        val clampedIntervals = rhythm.tapIntervalsMs
+            .take(HapticLightConfig.MAX_VAULT_TAP_INTERVALS)
+            .map { it.coerceIn(HapticLightConfig.MIN_VAULT_TAP_INTERVAL_MS, HapticLightConfig.MAX_VAULT_TAP_INTERVAL_MS) }
+        val pairCount = minOf(rhythm.timingsMs.size, rhythm.amplitudes.size)
+        val (finalTimings, finalAmps) = if (pairCount >= 2) {
+            val maxTimings = HapticLightConfig.MAX_VAULT_TAP_INTERVALS * 2 + 2
+            val tList = rhythm.timingsMs.take(maxTimings).map {
+                it.coerceIn(HapticLightConfig.MIN_VAULT_TAP_INTERVAL_MS, HapticLightConfig.MAX_VAULT_TAP_INTERVAL_MS)
+            }
+            val aList = rhythm.amplitudes.take(maxTimings).map { it.coerceIn(0, 255) }
+            if (aList.any { it > 0 }) {
+                tList to aList
+            } else {
+                val seq = HapticManager.buildWaveformFromTapIntervals(clampedIntervals.ifEmpty { listOf(120L) })
+                seq.timingsMs to seq.amplitudes
+            }
+        } else {
+            val seq = HapticManager.buildWaveformFromTapIntervals(clampedIntervals.ifEmpty { listOf(120L) })
+            seq.timingsMs to seq.amplitudes
+        }
+        return CustomHapticRhythm(
+            id = cleanId,
+            name = cleanName,
+            tapIntervalsMs = clampedIntervals,
+            timingsMs = finalTimings,
+            amplitudes = finalAmps,
+            createdAtMs = rhythm.createdAtMs.coerceAtLeast(0L)
+        )
+    }
+
+    /**
+     * Parses and validates a Haptic Cloud Vault JSON bundle with `runCatching` crash-protection:
+     * - Deduplicates `customRhythms` by `id` (last wins within payload)
+     * - Clamps `tapIntervalsMs` (`<= 32` taps, `0..5000ms` per interval)
+     * - Clamps `deviceOffsetProfiles` `latencyOffsetMs` (`-100..300ms`)
+     */
+    fun parseAndSanitizeHapticVaultBackupJson(rawJson: String): Result<HapticVaultBackupPayload> {
+        return runCatching {
+            val trimmed = rawJson.trim()
+            require(trimmed.startsWith("{") && trimmed.endsWith("}")) {
+                "Malformed Haptic Vault JSON payload"
+            }
+            val root = JSONObject(trimmed)
+            val schemaVersion = root.optInt("schemaVersion", 74).coerceIn(1, 999)
+            val exportedAt = root.optLong("exportedAtEpochMs", 0L).coerceAtLeast(0L)
+            val sourceHw = root.optString("sourceHardwareKey", "GENERAL_ANDROID")
+                .trim()
+                .uppercase()
+                .ifBlank { "GENERAL_ANDROID" }
+            val selectedRhythmId = root.optString("selectedCustomRhythmId", "").trim()
+
+            // Parse and clamp custom rhythms (<= 32 tap intervals, 0..5000ms) with id deduplication
+            val rhythmsArr = root.optJSONArray("customRhythms")
+            val dedupedRhythms = LinkedHashMap<String, CustomHapticRhythm>()
+            if (rhythmsArr != null) {
+                for (idx in 0 until rhythmsArr.length()) {
+                    val obj = rhythmsArr.optJSONObject(idx) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    if (id.isEmpty()) continue
+                    val name = obj.optString("name", "Custom Rhythm").trim().take(64).ifBlank { "Custom Rhythm" }
+                    val intervalsArr = obj.optJSONArray("tapIntervalsMs")
+                    val rawIntervals = ArrayList<Long>()
+                    if (intervalsArr != null) {
+                        val cap = minOf(intervalsArr.length(), HapticLightConfig.MAX_VAULT_TAP_INTERVALS)
+                        for (i in 0 until cap) {
+                            rawIntervals.add(
+                                intervalsArr.optLong(i, 120L).coerceIn(
+                                    HapticLightConfig.MIN_VAULT_TAP_INTERVAL_MS,
+                                    HapticLightConfig.MAX_VAULT_TAP_INTERVAL_MS
+                                )
+                            )
+                        }
+                    }
+                    val tArr = obj.optJSONArray("timingsMs")
+                    val aArr = obj.optJSONArray("amplitudes")
+                    val rawTimings = ArrayList<Long>()
+                    val rawAmps = ArrayList<Int>()
+                    if (tArr != null && aArr != null) {
+                        val count = minOf(tArr.length(), aArr.length(), HapticLightConfig.MAX_VAULT_TAP_INTERVALS * 2 + 2)
+                        for (i in 0 until count) {
+                            rawTimings.add(
+                                tArr.optLong(i, 0L).coerceIn(
+                                    HapticLightConfig.MIN_VAULT_TAP_INTERVAL_MS,
+                                    HapticLightConfig.MAX_VAULT_TAP_INTERVAL_MS
+                                )
+                            )
+                            rawAmps.add(aArr.optInt(i, 0).coerceIn(0, 255))
+                        }
+                    }
+                    val candidate = CustomHapticRhythm(
+                        id = id,
+                        name = name,
+                        tapIntervalsMs = rawIntervals,
+                        timingsMs = rawTimings,
+                        amplitudes = rawAmps,
+                        createdAtMs = obj.optLong("createdAtMs", 0L).coerceAtLeast(0L)
+                    )
+                    val sanitized = sanitizeCustomRhythmForVault(candidate) ?: continue
+                    dedupedRhythms[sanitized.id] = sanitized
+                }
+            }
+
+            // Parse and clamp device offset profiles (-100..300ms)
+            val profilesObj = root.optJSONObject("deviceOffsetProfiles")
+            val sanitizedProfiles = LinkedHashMap<String, DeviceHapticOffsetProfile>()
+            if (profilesObj != null) {
+                val keys = profilesObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val obj = profilesObj.optJSONObject(key) ?: continue
+                    val cleanKey = obj.optString("profileKey", key).trim().uppercase()
+                    if (cleanKey.isEmpty()) continue
+                    val clampedOffset = obj.optInt("latencyOffsetMs", HapticLightConfig.DEFAULT_AUDIO_SYNC_OFFSET_MS)
+                        .coerceIn(
+                            HapticLightConfig.MIN_VAULT_TOTAL_OFFSET_MS,
+                            HapticLightConfig.MAX_VAULT_TOTAL_OFFSET_MS
+                        )
+                    sanitizedProfiles[cleanKey] = DeviceHapticOffsetProfile(
+                        profileKey = cleanKey,
+                        deviceDisplayName = obj.optString("deviceDisplayName", cleanKey).trim().ifBlank { cleanKey },
+                        hardwareTargetName = obj.optString("hardwareTargetName", cleanKey).trim().uppercase().ifBlank { cleanKey },
+                        audioRouteTag = obj.optString("audioRouteTag", "BUILTIN_SPEAKER").trim().ifBlank { "BUILTIN_SPEAKER" },
+                        latencyOffsetMs = clampedOffset,
+                        calibrationSource = obj.optString("calibrationSource", "CLOUD_VAULT_RESTORE").trim().ifBlank { "CLOUD_VAULT_RESTORE" },
+                        aiSummary = obj.optString("aiSummary", ""),
+                        updatedAtMs = obj.optLong("updatedAtMs", 0L).coerceAtLeast(0L)
+                    )
+                }
+            }
+
+            HapticVaultBackupPayload(
+                schemaVersion = schemaVersion,
+                exportedAtEpochMs = exportedAt,
+                sourceHardwareKey = sourceHw,
+                selectedCustomRhythmId = selectedRhythmId,
+                customRhythms = dedupedRhythms.values.toList().take(HapticLightConfig.MAX_CUSTOM_RHYTHMS),
+                deviceOffsetProfiles = sanitizedProfiles
+            )
+        }
+    }
+
+    /**
+     * Idempotently restores a Haptic Cloud Vault JSON bundle into [HapticLightPreferenceRepository]:
+     * - Upserts [CustomHapticRhythm] entries by `id` (never creates duplicate rhythm IDs on repeated restore)
+     * - Clamps `tapIntervalsMs` (`<= 32` taps, `0..5000ms`) and device offsets (`-100..300ms`)
+     * - Wrapped in `runCatching` so malformed or older vault snapshots return [HapticVaultRestoreResult.InvalidPayload] safely.
+     */
+    fun restoreHapticVaultBackupJson(
+        context: Context,
+        rawJson: String,
+        persistToDataStore: Boolean = true
+    ): HapticVaultRestoreResult {
+        val parsed = parseAndSanitizeHapticVaultBackupJson(rawJson).getOrElse { err ->
+            return HapticVaultRestoreResult.InvalidPayload(
+                err.message ?: "Invalid Haptic Cloud Vault JSON snapshot"
+            )
+        }
+
+        var newlyAddedCount = 0
+        var updatedExistingCount = 0
+        var finalRhythmTotal = 0
+        var finalSelectedId = ""
+
+        val applyTransform: (HapticLightConfig) -> HapticLightConfig = { current ->
+            val mergedById = LinkedHashMap<String, CustomHapticRhythm>()
+            current.customRhythmLibrary.forEach { existing ->
+                mergedById[existing.id] = existing
+            }
+            parsed.customRhythms.forEach { incoming ->
+                if (mergedById.containsKey(incoming.id)) {
+                    updatedExistingCount++
+                } else {
+                    newlyAddedCount++
+                }
+                mergedById[incoming.id] = incoming
+            }
+            val mergedList = mergedById.values.toList().takeLast(HapticLightConfig.MAX_CUSTOM_RHYTHMS)
+            finalRhythmTotal = mergedList.size
+
+            val mergedOffsets = current.deviceHapticOffsetProfiles.toMutableMap()
+            parsed.deviceOffsetProfiles.forEach { (k, profile) ->
+                mergedOffsets[k] = profile.copy(
+                    latencyOffsetMs = profile.latencyOffsetMs.coerceIn(
+                        HapticLightConfig.MIN_VAULT_TOTAL_OFFSET_MS,
+                        HapticLightConfig.MAX_VAULT_TOTAL_OFFSET_MS
+                    )
+                )
+            }
+
+            val resolvedSelectedId = when {
+                parsed.selectedCustomRhythmId.isNotBlank() &&
+                    mergedList.any { it.id == parsed.selectedCustomRhythmId } -> parsed.selectedCustomRhythmId
+                current.selectedCustomWakeRhythmId.isNotBlank() &&
+                    mergedList.any { it.id == current.selectedCustomWakeRhythmId } -> current.selectedCustomWakeRhythmId
+                else -> mergedList.firstOrNull()?.id.orEmpty()
+            }
+            finalSelectedId = resolvedSelectedId
+
+            val hwTarget = com.example.profile.HardwareTargetKey.detectFromBuild(
+                smallestScreenWidthDp = context.resources?.configuration?.smallestScreenWidthDp ?: 412
+            )
+            val matchedHwProfile = mergedOffsets[hwTarget.name]
+            val nextSyncOffset = matchedHwProfile?.latencyOffsetMs?.coerceIn(
+                HapticLightConfig.MIN_AUDIO_SYNC_OFFSET_MS,
+                HapticLightConfig.MAX_AUDIO_SYNC_OFFSET_MS
+            ) ?: current.hapticAudioSyncOffsetMs
+
+            current.copy(
+                customRhythmLibrary = mergedList,
+                selectedCustomWakeRhythmId = resolvedSelectedId,
+                useCustomWakeHapticPattern = resolvedSelectedId.isNotBlank() || current.useCustomWakeHapticPattern,
+                deviceHapticOffsetProfiles = mergedOffsets,
+                hapticAudioSyncOffsetMs = nextSyncOffset
+            )
+        }
+
+        if (persistToDataStore) {
+            updateConfigAsync(context, applyTransform)
+        } else {
+            val next = normalizeConfig(applyTransform(_configState.value))
+            _configState.value = next
+            isInitialized = true
+        }
+
+        runCatching {
+            resolveHapticVaultCacheFile(context).writeText(rawJson)
+        }
+
+        return HapticVaultRestoreResult.Success(
+            restoredNewRhythmCount = newlyAddedCount,
+            updatedExistingRhythmCount = updatedExistingCount,
+            totalRhythmCount = finalRhythmTotal,
+            restoredOffsetProfileCount = parsed.deviceOffsetProfiles.size,
+            selectedCustomRhythmId = finalSelectedId,
+            payload = parsed
+        )
+    }
+
     suspend fun resetToDefaults(context: Context): HapticLightConfig {
         return saveConfig(context, HapticLightConfig())
     }

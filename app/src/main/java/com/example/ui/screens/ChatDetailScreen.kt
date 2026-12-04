@@ -570,6 +570,10 @@ fun ChatDetailScreen(
     }
     var showPinnedTurnsSheet by remember(chat.id) { mutableStateOf(false) }
     var showHeaderOverflowMenu by remember(chat.id) { mutableStateOf(false) }
+    var isSPenDockExpanded by remember(chat.id) { mutableStateOf(false) }
+    val activeDeviceEnvelope by com.example.profile.HardwareProfileOptimizerAndSyncManager.activeEnvelope.collectAsStateWithLifecycle()
+    val vmCleanMainScreenModeEnabled = viewModel?.cleanMainScreenModeEnabled?.collectAsStateWithLifecycle()?.value ?: false
+    val localConfigForErgonomics = androidx.compose.ui.platform.LocalConfiguration.current
 
     val edgeCategoriesSignal by com.example.ui.components.GlobalDrawerController.toggleCategoriesEdgeEvent.collectAsStateWithLifecycle()
     var lastHandledEdgeCategoriesSignal by remember { mutableStateOf(edgeCategoriesSignal) }
@@ -1799,6 +1803,53 @@ fun ChatDetailScreen(
                     )
                 }
 
+                // Collapsible S-Pen Quick Actions Dock Bar (Samsung Galaxy Note 20 5G / Stylus mode)
+                com.example.ui.components.CollapsibleSPenQuickActionsDockBar(
+                    enabled = activeDeviceEnvelope.activeParameters.enableSPenQuickActions ||
+                        activeDeviceEnvelope.hardwareKey == com.example.profile.HardwareTargetKey.SAMSUNG_SM_N981U,
+                    expanded = isSPenDockExpanded,
+                    onExpandedChange = { isSPenDockExpanded = it },
+                    onStylusDictate = {
+                        if (viewModel != null) {
+                            viewModel.onUserTappedInChatMicButton()
+                        } else {
+                            onToggleInChatDictation()
+                        }
+                    },
+                    onClipToNexus = {
+                        val clipCandidate = inputText.text.trim()
+                            .ifBlank { latestMessage?.content?.trim().orEmpty() }
+                            .ifBlank { "S-Pen Clip from ${chat.title}" }
+                        com.example.util.ClipboardHelper.copyPlainText(
+                            context = context,
+                            label = "Gemi S-Pen Clip",
+                            text = clipCandidate,
+                            toastMessage = "Clipped to Nexus clipboard"
+                        )
+                    },
+                    onStylusBargeIn = {
+                        if (viewModel != null) {
+                            viewModel.bargeInTtsAndRearmListening("spen_dock_barge_in")
+                        } else {
+                            onStopSpeaking()
+                        }
+                    },
+                    onInsertQuickStamp = {
+                        val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+                        val prefix = if (inputText.text.isBlank()) "" else "${inputText.text.trimEnd()} "
+                        val updated = "$prefix[S-Pen $stamp] "
+                        inputText = TextFieldValue(
+                            text = updated,
+                            selection = androidx.compose.ui.text.TextRange(updated.length)
+                        )
+                    },
+                    cleanMainScreenModeEnabled = vmCleanMainScreenModeEnabled,
+                    isFloatingComposerActive = isInputFloating,
+                    clearEdgeRailAndFloatingInput = true,
+                    applyImePadding = false,
+                    tagPrefix = "chat"
+                )
+
                 // 38.dp Compact Mini Audio / TTS Player directly above the chat composer
                 CompactMiniAudioPlayerBar(
                     state = miniAudioState,
@@ -2251,6 +2302,34 @@ fun ChatDetailScreen(
                     tagPrefix = "chat",
                     onOpenBufferDialog = onOpenBufferBridgeDialog,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+
+                com.example.ui.components.DeskStandAmbientRadarDock(
+                    visible = !vmCleanMainScreenModeEnabled && (
+                        localConfigForErgonomics.screenWidthDp >= 600 ||
+                            activeDeviceEnvelope.activeParameters.enableLandscapeTwoPane ||
+                            activeDeviceEnvelope.hardwareKey == com.example.profile.HardwareTargetKey.LENOVO_TB336FU
+                        ),
+                    isHandsFreeRadarActive = isHandsFreeActive && !isSleepMode,
+                    isEngineListening = isActivelyListeningInChat || isWakeWordListening,
+                    audioRmsDb = audioRmsDb,
+                    activeAcousticSlot = activeDeviceEnvelope.activeAcousticSlot,
+                    activeWakePhrase = chat.wakeWord,
+                    onToggleRadar = {
+                        if (isSleepMode) {
+                            requestHandsFreeRadarToggle(true)
+                        } else {
+                            requestHandsFreeRadarToggle(!isHandsFreeActive)
+                        }
+                    },
+                    onInstantBargeIn = {
+                        if (viewModel != null) {
+                            viewModel.bargeInTtsAndRearmListening("desk_stand_dock_instant_barge_in")
+                        } else {
+                            onStopSpeaking()
+                            requestHandsFreeRadarToggle(true)
+                        }
+                    }
                 )
             }
 

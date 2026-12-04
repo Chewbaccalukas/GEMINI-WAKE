@@ -249,6 +249,93 @@ data class InAppVisualAlertEvent(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+/**
+ * Canonical v74.0 Audio-Route Haptic Latency Compensation table:
+ * - [BUILTIN_MIC] / [WIRED_HEADSET] = `0ms`
+ * - [USB_AUDIO] = `+25ms`
+ * - [BLUETOOTH_AUDIO] (`BLUETOOTH_SCO` / `BLE_HEADSET` / `A2DP`) = `+85ms`
+ * Total effective offset `(deviceProfileOffsetMs + defaultDeltaMs)` is strictly clamped to `-100..300ms`.
+ */
+enum class AudioRouteHapticKind(
+    val id: String,
+    val displayLabel: String,
+    val defaultDeltaMs: Int
+) {
+    BUILTIN_MIC(
+        id = "BUILTIN_MIC",
+        displayLabel = "Built-In Microphone",
+        defaultDeltaMs = AudioStateMediator.ROUTE_DELTA_BUILTIN_OR_WIRED_MS
+    ),
+    WIRED_HEADSET(
+        id = "WIRED_HEADSET",
+        displayLabel = "Wired Analog Headphones",
+        defaultDeltaMs = AudioStateMediator.ROUTE_DELTA_BUILTIN_OR_WIRED_MS
+    ),
+    USB_AUDIO(
+        id = "USB_AUDIO",
+        displayLabel = "USB-C Digital Audio",
+        defaultDeltaMs = AudioStateMediator.ROUTE_DELTA_USB_AUDIO_MS
+    ),
+    BLUETOOTH_AUDIO(
+        id = "BLUETOOTH_AUDIO",
+        displayLabel = "Bluetooth / BLE / A2DP Headphones",
+        defaultDeltaMs = AudioStateMediator.ROUTE_DELTA_BLUETOOTH_AUDIO_MS
+    );
+
+    companion object {
+        fun fromAudioDeviceType(deviceType: Int): AudioRouteHapticKind = when (deviceType) {
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER,
+            android.media.AudioDeviceInfo.TYPE_BLE_BROADCAST,
+            android.media.AudioDeviceInfo.TYPE_HEARING_AID -> BLUETOOTH_AUDIO
+
+            android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
+            android.media.AudioDeviceInfo.TYPE_USB_ACCESSORY,
+            android.media.AudioDeviceInfo.TYPE_USB_HEADSET -> USB_AUDIO
+
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            android.media.AudioDeviceInfo.TYPE_LINE_ANALOG,
+            android.media.AudioDeviceInfo.TYPE_LINE_DIGITAL,
+            android.media.AudioDeviceInfo.TYPE_AUX_LINE -> WIRED_HEADSET
+
+            else -> BUILTIN_MIC
+        }
+
+        fun fromRouteLabel(routeLabel: String?): AudioRouteHapticKind {
+            val clean = routeLabel?.trim()?.uppercase().orEmpty()
+            return when {
+                clean.contains("BLUETOOTH") ||
+                    clean.contains("SCO") ||
+                    clean.contains("BLE") ||
+                    clean.contains("A2DP") ||
+                    clean == "BT" -> BLUETOOTH_AUDIO
+
+                clean.contains("USB") -> USB_AUDIO
+
+                clean.contains("WIRED") ||
+                    clean.contains("ANALOG") ||
+                    clean.contains("HEADPHONE") ||
+                    clean.contains("3.5MM") -> WIRED_HEADSET
+
+                else -> BUILTIN_MIC
+            }
+        }
+    }
+}
+
+data class AudioRouteHapticState(
+    val activeRouteKind: AudioRouteHapticKind = AudioRouteHapticKind.BUILTIN_MIC,
+    val routeDeltaMs: Int = AudioStateMediator.ROUTE_DELTA_BUILTIN_OR_WIRED_MS,
+    val baseDeviceOffsetMs: Int = com.example.haptics.HapticLightConfig.DEFAULT_AUDIO_SYNC_OFFSET_MS,
+    val effectiveTotalOffsetMs: Int = com.example.haptics.HapticLightConfig.DEFAULT_AUDIO_SYNC_OFFSET_MS,
+    val routeSwitchCount: Int = 0,
+    val lastTransitionSource: String = "init",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
 interface UserPlaybackLeaseCoordinator {
     fun acquireUserPlaybackSession(source: String): Long
     fun releaseUserPlaybackSession(token: Long, reason: String = "playback_complete")
@@ -288,6 +375,13 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
     const val MAX_TRANSIENT_RECOVERY_ATTEMPTS = 3
     const val INITIAL_RECOVERY_BACKOFF_MS = 500L
     const val MAX_RECOVERY_BACKOFF_MS = 4000L
+
+    // Canonical v74.0 Audio-Route Haptic Latency Compensation Constants
+    const val ROUTE_DELTA_BUILTIN_OR_WIRED_MS = 0
+    const val ROUTE_DELTA_USB_AUDIO_MS = 25
+    const val ROUTE_DELTA_BLUETOOTH_AUDIO_MS = 85
+    const val MIN_HAPTIC_TOTAL_OFFSET_MS = -100
+    const val MAX_HAPTIC_TOTAL_OFFSET_MS = 300
 
     private val alertIdSeq = AtomicLong(0L)
     private val leaseTokenSeq = AtomicLong(0L)
@@ -452,6 +546,89 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
 
     fun getSyncedHapticDispatchCount(): Long = syncedHapticSeq.get()
 
+    private val _audioRouteHapticState = MutableStateFlow(AudioRouteHapticState())
+    val audioRouteHapticState: StateFlow<AudioRouteHapticState> = _audioRouteHapticState.asStateFlow()
+
+    /**
+     * Computes the total route-compensated wake-word haptic offset:
+     * `(baseDeviceOffsetMs + routeKind.defaultDeltaMs).coerceIn(-100, 300)`.
+     */
+    fun computeEffectiveHapticSyncOffsetMs(
+        baseDeviceOffsetMs: Int,
+        routeKind: AudioRouteHapticKind = _audioRouteHapticState.value.activeRouteKind
+    ): Int {
+        return (baseDeviceOffsetMs + routeKind.defaultDeltaMs)
+            .coerceIn(MIN_HAPTIC_TOTAL_OFFSET_MS, MAX_HAPTIC_TOTAL_OFFSET_MS)
+    }
+
+    /**
+     * Updates the active audio route kind (`BUILTIN_MIC`, `WIRED_HEADSET`, `USB_AUDIO`,
+     * or `BLUETOOTH_AUDIO`), recalculates the route-compensated haptic sync offset (`-100..300ms`),
+     * and logs `AUDIO_ROUTE_HAPTIC_OFFSET_SWITCH` into the `[SR-Trace]` Ring Buffer.
+     */
+    fun onAudioRouteChanged(
+        routeKind: AudioRouteHapticKind,
+        baseDeviceOffsetMs: Int? = null,
+        source: String = "audio_route_monitor",
+        emitBanner: Boolean = false
+    ): AudioRouteHapticState {
+        val nowMs = clockMsProvider()
+        val resolvedBase = (baseDeviceOffsetMs
+            ?: com.example.haptics.HapticLightPreferenceRepository.configState.value.hapticAudioSyncOffsetMs)
+            .coerceIn(MIN_HAPTIC_TOTAL_OFFSET_MS, MAX_HAPTIC_TOTAL_OFFSET_MS)
+        val effectiveTotal = computeEffectiveHapticSyncOffsetMs(resolvedBase, routeKind)
+        val previous = _audioRouteHapticState.value
+        val didSwitch = previous.activeRouteKind != routeKind || previous.routeSwitchCount == 0
+        val nextCount = if (didSwitch) previous.routeSwitchCount + 1 else previous.routeSwitchCount
+        val nextState = AudioRouteHapticState(
+            activeRouteKind = routeKind,
+            routeDeltaMs = routeKind.defaultDeltaMs,
+            baseDeviceOffsetMs = resolvedBase,
+            effectiveTotalOffsetMs = effectiveTotal,
+            routeSwitchCount = nextCount,
+            lastTransitionSource = source,
+            updatedAtMs = nowMs
+        )
+        _audioRouteHapticState.value = nextState
+        if (didSwitch) {
+            runCatching {
+                com.example.util.VoiceCrashlyticsMonitor.logVoiceBreadcrumb(
+                    stage = "AUDIO_ROUTE_HAPTIC_OFFSET_SWITCH",
+                    details = "route=${routeKind.id} deltaMs=${routeKind.defaultDeltaMs} baseMs=$resolvedBase totalMs=$effectiveTotal source=$source"
+                )
+            }
+            if (emitBanner) {
+                val deltaSign = if (routeKind.defaultDeltaMs >= 0) "+${routeKind.defaultDeltaMs}" else "${routeKind.defaultDeltaMs}"
+                emitVisualAlert(
+                    title = "Audio Route Haptic Sync",
+                    message = "${routeKind.displayLabel} ($deltaSign ms • Total ${effectiveTotal}ms)",
+                    category = "AUDIO_ROUTE_HAPTIC_SYNC",
+                    visualHapticOnly = true
+                )
+            }
+        }
+        return nextState
+    }
+
+    /**
+     * Convenience entry point mapping an Android [android.media.AudioDeviceInfo] `type` integer
+     * onto the canonical [AudioRouteHapticKind] latency table (`0ms` / `+25ms` / `+85ms`).
+     */
+    fun onAudioDeviceTypeChanged(
+        audioDeviceType: Int,
+        baseDeviceOffsetMs: Int? = null,
+        source: String = "audio_device_info",
+        emitBanner: Boolean = false
+    ): AudioRouteHapticState {
+        val mappedKind = AudioRouteHapticKind.fromAudioDeviceType(audioDeviceType)
+        return onAudioRouteChanged(
+            routeKind = mappedKind,
+            baseDeviceOffsetMs = baseDeviceOffsetMs,
+            source = "$source:type=$audioDeviceType",
+            emitBanner = emitBanner
+        )
+    }
+
     /**
      * Synchronizes tactile feedback with audio feedback start by delaying the haptic pulse by
      * [offsetMsOverride] (defaults to [com.example.haptics.HapticLightConfig.hapticAudioSyncOffsetMs],
@@ -467,8 +644,8 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
         val configuredOffset = (offsetMsOverride
             ?: com.example.haptics.HapticLightPreferenceRepository.configState.value.hapticAudioSyncOffsetMs)
             .coerceIn(
-                com.example.haptics.HapticLightConfig.MIN_AUDIO_SYNC_OFFSET_MS,
-                com.example.haptics.HapticLightConfig.MAX_AUDIO_SYNC_OFFSET_MS
+                MIN_HAPTIC_TOTAL_OFFSET_MS,
+                MAX_HAPTIC_TOTAL_OFFSET_MS
             )
         lastScheduledHapticSyncOffsetMs = configuredOffset
         syncedHapticSeq.incrementAndGet()
@@ -488,7 +665,8 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
 
     /**
      * Dispatches confidence-tiered wake-word haptic feedback aligned with audio cue start via [scheduleSyncedHapticPulse]
-     * using the active device-specific [com.example.haptics.DeviceHapticOffsetProfile] when present.
+     * using the active device-specific [com.example.haptics.DeviceHapticOffsetProfile] plus canonical
+     * [AudioRouteHapticKind] compensation (`0ms` built-in/wired, `+25ms` USB-C, `+85ms` Bluetooth/BLE/A2DP).
      */
     fun dispatchSyncedWakeWordHaptic(
         context: Context,
@@ -503,8 +681,10 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
             smallestScreenWidthDp = context.resources?.configuration?.smallestScreenWidthDp ?: 412
         )
         val config = com.example.haptics.HapticLightPreferenceRepository.configState.value
-        val resolvedDeviceOffset = offsetMsOverride ?: config.resolveEffectiveWakeOffsetMs(hwTarget.name)
-        return scheduleSyncedHapticPulse(offsetMsOverride = resolvedDeviceOffset) { appliedOffset ->
+        val baseDeviceOffset = config.resolveEffectiveWakeOffsetMs(hwTarget.name)
+        val resolvedTotalOffset = offsetMsOverride
+            ?: computeEffectiveHapticSyncOffsetMs(baseDeviceOffset, _audioRouteHapticState.value.activeRouteKind)
+        return scheduleSyncedHapticPulse(offsetMsOverride = resolvedTotalOffset) { appliedOffset ->
             com.example.haptics.HapticManager.triggerWakeWordConfidenceHaptic(
                 context = context,
                 matchedPhrase = matchedPhrase,
@@ -1468,6 +1648,7 @@ object AudioStateMediator : UserPlaybackLeaseCoordinator {
         _hardwareEffectsStatus.value = HardwareAudioEffectsStatus()
         _micOwner.value = VoiceMicOwner.NONE
         _hasPassiveOrActiveAudioFocus.value = false
+        _audioRouteHapticState.value = AudioRouteHapticState()
         _disciplineState.value = AudioDisciplineState()
         _inAppVisualAlert.value = null
     }

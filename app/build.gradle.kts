@@ -18,8 +18,8 @@ android {
     applicationId = "com.aistudio.geminiwake.vztrkq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 73
-    versionName = "73.0"
+    versionCode = 74
+    versionName = "74.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -277,6 +277,8 @@ fun shouldDisableUnnecessaryBuildTask(taskName: String, skipAllLint: Boolean): B
   if (
     taskName.contains("uploadCrashlyticsMappingFile", ignoreCase = true) ||
       taskName.contains("VersionControlInfo", ignoreCase = true) ||
+      taskName.contains("NativeSymbolTables", ignoreCase = true) ||
+      taskName.contains("NativeDebugMetadata", ignoreCase = true) ||
       taskName.equals("buildKotlinToolingMetadata", ignoreCase = true)
   ) {
     return true

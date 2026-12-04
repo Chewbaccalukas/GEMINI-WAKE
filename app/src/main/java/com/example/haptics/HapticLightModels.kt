@@ -697,6 +697,11 @@ data class HapticLightConfig(
         const val DEFAULT_HUD_NORM_X = 0.50f
         const val DEFAULT_HUD_NORM_Y = 0.08f
         const val MAX_CUSTOM_RHYTHMS = 16
+        const val MAX_VAULT_TAP_INTERVALS = 32
+        const val MIN_VAULT_TAP_INTERVAL_MS = 0L
+        const val MAX_VAULT_TAP_INTERVAL_MS = 5000L
+        const val MIN_VAULT_TOTAL_OFFSET_MS = -100
+        const val MAX_VAULT_TOTAL_OFFSET_MS = 300
 
         fun defaultColorLinks(): Map<String, ColorPatternWakeLink> = mapOf(
             LightColorChoice.ELECTRIC_CYAN.id to ColorPatternWakeLink(
@@ -774,3 +779,40 @@ data class HapticDispatchRecord(
     val viewHapticPerformed: Boolean,
     val vividCycled: Boolean
 )
+
+/**
+ * Portable v74.0 Cloud Backup Vault payload bundling custom tapped waveforms from the
+ * Haptic Rhythm Lab and per-device audio-to-haptic latency offset profiles (`SM-N981U`,
+ * `LENOVO_TB336FU`, `GENERAL_ANDROID`) without altering Room `v29` or the 26-key `device_profiles` rule.
+ */
+@Immutable
+data class HapticVaultBackupPayload(
+    val schemaVersion: Int = 74,
+    val exportedAtEpochMs: Long = System.currentTimeMillis(),
+    val sourceHardwareKey: String = "GENERAL_ANDROID",
+    val selectedCustomRhythmId: String = "",
+    val customRhythms: List<CustomHapticRhythm> = emptyList(),
+    val deviceOffsetProfiles: Map<String, DeviceHapticOffsetProfile> = emptyMap(),
+    val routeLatencyDeltasMs: Map<String, Int> = mapOf(
+        "BUILTIN_MIC" to 0,
+        "WIRED_HEADSET" to 0,
+        "USB_AUDIO" to 25,
+        "BLUETOOTH_AUDIO" to 85
+    )
+)
+
+sealed class HapticVaultRestoreResult {
+    data class Success(
+        val restoredNewRhythmCount: Int,
+        val updatedExistingRhythmCount: Int,
+        val totalRhythmCount: Int,
+        val restoredOffsetProfileCount: Int,
+        val selectedCustomRhythmId: String,
+        val payload: HapticVaultBackupPayload
+    ) : HapticVaultRestoreResult()
+
+    data class InvalidPayload(
+        val errorMessage: String
+    ) : HapticVaultRestoreResult()
+}
+

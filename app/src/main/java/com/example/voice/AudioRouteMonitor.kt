@@ -268,6 +268,16 @@ object AudioRouteMonitor {
             isUsbConnected = usbOut != null || usbIn != null,
             hasUsbMicInput = usbIn != null
         )
+        val activeDeviceType = when {
+            hasBt -> AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+            usbOut != null -> usbOut.type
+            usbIn != null -> usbIn.type
+            else -> AudioDeviceInfo.TYPE_BUILTIN_MIC
+        }
+        AudioStateMediator.onAudioDeviceTypeChanged(
+            audioDeviceType = activeDeviceType,
+            source = "AudioRouteMonitor.refresh:$tag"
+        )
         LatencyTelemetryTracker.forceAudioInputRoute(tag)
         StreamingVoicePlayer.getActiveInstance()?.refreshAudioOutputRoute()
         TextToSpeechManager.getActiveInstance()?.refreshAudioOutputRoute()

@@ -50,10 +50,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -462,7 +464,11 @@ fun CloudBackupVaultScreen(
                         .fillMaxWidth()
                         .weight(1f)
                 )
-            } else if (cloudChats.isEmpty()) {
+            } else {
+                HapticCloudVaultBundleCard(
+                    snackbarHostState = snackbarHostState
+                )
+                if (cloudChats.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -770,7 +776,142 @@ fun CloudBackupVaultScreen(
                         }
                     }
                 }
+                }
             }
         }
     }
 }
+
+@Composable
+fun HapticCloudVaultBundleCard(
+    snackbarHostState: SnackbarHostState? = null,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val hapticConfig by com.example.haptics.HapticLightPreferenceRepository.configState.collectAsState()
+    val routeHapticState by com.example.voice.AudioStateMediator.audioRouteHapticState.collectAsState()
+    var statusText by remember { mutableStateOf("Ready • Idempotent Rhythm & Offset Vault Bundle") }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .testTag("cloud_vault_haptic_bundle_card"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Haptic Calibration & Rhythm Vault",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                    val routeDeltaLabel = if (routeHapticState.routeDeltaMs >= 0) {
+                        "+${routeHapticState.routeDeltaMs}ms"
+                    } else {
+                        "${routeHapticState.routeDeltaMs}ms"
+                    }
+                    Text(
+                        text = "${hapticConfig.customRhythmLibrary.size} custom rhythms • ${hapticConfig.deviceHapticOffsetProfiles.size} device profiles • Route: ${routeHapticState.activeRouteKind.id} ($routeDeltaLabel)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("cloud_vault_haptic_bundle_summary_text")
+                    )
+                }
+            }
+
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("cloud_vault_haptic_bundle_status_text")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val exportedJson = com.example.haptics.HapticLightPreferenceRepository.exportHapticVaultBackupJson(context)
+                        val rhythmCount = hapticConfig.customRhythmLibrary.size
+                        val profileCount = hapticConfig.deviceHapticOffsetProfiles.size
+                        statusText = "Backed up $rhythmCount rhythms & $profileCount offset profiles (${exportedJson.length} bytes)"
+                        if (snackbarHostState != null) {
+                            scope.launch {
+                                snackbarHostState.showAudioGatedSnackbar(
+                                    context = context,
+                                    message = statusText,
+                                    duration = SnackbarDuration.Short,
+                                    category = "HAPTIC_VAULT_BACKUP"
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("cloud_vault_backup_haptics_button")
+                ) {
+                    Text(
+                        text = "Backup Haptics",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        val cachedJson = com.example.haptics.HapticLightPreferenceRepository.getCachedHapticVaultBackupJson(context)
+                            ?: com.example.haptics.HapticLightPreferenceRepository.exportHapticVaultBackupJson(context)
+                        when (val res = com.example.haptics.HapticLightPreferenceRepository.restoreHapticVaultBackupJson(context, cachedJson)) {
+                            is com.example.haptics.HapticVaultRestoreResult.Success -> {
+                                statusText = "Restored Haptics (${res.totalRhythmCount} rhythms • ${res.restoredNewRhythmCount} new, ${res.updatedExistingRhythmCount} updated)"
+                            }
+                            is com.example.haptics.HapticVaultRestoreResult.InvalidPayload -> {
+                                statusText = "Restore skipped: ${res.errorMessage}"
+                            }
+                        }
+                        if (snackbarHostState != null) {
+                            scope.launch {
+                                snackbarHostState.showAudioGatedSnackbar(
+                                    context = context,
+                                    message = statusText,
+                                    duration = SnackbarDuration.Short,
+                                    category = "HAPTIC_VAULT_RESTORE"
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("cloud_vault_restore_haptics_button")
+                ) {
+                    Text(
+                        text = "Restore Haptics",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+        }
+    }
+}
+

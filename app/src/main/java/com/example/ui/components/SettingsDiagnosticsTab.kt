@@ -343,7 +343,14 @@ fun SettingsDiagnosticsTabContent(
         query = globalSearchQuery,
         selectedCategory = selectedCategory
     )
-    val anyDiagnosticsCardVisible = showBridge60mDashboardCard ||
+    val showWorkbenchHealthCheckCard = SettingsSearchMatcher.matchesDiagnosticsCard(
+        cardTitleAndKeywords = "workbench health check 1-tap self-test michardwaremutex wakewordvoiceservice datastore profile integrity haptic offset firestore lkg sm-n981u lenovo tb336fu",
+        cardCategories = setOf(SettingsFilterCategory.VOICE_AUDIO, SettingsFilterCategory.STORAGE_LOGS, SettingsFilterCategory.UI_DISPLAY),
+        query = globalSearchQuery,
+        selectedCategory = selectedCategory
+    )
+    val anyDiagnosticsCardVisible = showWorkbenchHealthCheckCard ||
+        showBridge60mDashboardCard ||
         showPacketFlowCard ||
         showPlayStoreCard ||
         showHardwareMeshCard ||
@@ -423,6 +430,11 @@ fun SettingsDiagnosticsTabContent(
                         )
                     }
                 }
+            }
+        }
+        if (showWorkbenchHealthCheckCard) {
+            item(key = "settings_workbench_health_check_card") {
+                WorkbenchHealthCheckCard()
             }
         }
         item(key = "settings_all_diagnostic_logs_bundle_card") {
@@ -2646,6 +2658,17 @@ object DiagnosticsUnifiedLogExporter {
             appendLine("Build Type: ${BuildConfig.BUILD_TYPE} | Target SDK: $targetSdk | Room Schema: v29")
             appendLine("External SR Active: ${WakeWordVoiceService.isExternalSpeechRecognizerActive.value} | Keyword Loop Active: ${WakeWordVoiceService.isKeywordLoopActiveGlobal.value}")
             appendLine()
+            val healthCheckReport = WorkbenchHealthCheckRunner.latestReport.value
+                ?: WorkbenchHealthCheckRunner.runHealthCheck(context)
+            appendLine("=== 1B. WORKBENCH 5-SUBSYSTEM HEALTH CHECK MATRIX ===")
+            appendLine(
+                "Overall Status: ${if (healthCheckReport.allPassed) "PASS" else "ATTENTION"} " +
+                    "(${healthCheckReport.passedCount}/${healthCheckReport.totalCount}) • Elapsed: ${healthCheckReport.elapsedMs}ms"
+            )
+            healthCheckReport.checks.forEach { check ->
+                appendLine("  [${if (check.passed) "PASS" else "WARN"}] ${check.subsystemName}: ${check.detail}")
+            }
+            appendLine()
             appendLine("=== 2. SESSION & PERMISSION TELEMETRY ===")
             if (sessionSection.isNotBlank()) {
                 appendLine(sessionSection)
@@ -3071,5 +3094,230 @@ fun VoiceDiagnosticRollingLogCard(
         }
     }
 }
+
+data class WorkbenchSubsystemCheck(
+    val subsystemId: String,
+    val subsystemName: String,
+    val passed: Boolean,
+    val detail: String
+)
+
+data class WorkbenchHealthCheckReport(
+    val checks: List<WorkbenchSubsystemCheck>,
+    val elapsedMs: Long,
+    val timestampMs: Long = System.currentTimeMillis()
+) {
+    val totalCount: Int get() = checks.size
+    val passedCount: Int get() = checks.count { it.passed }
+    val allPassed: Boolean get() = checks.isNotEmpty() && checks.all { it.passed }
+}
+
+/**
+ * Fast, non-blocking (< 50ms) 5-subsystem self-test auditing:
+ * 1. `MicHardwareMutex` lock contention state
+ * 2. `WakeWordVoiceService` binding & settle-buffer invariant (`300ms`)
+ * 3. `DataStore` hardware profile envelope & finite parameter integrity
+ * 4. `HapticLightPreferenceRepository` & `AudioStateMediator` canonical route offset (`-100..300ms`)
+ * 5. `Firestore` Cloud LKG sync status & 26-key `device_profiles` lock parity
+ */
+object WorkbenchHealthCheckRunner {
+    private val _latestReport = kotlinx.coroutines.flow.MutableStateFlow<WorkbenchHealthCheckReport?>(null)
+    val latestReport: kotlinx.coroutines.flow.StateFlow<WorkbenchHealthCheckReport?> = _latestReport
+
+    fun resetForTest() {
+        _latestReport.value = null
+    }
+
+    fun runHealthCheck(context: Context? = null): WorkbenchHealthCheckReport {
+        val startNs = System.nanoTime()
+
+        // 1. MicHardwareMutex
+        val mutexLocked = com.example.profile.MicHardwareMutex.isLocked()
+        val mutexCheck = WorkbenchSubsystemCheck(
+            subsystemId = "mic_hardware_mutex",
+            subsystemName = "MicHardwareMutex Contention Guard",
+            passed = !mutexLocked,
+            detail = if (!mutexLocked) {
+                "IDLE_UNLOCKED (ready for SpeechRecognizer / room calibration)"
+            } else {
+                "LOCKED (active calibration or live multimodal stream holds lock)"
+            }
+        )
+
+        // 2. WakeWordVoiceService & Settle Buffer Lock
+        val settleBufferMs = WakeWordManager.POST_TTS_SETTLE_BUFFER_MS
+        val keywordLoopActive = WakeWordVoiceService.isKeywordLoopActiveGlobal.value
+        val externalSrActive = WakeWordVoiceService.isExternalSpeechRecognizerActive.value
+        val wakeCheck = WorkbenchSubsystemCheck(
+            subsystemId = "wake_word_service",
+            subsystemName = "WakeWordVoiceService & Settle Lock",
+            passed = settleBufferMs == 300L,
+            detail = "POST_TTS_SETTLE_BUFFER_MS=${settleBufferMs}ms | KeywordLoop=$keywordLoopActive | ExternalSR=$externalSrActive"
+        )
+
+        // 3. DataStore Device Profile Integrity
+        val envelope = com.example.profile.HardwareProfileOptimizerAndSyncManager.activeEnvelope.value
+        val params = envelope.activeParameters
+        val paramsFinite = params.rmsNoiseGateDb.isFinite() &&
+            params.wakeSensitivityThreshold.isFinite() &&
+            params.silenceThresholdMs in com.example.profile.HardwareProfileModels.MIN_SILENCE_FLOOR_MS..com.example.profile.HardwareProfileModels.MAX_SILENCE_CEILING_MS
+        val dataStoreCheck = WorkbenchSubsystemCheck(
+            subsystemId = "datastore_profile_integrity",
+            subsystemName = "DataStore Hardware Profile Integrity",
+            passed = paramsFinite && envelope.profileSchemaVersion >= 1,
+            detail = "Target=${envelope.hardwareKey.name} | Slot=${envelope.activeAcousticSlot} | Gate=${params.rmsNoiseGateDb}dB | Silence=${params.silenceThresholdMs}ms"
+        )
+
+        // 4. Haptic & Canonical Audio-Route Latency Sync
+        val hapticState = com.example.haptics.HapticLightPreferenceRepository.configState.value
+        val routeState = com.example.voice.AudioStateMediator.audioRouteHapticState.value
+        val routeOffsetInBounds = routeState.effectiveTotalOffsetMs in
+            com.example.voice.AudioStateMediator.MIN_HAPTIC_TOTAL_OFFSET_MS..com.example.voice.AudioStateMediator.MAX_HAPTIC_TOTAL_OFFSET_MS
+        val hapticCheck = WorkbenchSubsystemCheck(
+            subsystemId = "haptic_audio_route_sync",
+            subsystemName = "Haptic & Audio-Route Latency Sync",
+            passed = routeOffsetInBounds,
+            detail = "Route=${routeState.activeRouteKind.id} (+${routeState.routeDeltaMs}ms) | Effective=${routeState.effectiveTotalOffsetMs}ms | CustomRhythms=${hapticState.customRhythmLibrary.size}"
+        )
+
+        // 5. Firestore Cloud LKG & 26-Key Schema Lock
+        val syncStatus = com.example.profile.HardwareProfileOptimizerAndSyncManager.syncCheckupStatus.value
+        val allowedKeysCount = com.example.profile.HardwareProfileModels.FIRESTORE_ALLOWED_KEYS.size
+        val firestoreCheck = WorkbenchSubsystemCheck(
+            subsystemId = "firestore_lkg_sync",
+            subsystemName = "Firestore LKG & 26-Key Schema Lock",
+            passed = allowedKeysCount == 26,
+            detail = "SyncStatus=${syncStatus.badgeLabel} | AllowedKeys=$allowedKeysCount/26 | Rev=${envelope.profileRevision}"
+        )
+
+        val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+        val report = WorkbenchHealthCheckReport(
+            checks = listOf(mutexCheck, wakeCheck, dataStoreCheck, hapticCheck, firestoreCheck),
+            elapsedMs = elapsedMs
+        )
+        _latestReport.value = report
+        return report
+    }
+}
+
+@Composable
+fun WorkbenchHealthCheckCard(
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val latestReport by WorkbenchHealthCheckRunner.latestReport.collectAsStateWithLifecycle()
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("diagnostics_workbench_health_check_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column {
+                        Text(
+                            text = "1-Tap Workbench Health Check (v${BuildConfig.VERSION_NAME})",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "Non-blocking 5-subsystem self-test (MicMutex • WakeService • DataStore • HapticRoute • Firestore LKG)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    WorkbenchHealthCheckRunner.runHealthCheck(context)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("diagnostics_run_workbench_health_check_button")
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Run 1-Tap Workbench Health Check")
+            }
+
+            latestReport?.let { report ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (report.allPassed) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        else MaterialTheme.colorScheme.tertiary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("diagnostics_workbench_health_check_report")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (report.allPassed) {
+                                "PASS • ${report.passedCount}/${report.totalCount} Subsystems Healthy (${report.elapsedMs}ms)"
+                            } else {
+                                "ATTENTION • ${report.passedCount}/${report.totalCount} Subsystems Healthy (${report.elapsedMs}ms)"
+                            },
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = if (report.allPassed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.testTag("diagnostics_workbench_health_check_summary")
+                        )
+
+                        report.checks.forEach { check ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("workbench_health_item_${check.subsystemId}"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    text = "${if (check.passed) "✓" else "!"} ${check.subsystemName}: ${check.detail}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 

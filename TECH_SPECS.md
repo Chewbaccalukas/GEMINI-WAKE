@@ -1,6 +1,6 @@
-# Gemi Wake Up — v69.0 (`versionCode = 69`) Post-Build Technical Specification
+# Gemi Wake Up — v74.0 (`versionCode = 74`) Post-Build Technical Specification
 
-> **Build Gate Status**: `STAGE_4_VERIFIED` — Play Store bump to `versionCode = 69` / `versionName = "69.0"` with Persistent Toggleable Haptic & Audio Confidence HUD (with raw sensor timestamp Debug Mode), Haptic Rhythm Lab in Settings, Adaptive Haptic Calibration Wizard + Optional AI Smart Calibration, and Samsung Galaxy Note 20 5G / Lenovo IdeaTab Gen 2 verification.
+> **Build Gate Status**: `STAGE_4_VERIFIED` — Play Store bump to `versionCode = 74` / `versionName = "74.0"` with Canonical Audio-Route Haptic Latency Auto-Switching (`0ms / +25ms / +85ms`), Idempotent Haptic Cloud Vault Bundle + Local DataStore Sync, Collapsible S-Pen Quick Actions Dock Bar (`SM-N981U`), Desk-Stand Ambient Radar Dock (`LENOVO_TB336FU`), and 1-Tap Workbench Health Check & Unified Diagnostic Log Header.
 
 ---
 
@@ -11,7 +11,7 @@
 | **Application ID** | `com.aistudio.geminiwake.vztrkq` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
 | **Namespace** | `com.example` | `app/build.gradle.kts` |
 | **Launcher Name (`app_name`)** | `Gemi` | `app/src/main/res/values/strings.xml`, `metadata.json`, `ArchitectureInvariantsTest` |
-| **Version Code / Name** | `versionCode = 69` / `versionName = "69.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
+| **Version Code / Name** | `versionCode = 74` / `versionName = "74.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
 | **Room Database Schema** | `AppDatabase` locked at `version = 29` (20 `@Entity` tables, zero migrations/column edits) | `ARCHITECTURE_LOCKS.md`, `ArchitectureInvariantsTest` (non-synthetic/non-static field fingerprint) |
 | **Acoustic Settle Buffer** | `WakeWordManager.POST_TTS_SETTLE_BUFFER_MS = 300L` | `WakeWordManager.kt`, `ArchitectureInvariantsTest` |
 | **Dictation Silence Floor** | `MIN_DICTATION_SILENCE_FLOOR_MS = 1500L` (`0L` = Manual Send / Off, `2500L` runtime clamp) | `AppSettingsManager.kt`, `SpeechRecognitionCoordinator.kt`, `firestore.rules` |
@@ -281,4 +281,35 @@
 - **`VoiceUpgradeV68UnitTest`**: `8/8 PASSED` (`--max-workers=1`)
 - **`PlayStoreCompactTabsAndStorageSuiteTest` / `ChatOptionsDrawerAndAudioRouteTest` / `BareHomeWakeHandoffLatchAndSensitivityTest`**: `14/14 PASSED` (`--max-workers=1`)
 - **`compile_applet`**: `BUILD SUCCEEDED`
+
+---
+
+## 13. v74.0 Dual-Device Ergonomics, Audio-Route Haptic Latency Auto-Switch, Idempotent Haptic Cloud Vault & 1-Tap Workbench Health Check (`versionCode = 74`, `versionName = "74.0"`)
+
+### 13.1 Canonical Audio-Route Haptic Latency Auto-Switching (`AudioStateMediator.kt`, `AudioRouteMonitor.kt`)
+- **Single Canonical Delta Table (`AudioRouteHapticKind`)**:
+  - `BUILTIN_MIC` (`TYPE_BUILTIN_MIC`, `TYPE_BUILTIN_SPEAKER`, `TYPE_BUILTIN_EARPIECE`) -> `0 ms` (`ROUTE_DELTA_BUILTIN_OR_WIRED_MS = 0`).
+  - `WIRED_HEADSET` (`TYPE_WIRED_HEADSET`, `TYPE_WIRED_HEADPHONES`, `TYPE_LINE_ANALOG`, `TYPE_LINE_DIGITAL`, `TYPE_AUX_LINE`) -> `0 ms` (`ROUTE_DELTA_BUILTIN_OR_WIRED_MS = 0`).
+  - `USB_AUDIO` (`TYPE_USB_HEADSET`, `TYPE_USB_DEVICE`, `TYPE_USB_ACCESSORY`, `TYPE_DOCK`) -> `+25 ms` (`ROUTE_DELTA_USB_AUDIO_MS = 25`).
+  - `BLUETOOTH_AUDIO` (`TYPE_BLUETOOTH_SCO`, `TYPE_BLUETOOTH_A2DP`, `TYPE_BLE_HEADSET`, `TYPE_BLE_SPEAKER`, `TYPE_BLE_BROADCAST`, `TYPE_HEARING_AID`) -> `+85 ms` (`ROUTE_DELTA_BLUETOOTH_AUDIO_MS = 85`).
+- **Clamping & Telemetry**:
+  - `computeEffectiveHapticSyncOffsetMs` clamps `(baseDeviceOffsetMs + routeDeltaMs)` to `-100..300 ms` (`MIN_HAPTIC_TOTAL_OFFSET_MS..MAX_HAPTIC_TOTAL_OFFSET_MS`) and logs `AUDIO_ROUTE_HAPTIC_OFFSET_SWITCH` breadcrumbs into `VoiceCrashlyticsMonitor`.
+
+### 13.2 Idempotent Haptic Cloud Vault Bundle + Local DataStore Sync (`HapticLightModels.kt`, `HapticLightPreferenceRepository.kt`, `CloudBackupVaultScreen.kt`)
+- **Defensive Schema Validation & Idempotent Upsert**:
+  - Exports `HapticVaultBackupPayload` (`schemaVersion = 74`, `customRhythms`, `deviceOffsetProfiles`, `selectedCustomRhythmId`) and restores via `restoreHapticVaultBackupJson(...)` wrapped in `runCatching`.
+  - Deduplicates `CustomHapticRhythm` entries by `id` (upsert in place, zero duplicate accumulation on repeated restores), clamps `tapIntervalsMs` to `<= 32` intervals within `0..5000 ms`, and clamps `DeviceHapticOffsetProfile.latencyOffsetMs` to `-100..300 ms`.
+  - Zero edits to `firestore.rules` (leaving `device_profiles` strictly locked at 26 keys).
+
+### 13.3 Collapsible S-Pen Quick Actions Dock Bar (`SM-N981U`) & Desk-Stand Ambient Radar Dock (`LENOVO_TB336FU`) (`DualDeviceErgonomicsDocks.kt`, `ChatDetailScreen.kt`, `NexusWorkspaceOverlay.kt`)
+- **Samsung Galaxy Note 20 5G (`412 × 915 dp`) Collapsible S-Pen Quick Actions Dock Bar (`CollapsibleSPenQuickActionsDockBar`)**:
+  - Respects `cleanMainScreenModeEnabled` (auto-hides in Clean Mode), `imePadding()`, `36.dp` edge-rail clearance for `UnifiedDockableEdgeRail`, and `FloatingMovableChatInput` clearance.
+  - Expands into a horizontally scrollable (`Modifier.horizontalScroll(rememberScrollState())`) pill strip with `>= 48.dp` touch targets for **Stylus Dictate**, **Clip to Nexus**, **Stylus Barge-In**, and **Quick Stamp**.
+- **Lenovo IdeaTab Gen 2 (`800 × 1280 dp` / landscape `1280 × 800 dp`) Desk-Stand Ambient Radar Dock (`DeskStandAmbientRadarDock`)**:
+  - High-contrast far-field card inside `NexusWorkspaceOverlay` (`>= 600.dp` width or `enableLandscapeTwoPane`) with `>= 56.dp` **Mute/Resume Radar** (`desk_stand_toggle_radar_button`) and **Instant Barge-In** (`desk_stand_instant_barge_in_button`) actions, live RMS dB meter, active acoustic slot badge (`QUIET` / `NOISY`), and active audio route latency badge.
+
+### 13.4 1-Tap Workbench Health Check & Unified Diagnostic Log Header (`SettingsDiagnosticsTab.kt`)
+- **In-Memory 5-Subsystem Audit (`WorkbenchHealthCheckRunner.runHealthCheck`)**:
+  - Audits **(1) Service-Hosted `SpeechRecognizer` Bridge**, **(2) `MicHardwareMutex` Contention Guard**, **(3) Acoustic Vault & Settle Buffer (`300ms`)**, **(4) Haptic & Audio-Route Latency Sync (`-100..300ms`)**, and **(5) Cloud Profile & Room Schema Parity (`v29`, `26` keys)** in `< 50ms` with zero hardware side effects.
+  - Embeds `=== 1B. WORKBENCH 5-SUBSYSTEM HEALTH CHECK MATRIX ===` into `DiagnosticsUnifiedLogExporter.buildUnifiedDiagnosticLog`.
 

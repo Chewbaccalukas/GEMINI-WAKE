@@ -602,6 +602,36 @@ fun NexusWorkspaceOverlay(
                             label = pdfExportProgressLabel
                         )
 
+                        val nexusEnvelope by com.example.profile.HardwareProfileOptimizerAndSyncManager.activeEnvelope.collectAsStateWithLifecycle()
+                        val nexusCleanMode by (mainViewModel?.cleanMainScreenModeEnabled?.collectAsStateWithLifecycle()
+                            ?: remember { mutableStateOf(false) })
+                        var isNexusSPenDockExpanded by remember { mutableStateOf(false) }
+
+                        com.example.ui.components.CollapsibleSPenQuickActionsDockBar(
+                            enabled = nexusEnvelope.activeParameters.enableSPenQuickActions ||
+                                nexusEnvelope.hardwareKey == com.example.profile.HardwareTargetKey.SAMSUNG_SM_N981U,
+                            expanded = isNexusSPenDockExpanded,
+                            onExpandedChange = { isNexusSPenDockExpanded = it },
+                            onStylusDictate = {
+                                nexusViewModel.postStatus("S-Pen Stylus Dictation ready in Nexus")
+                            },
+                            onClipToNexus = {
+                                nexusViewModel.selectTab(NexusWorkspaceTab.CLIPS)
+                                nexusViewModel.postStatus("S-Pen Clips opened in Nexus")
+                            },
+                            onStylusBargeIn = {
+                                nexusViewModel.postStatus("S-Pen Stylus Barge-In triggered")
+                            },
+                            onInsertQuickStamp = {
+                                val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+                                nexusViewModel.postStatus("S-Pen Quick Stamp [$stamp] logged")
+                            },
+                            cleanMainScreenModeEnabled = nexusCleanMode,
+                            clearEdgeRailAndFloatingInput = false,
+                            applyImePadding = false,
+                            tagPrefix = "nexus"
+                        )
+
                         NexusWorkspaceBodyContent(
                             selectedTab = selectedTab,
                             onSelectTab = nexusViewModel::selectTab,
@@ -706,6 +736,36 @@ fun NexusWorkspaceOverlay(
                         NexusWorkspacePdfProgressBanner(
                             visible = isPdfGenerationInProgress,
                             label = pdfExportProgressLabel
+                        )
+
+                        val nexusFloatingEnvelope by com.example.profile.HardwareProfileOptimizerAndSyncManager.activeEnvelope.collectAsStateWithLifecycle()
+                        val nexusFloatingCleanMode by (mainViewModel?.cleanMainScreenModeEnabled?.collectAsStateWithLifecycle()
+                            ?: remember { mutableStateOf(false) })
+                        var isNexusFloatingSPenExpanded by remember { mutableStateOf(false) }
+
+                        com.example.ui.components.CollapsibleSPenQuickActionsDockBar(
+                            enabled = nexusFloatingEnvelope.activeParameters.enableSPenQuickActions ||
+                                nexusFloatingEnvelope.hardwareKey == com.example.profile.HardwareTargetKey.SAMSUNG_SM_N981U,
+                            expanded = isNexusFloatingSPenExpanded,
+                            onExpandedChange = { isNexusFloatingSPenExpanded = it },
+                            onStylusDictate = {
+                                nexusViewModel.postStatus("S-Pen Stylus Dictation ready in Nexus")
+                            },
+                            onClipToNexus = {
+                                nexusViewModel.selectTab(NexusWorkspaceTab.CLIPS)
+                                nexusViewModel.postStatus("S-Pen Clips opened in Nexus")
+                            },
+                            onStylusBargeIn = {
+                                nexusViewModel.postStatus("S-Pen Stylus Barge-In triggered")
+                            },
+                            onInsertQuickStamp = {
+                                val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+                                nexusViewModel.postStatus("S-Pen Quick Stamp [$stamp] logged")
+                            },
+                            cleanMainScreenModeEnabled = nexusFloatingCleanMode,
+                            clearEdgeRailAndFloatingInput = false,
+                            applyImePadding = false,
+                            tagPrefix = "nexus_floating"
                         )
 
                         NexusWorkspaceBodyContent(

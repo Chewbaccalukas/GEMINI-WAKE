@@ -1,7 +1,7 @@
 {
   "active_version": {
-    "versionCode": 73,
-    "versionName": "73.0",
+    "versionCode": 74,
+    "versionName": "74.0",
     "roomVersion": 29,
     "applicationId": "com.aistudio.geminiwake.vztrkq",
     "namespace": "com.example",
@@ -9,8 +9,8 @@
     "postTtsSettleBufferMs": 300
   },
   "known_good_baseline": {
-    "versionCode": 72,
-    "versionName": "72.0",
+    "versionCode": 73,
+    "versionName": "73.0",
     "roomVersion": 29
   },
   "do_not_touch": [
@@ -21,6 +21,8 @@
   "build_verification_stage": "STAGE_4_VERIFIED",
   "verified_gates": {
     "stage_2_architecture_invariants_test": "PASSED (4/4)",
+    "stage_3_v74_ergonomics_haptic_vault_and_diagnostics_tests": "PASSED (3/3)",
+    "stage_3_v42_post_tts_hold_cap_and_soft_speech_tests": "PASSED (3/3)",
     "stage_3_v69_haptic_hud_rhythm_lab_and_adaptive_calibration_tests": "PASSED (3/3)",
     "stage_3_haptic_and_light_manager_tests": "PASSED (6/6)",
     "stage_3_voice_upgrade_v68_unit_tests": "PASSED (8/8)",
@@ -73,6 +75,7 @@
     "app/src/main/java/com/example/ui/components/ChatOptionsDrawerSheet.kt",
     "app/src/main/java/com/example/ui/components/DeviceProfileSettingsTab.kt",
     "app/src/main/java/com/example/ui/components/DraggableSyncAndBridgePills.kt",
+    "app/src/main/java/com/example/ui/components/DualDeviceErgonomicsDocks.kt",
     "app/src/main/java/com/example/ui/components/GlobalDrawersAndClockDeck.kt",
     "app/src/main/java/com/example/ui/components/HandsFreeRadarControls.kt",
     "app/src/main/java/com/example/ui/components/HapticRhythmLabCard.kt",
@@ -106,6 +109,7 @@
     "app/src/main/java/com/example/util/NetworkStatusTracker.kt",
     "app/src/main/java/com/example/util/ReplyNotificationHelper.kt",
     "app/src/main/java/com/example/voice/AudioCommandSanitizer.kt",
+    "app/src/main/java/com/example/voice/AudioRouteMonitor.kt",
     "app/src/main/java/com/example/voice/AudioStateMediator.kt",
     "app/src/main/java/com/example/voice/BatterySaverMonitorWorker.kt",
     "app/src/main/java/com/example/voice/CommandUtteranceFilter.kt",
@@ -130,6 +134,7 @@
     "app/src/test/java/com/example/V46HistoryMultiWakeLatencyHapticsTest.kt",
     "app/src/test/java/com/example/V55StabilityAndCouplerReleaseTest.kt",
     "app/src/test/java/com/example/V69HapticHudRhythmLabAndAdaptiveCalibrationTest.kt",
+    "app/src/test/java/com/example/V74ErgonomicsHapticVaultAndDiagnosticsTest.kt",
     "app/src/test/java/com/example/VoiceUpgradeV68UnitTest.kt",
     "app/src/test/java/com/example/WakeBatteryAnalyticsAndOverhaulTest.kt",
     "app/src/test/java/com/example/cache/TurnBufferWatermarkAndSanitizerSuiteTest.kt",
