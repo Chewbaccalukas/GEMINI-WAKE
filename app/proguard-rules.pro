@@ -103,9 +103,7 @@
     @com.google.firebase.firestore.ServerTimestamp <fields>;
     @com.google.firebase.firestore.ServerTimestamp <methods>;
 }
--keep class com.google.firebase.** { *; }
--keep class com.google.firebase.ai.** { *; }
--keep class com.google.ai.** { *; }
+# Firebase & AI Logic AARs ship their own targeted consumer ProGuard rules.
 -dontwarn com.google.firebase.**
 -dontwarn com.google.ai.**
 
@@ -117,10 +115,12 @@
 -keepclassmembers class * {
     @com.google.api.client.util.Key <fields>;
 }
--keep class com.google.api.client.** { *; }
--keep class com.google.api.services.drive.** { *; }
--keep class com.google.api.services.docs.** { *; }
--keep class com.google.gson.** { *; }
+-keepclassmembers class * extends com.google.api.client.util.GenericData {
+    public <init>();
+}
+-keepclassmembers class * extends com.google.gson.TypeAdapter {
+    public <init>();
+}
 -keepclassmembers class * {
     @com.google.gson.annotations.SerializedName <fields>;
 }
@@ -198,9 +198,7 @@
 # ==============================================================================
 # 9. Media3 ExoPlayer, Hardware Biometrics, Coil & Logging Rules (Note 20 5G)
 # ==============================================================================
--keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
--keep class androidx.biometric.** { *; }
 -dontwarn androidx.biometric.**
 -dontwarn coil.**
 -dontwarn timber.log.**

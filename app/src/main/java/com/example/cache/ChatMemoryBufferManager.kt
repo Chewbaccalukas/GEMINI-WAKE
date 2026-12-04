@@ -1160,9 +1160,11 @@ class ChatMemoryBufferManager(
         )
 
         try {
+            com.example.data.model.MessagePayloadOffloadManager.initialize(context)
             val recentDesc = try {
-                messageDao?.getRecentMessages(chatId, hotBufferSizeLimit)
-                    ?: chatDao.getRecentMessages(chatId, hotBufferSizeLimit)
+                (messageDao?.getRecentMessages(chatId, hotBufferSizeLimit)
+                    ?: chatDao.getRecentMessages(chatId, hotBufferSizeLimit))
+                    .map { com.example.data.model.MessagePayloadOffloadManager.hydrateMessageIfNeeded(it, context) }
             } catch (_: Throwable) {
                 emptyList()
             }
@@ -1176,7 +1178,7 @@ class ChatMemoryBufferManager(
                 val sqliteCached = try {
                     GemiLocalDatabase.getDatabase(context).chatDao()
                         .getPaginatedCachedMessages(chatId = chatId, limit = hotBufferSizeLimit, offset = 0)
-                        .map { it.toChatMessage() }
+                        .map { com.example.data.model.MessagePayloadOffloadManager.hydrateMessageIfNeeded(it.toChatMessage(), context) }
                         .asReversed()
                 } catch (_: Throwable) {
                     emptyList()
@@ -1185,6 +1187,7 @@ class ChatMemoryBufferManager(
                     sqliteCached
                 } else {
                     (readDiskCacheFile(chatId) ?: emptyList())
+                        .map { com.example.data.model.MessagePayloadOffloadManager.hydrateMessageIfNeeded(it, context) }
                         .filter {
                             it.chatId == chatId &&
                                 !it.isDeleted &&
@@ -1220,6 +1223,7 @@ class ChatMemoryBufferManager(
 
             val fullDbSnapshot = try {
                 (messageDao?.getMessagesForChatSync(chatId) ?: chatDao.getMessagesForChatSync(chatId))
+                    .map { com.example.data.model.MessagePayloadOffloadManager.hydrateMessageIfNeeded(it, context) }
                     .filter { it.chatId == chatId && !it.isDeleted && it.hasPersistableContent }
                     .sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
             } catch (_: Throwable) {
@@ -1638,6 +1642,7 @@ class ChatMemoryBufferManager(
 
             val mergedOlderSource = (dbOlderDesc + sqliteCacheOlderDesc)
                 .distinctBy { "${it.id}_${it.timestamp}_${it.sender}" }
+                .map { com.example.data.model.MessagePayloadOffloadManager.hydrateMessageIfNeeded(it, context) }
 
             val olderChronological = if (mergedOlderSource.isNotEmpty()) {
                 mergedOlderSource

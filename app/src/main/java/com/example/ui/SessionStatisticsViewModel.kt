@@ -7,8 +7,10 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.db.AppDatabase
+import com.example.data.model.ActiveMessageSummary
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
+import com.example.data.model.MessagePayloadOffloadManager
 import com.example.data.repository.ChatRepository
 import com.example.ui.components.DailyWakeSessionBucket
 import com.example.ui.components.StatisticsDateRange
@@ -28,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -82,6 +85,7 @@ data class SessionStatisticsUiState(
 class SessionStatisticsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        MessagePayloadOffloadManager.initialize(application)
         AppDatabase.getDatabase(application)
     }
     private val chatDao by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -113,17 +117,27 @@ class SessionStatisticsViewModel(application: Application) : AndroidViewModel(ap
     val pendingExportFormat: StateFlow<BackupExportFormat> = _pendingExportFormat.asStateFlow()
 
     val uiState: StateFlow<SessionStatisticsUiState> = flow {
+        // Execute the startup oversized-row recovery guard (> 500 KB offload + 500-char preview trim)
+        // BEFORE observeActiveMessagesSince begins collecting so existing users recover immediately.
+        MessagePayloadOffloadManager.runStartupOversizedRowGuard(
+            context = getApplication(),
+            messageDao = messageDao,
+            chatDao = chatDao
+        )
         emitAll(
             combine(
                 chatDao.observeAllChats(),
-                messageDao.observeActiveMessagesSince(0L),
+                messageDao.observeActiveMessagesSince(
+                    sinceTimestamp = 0L,
+                    limit = ActiveMessageSummary.DEFAULT_ACTIVE_SUMMARY_LIMIT
+                ).catch { emit(emptyList()) },
                 messageDao.observeTotalActiveMessageCount(),
                 messageDao.observeTotalWakeWordMessageCount(),
                 webLinkHistoryManager.voiceCommandEntries
-            ) { chats, allActiveMessages, totalMsgCount, totalWakeMsgCount, voiceCommands ->
+            ) { chats, activeMessageSummaries, totalMsgCount, totalWakeMsgCount, voiceCommands ->
                 buildStatisticsState(
                     chats = chats,
-                    allMessages = allActiveMessages,
+                    allMessageSummaries = activeMessageSummaries,
                     totalMsgCount = totalMsgCount,
                     totalWakeMsgCount = totalWakeMsgCount,
                     voiceCommands = voiceCommands,
@@ -171,7 +185,7 @@ class SessionStatisticsViewModel(application: Application) : AndroidViewModel(ap
 
     private fun buildStatisticsState(
         chats: List<ChatSession>,
-        allMessages: List<ChatMessage>,
+        allMessageSummaries: List<ActiveMessageSummary>,
         totalMsgCount: Int,
         totalWakeMsgCount: Int,
         voiceCommands: List<VoiceCommandHistoryEntry>,
@@ -181,7 +195,11 @@ class SessionStatisticsViewModel(application: Application) : AndroidViewModel(ap
         lastSharedFileUri: String?
     ): SessionStatisticsUiState {
         val activeChats = chats.filter { !it.isDeleted }
-        val validMessages = allMessages.filter { !it.isDeleted }
+        val validMessages: List<ChatMessage> = allMessageSummaries
+            .asSequence()
+            .filter { !it.isDeleted }
+            .map { it.toSummaryChatMessage() }
+            .toList()
 
         val buckets7d = computeLast7DaysWakeSessionBuckets(
             chats = activeChats,

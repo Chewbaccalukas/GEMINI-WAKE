@@ -7,14 +7,18 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import com.example.data.model.ActiveMessageSummary
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
+import com.example.data.model.MessagePayloadOffloadManager
+import com.example.data.model.OversizedMessageRowInfo
 import com.example.data.model.SyncStatus
 import kotlinx.coroutines.flow.Flow
 
 /**
  * Dedicated Data Access Object (DAO) for [ChatMessage] (`Message`) CRUD, soft-delete tombstones,
- * and hybrid Room + Cloud Firestore synchronization operations.
+ * lightweight reactive [ActiveMessageSummary] projections (preventing `SQLiteBlobTooBigException`),
+ * startup oversized-row recovery, and hybrid Room + Cloud Firestore synchronization operations.
  */
 @Dao
 interface MessageDao {
@@ -29,8 +33,38 @@ interface MessageDao {
     @Query("SELECT * FROM chat_messages WHERE isDeleted = 0 ORDER BY timestamp DESC LIMIT 100")
     fun observeAllMessages(): Flow<List<ChatMessage>>
 
-    @Query("SELECT * FROM chat_messages WHERE isDeleted = 0 AND timestamp >= :sinceTimestamp ORDER BY timestamp ASC, id ASC")
-    fun observeActiveMessagesSince(sinceTimestamp: Long): Flow<List<ChatMessage>>
+    /**
+     * CursorWindow-safe reactive summary projection:
+     * Avoids `SELECT *` and heavy text/blob columns by selecting only metadata and a bounded
+     * 500-character preview (`SUBSTR(content, 1, 500)`) capped to the most recent [limit]
+     * (default 5,000) active message turns.
+     */
+    @Query(
+        """
+        SELECT
+            id,
+            chatId,
+            sender,
+            SUBSTR(content, 1, 500) AS contentPreview,
+            LENGTH(content) AS contentLength,
+            timestamp,
+            triggeredByWakeWord,
+            attachmentName,
+            attachmentMimeType,
+            attachmentSizeBytes,
+            updatedAt,
+            syncStatus,
+            isDeleted
+        FROM chat_messages
+        WHERE isDeleted = 0 AND timestamp >= :sinceTimestamp
+        ORDER BY timestamp DESC, id DESC
+        LIMIT :limit
+        """
+    )
+    fun observeActiveMessagesSince(
+        sinceTimestamp: Long,
+        limit: Int = ActiveMessageSummary.DEFAULT_ACTIVE_SUMMARY_LIMIT
+    ): Flow<List<ActiveMessageSummary>>
 
     @Query("SELECT COUNT(*) FROM chat_messages WHERE isDeleted = 0")
     fun observeTotalActiveMessageCount(): Flow<Int>
@@ -83,6 +117,82 @@ interface MessageDao {
 
     @Query("SELECT * FROM chat_messages WHERE remoteId = :remoteId LIMIT 1")
     suspend fun getMessageByRemoteIdSync(remoteId: String): ChatMessage?
+
+    // =========================================================================
+    // Startup Oversized Row Recovery Guard (SQLiteBlobTooBigException Prevention)
+    // =========================================================================
+
+    @Query(
+        """
+        SELECT
+            id,
+            chatId,
+            LENGTH(content) AS contentLength,
+            COALESCE(LENGTH(attachmentUri), 0) AS attachmentUriLength,
+            COALESCE(LENGTH(audioTrackUri), 0) AS audioTrackUriLength
+        FROM chat_messages
+        WHERE LENGTH(content) > :maxLengthBytes
+           OR COALESCE(LENGTH(attachmentUri), 0) > :maxLengthBytes
+           OR COALESCE(LENGTH(audioTrackUri), 0) > :maxLengthBytes
+        ORDER BY id ASC
+        """
+    )
+    suspend fun findOversizedMessageRows(
+        maxLengthBytes: Int = MessagePayloadOffloadManager.STARTUP_GUARD_THRESHOLD_BYTES
+    ): List<OversizedMessageRowInfo>
+
+    @Query("SELECT SUBSTR(content, :startOffsetOneBased, :chunkLength) FROM chat_messages WHERE id = :id LIMIT 1")
+    suspend fun readMessageContentChunk(
+        id: Long,
+        startOffsetOneBased: Int,
+        chunkLength: Int = MessagePayloadOffloadManager.SQLITE_SUBSTR_CHUNK_CHARS
+    ): String?
+
+    @Query("UPDATE chat_messages SET content = :previewContent WHERE id = :id")
+    suspend fun updateMessageContentPreviewById(id: Long, previewContent: String)
+
+    @Query(
+        """
+        UPDATE chat_messages
+        SET attachmentUri = CASE WHEN COALESCE(LENGTH(attachmentUri), 0) > :maxUriLength THEN NULL ELSE attachmentUri END,
+            audioTrackUri = CASE WHEN COALESCE(LENGTH(audioTrackUri), 0) > :maxUriLength THEN NULL ELSE audioTrackUri END
+        WHERE id = :id
+        """
+    )
+    suspend fun clearOversizedInlineUrisById(
+        id: Long,
+        maxUriLength: Int = MessagePayloadOffloadManager.WRITE_OFFLOAD_THRESHOLD_BYTES
+    )
+
+    @Query(
+        """
+        UPDATE chat_messages
+        SET content = SUBSTR(content, 1, :previewChars),
+            attachmentUri = CASE WHEN COALESCE(LENGTH(attachmentUri), 0) > 256000 THEN NULL ELSE attachmentUri END,
+            audioTrackUri = CASE WHEN COALESCE(LENGTH(audioTrackUri), 0) > 256000 THEN NULL ELSE audioTrackUri END
+        WHERE id = :id
+        """
+    )
+    suspend fun trimSingleOversizedMessageInPlace(
+        id: Long,
+        previewChars: Int = ActiveMessageSummary.PREVIEW_MAX_CHARS
+    ): Int
+
+    @Query(
+        """
+        UPDATE chat_messages
+        SET content = SUBSTR(content, 1, :previewChars),
+            attachmentUri = CASE WHEN COALESCE(LENGTH(attachmentUri), 0) > :maxLengthBytes THEN NULL ELSE attachmentUri END,
+            audioTrackUri = CASE WHEN COALESCE(LENGTH(audioTrackUri), 0) > :maxLengthBytes THEN NULL ELSE audioTrackUri END
+        WHERE LENGTH(content) > :maxLengthBytes
+           OR COALESCE(LENGTH(attachmentUri), 0) > :maxLengthBytes
+           OR COALESCE(LENGTH(audioTrackUri), 0) > :maxLengthBytes
+        """
+    )
+    suspend fun trimRemainingOversizedMessagesInPlace(
+        maxLengthBytes: Int = MessagePayloadOffloadManager.STARTUP_GUARD_THRESHOLD_BYTES,
+        previewChars: Int = ActiveMessageSummary.PREVIEW_MAX_CHARS
+    ): Int
 
     // =========================================================================
     // Sync Queue, State Transitions & Account Re-Binding
@@ -164,7 +274,9 @@ interface MessageDao {
 
     @Transaction
     suspend fun insertMessageSafely(message: ChatMessage): Long {
-        val sanitized = message.sanitizeForPersistence()
+        val sanitized = MessagePayloadOffloadManager.offloadOversizedPayloadIfNeeded(
+            message.sanitizeForPersistence()
+        )
         if (!sanitized.hasPersistableContent) return -1L
         val parent = getParentChatByIdSync(sanitized.chatId) ?: return -1L
         val id = try {
@@ -188,7 +300,9 @@ interface MessageDao {
         val parent = getParentChatByIdSync(chatId) ?: return emptyList()
         val validMessages = messages
             .mapIndexed { idx, msg ->
-                val clean = msg.sanitizeForPersistence()
+                val clean = MessagePayloadOffloadManager.offloadOversizedPayloadIfNeeded(
+                    msg.sanitizeForPersistence()
+                )
                 clean.copy(
                     id = 0L,
                     timestamp = if (clean.timestamp > 0L) clean.timestamp + idx else System.currentTimeMillis() + idx
@@ -221,7 +335,9 @@ interface MessageDao {
 
     @Transaction
     suspend fun upsertRemoteMessage(remoteMessage: ChatMessage): Long {
-        val sanitizedRemote = remoteMessage.sanitizeForPersistence()
+        val sanitizedRemote = MessagePayloadOffloadManager.offloadOversizedPayloadIfNeeded(
+            remoteMessage.sanitizeForPersistence()
+        )
         if (!sanitizedRemote.hasPersistableContent && !sanitizedRemote.isDeleted) return -1L
         val parent = getParentChatByIdSync(sanitizedRemote.chatId) ?: return -1L
         val resolvedRemoteId = sanitizedRemote.resolvedRemoteId

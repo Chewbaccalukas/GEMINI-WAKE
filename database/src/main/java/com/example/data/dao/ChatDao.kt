@@ -316,7 +316,9 @@ interface ChatDao {
      */
     @Transaction
     suspend fun insertMessageSafely(message: ChatMessage): Long {
-        val sanitized = message.sanitizeForPersistence()
+        val sanitized = com.example.data.model.MessagePayloadOffloadManager.offloadOversizedPayloadIfNeeded(
+            message.sanitizeForPersistence()
+        )
         if (!sanitized.hasPersistableContent) return -1L
         val parent = getChatByIdSync(sanitized.chatId) ?: return -1L
         val id = try {
@@ -340,7 +342,9 @@ interface ChatDao {
      */
     @Transaction
     suspend fun upsertRemoteMessage(remoteMessage: ChatMessage): Long {
-        val sanitizedRemote = remoteMessage.sanitizeForPersistence()
+        val sanitizedRemote = com.example.data.model.MessagePayloadOffloadManager.offloadOversizedPayloadIfNeeded(
+            remoteMessage.sanitizeForPersistence()
+        )
         if (!sanitizedRemote.hasPersistableContent && !sanitizedRemote.isDeleted) return -1L
         val parent = getChatByIdSync(sanitizedRemote.chatId) ?: return -1L
         val resolvedRemoteId = sanitizedRemote.resolvedRemoteId
@@ -397,7 +401,9 @@ interface ChatDao {
         val parent = getChatByIdSync(chatId) ?: return emptyList()
         val validMessages = messages
             .mapIndexed { idx, msg ->
-                val clean = msg.sanitizeForPersistence()
+                val clean = com.example.data.model.MessagePayloadOffloadManager.offloadOversizedPayloadIfNeeded(
+                    msg.sanitizeForPersistence()
+                )
                 clean.copy(
                     id = 0L,
                     timestamp = if (clean.timestamp > 0L) clean.timestamp + idx else System.currentTimeMillis() + idx
@@ -427,6 +433,18 @@ interface ChatDao {
         }
         return ids
     }
+
+    @Query(
+        """
+        UPDATE chat_cache_messages
+        SET content = SUBSTR(content, 1, :previewChars)
+        WHERE LENGTH(content) > :maxLengthBytes
+        """
+    )
+    suspend fun trimOversizedCachedMessagesInPlace(
+        maxLengthBytes: Int = com.example.data.model.MessagePayloadOffloadManager.STARTUP_GUARD_THRESHOLD_BYTES,
+        previewChars: Int = com.example.data.model.ActiveMessageSummary.PREVIEW_MAX_CHARS
+    ): Int
 
     @Query("UPDATE chat_sessions SET lastUpdatedAt = :timestamp, syncStatus = CASE WHEN syncStatus = 'SYNCED' THEN 'DIRTY' ELSE syncStatus END WHERE id = :chatId")
     suspend fun updateChatTimestamp(chatId: Long, timestamp: Long)

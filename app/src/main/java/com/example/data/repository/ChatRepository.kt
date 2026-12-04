@@ -44,14 +44,28 @@ class ChatRepository(
         )
     }
 
-    private fun sanitizeMessage(msg: ChatMessage, fallbackIndex: Int = 0): ChatMessage {
+    private fun sanitizeMessage(
+        msg: ChatMessage,
+        fallbackIndex: Int = 0,
+        hydrateFromDisk: Boolean = true
+    ): ChatMessage {
         val now = System.currentTimeMillis().coerceAtLeast(1L)
         val safeTs = if (msg.timestamp > 0L) msg.timestamp else (now + fallbackIndex)
-        val sanitized = msg.sanitizeForPersistence()
+        val hydrated = if (hydrateFromDisk) {
+            com.example.data.model.MessagePayloadOffloadManager.hydrateMessageIfNeeded(msg)
+        } else {
+            msg
+        }
+        val sanitized = hydrated.sanitizeForPersistence()
         return sanitized.copy(
             sender = sanitized.sender.ifBlank { "gemini" },
             timestamp = safeTs
         )
+    }
+
+    private fun sanitizeAndOffloadForWrite(msg: ChatMessage, fallbackIndex: Int = 0): ChatMessage {
+        val clean = sanitizeMessage(msg, fallbackIndex, hydrateFromDisk = false)
+        return com.example.data.model.MessagePayloadOffloadManager.offloadOversizedPayloadIfNeeded(clean)
     }
 
     suspend fun pruneLegacyAudioPlaceholders(): Int = withContext(Dispatchers.IO) {
@@ -218,6 +232,8 @@ class ChatRepository(
 
     suspend fun purgeDeletedChat(chatId: Long) = withContext(Dispatchers.IO) {
         try {
+            val existing = runCatching { chatDao.getMessagesForChatSync(chatId) }.getOrDefault(emptyList())
+            com.example.data.model.MessagePayloadOffloadManager.cleanupOffloadedFilesForChat(chatId, existing)
             chatDao.deleteChatAndMessages(chatId)
         } catch (_: Throwable) {}
     }
@@ -230,6 +246,8 @@ class ChatRepository(
 
     suspend fun deleteChat(chatId: Long) = withContext(Dispatchers.IO) {
         try {
+            val existing = runCatching { chatDao.getMessagesForChatSync(chatId) }.getOrDefault(emptyList())
+            com.example.data.model.MessagePayloadOffloadManager.cleanupOffloadedFilesForChat(chatId, existing)
             chatDao.deleteChatAndMessages(chatId)
         } catch (_: Throwable) {}
     }
@@ -422,7 +440,7 @@ class ChatRepository(
 
     suspend fun insertMessage(message: ChatMessage): Long = withContext(Dispatchers.IO) {
         try {
-            val sanitized = sanitizeMessage(message)
+            val sanitized = sanitizeAndOffloadForWrite(message)
             if (!sanitized.hasPersistableContent) {
                 return@withContext -1L
             }
@@ -443,6 +461,14 @@ class ChatRepository(
     }
 
     suspend fun insertMessageSafely(message: ChatMessage): Long = insertMessage(message)
+
+    suspend fun getMessageByIdSync(messageId: Long): ChatMessage? = withContext(Dispatchers.IO) {
+        try {
+            chatDao.getMessageByIdSync(messageId)?.let { sanitizeMessage(it, hydrateFromDisk = true) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     suspend fun getPendingSyncMessages(limit: Int = 100): List<ChatMessage> = withContext(Dispatchers.IO) {
         try {
@@ -468,6 +494,8 @@ class ChatRepository(
 
     suspend fun purgeDeletedMessage(messageId: Long) = withContext(Dispatchers.IO) {
         try {
+            val existing = runCatching { chatDao.getMessageByIdSync(messageId) }.getOrNull()
+            com.example.data.model.MessagePayloadOffloadManager.cleanupOffloadedFilesForMessage(existing, messageId)
             chatDao.deleteMessageById(messageId)
         } catch (_: Throwable) {}
     }
@@ -491,7 +519,7 @@ class ChatRepository(
 
     suspend fun upsertRemoteMessage(remoteMessage: ChatMessage): Long = withContext(Dispatchers.IO) {
         try {
-            chatDao.upsertRemoteMessage(sanitizeMessage(remoteMessage))
+            chatDao.upsertRemoteMessage(sanitizeAndOffloadForWrite(remoteMessage))
         } catch (_: Throwable) {
             -1L
         }
@@ -499,7 +527,7 @@ class ChatRepository(
 
     suspend fun insertMessages(messages: List<ChatMessage>): List<Long> = withContext(Dispatchers.IO) {
         try {
-            chatDao.insertMessagesSafely(messages.mapIndexed { idx, m -> sanitizeMessage(m, idx) })
+            chatDao.insertMessagesSafely(messages.mapIndexed { idx, m -> sanitizeAndOffloadForWrite(m, idx) })
         } catch (_: Throwable) {
             emptyList()
         }
@@ -507,12 +535,16 @@ class ChatRepository(
 
     suspend fun clearChatMessages(chatId: Long) = withContext(Dispatchers.IO) {
         try {
+            val existing = runCatching { chatDao.getMessagesForChatSync(chatId) }.getOrDefault(emptyList())
+            com.example.data.model.MessagePayloadOffloadManager.cleanupOffloadedFilesForChat(chatId, existing)
             chatDao.deleteMessagesForChat(chatId)
         } catch (_: Throwable) {}
     }
 
     suspend fun deleteMessage(messageId: Long) = withContext(Dispatchers.IO) {
         try {
+            val existing = runCatching { chatDao.getMessageByIdSync(messageId) }.getOrNull()
+            com.example.data.model.MessagePayloadOffloadManager.cleanupOffloadedFilesForMessage(existing, messageId)
             chatDao.deleteMessageById(messageId)
         } catch (_: Throwable) {}
     }

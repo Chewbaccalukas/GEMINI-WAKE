@@ -217,14 +217,17 @@ class MainViewModel(
 
     internal val database: AppDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         isDatabaseInitialized = true
+        com.example.data.model.MessagePayloadOffloadManager.initialize(application)
         AppDatabase.getDatabase(application, viewModelScope)
     }
     val chatRepository: ChatRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.example.data.model.MessagePayloadOffloadManager.initialize(application)
         ChatRepository(database.chatDao(), database.messageDao())
     }
     val repository: ChatRepository
         get() = chatRepository
     val messageRepository: MessageRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.example.data.model.MessagePayloadOffloadManager.initialize(application)
         MessageRepository(database.messageDao(), database.chatDao())
     }
     val wakeWordRepository: WakeWordRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -2489,10 +2492,18 @@ class MainViewModel(
 
     init {
         runCatching {
+            com.example.data.model.MessagePayloadOffloadManager.initialize(getApplication())
             com.example.analytics.WakeAndCommandAnalyticsManager.ensureInitialized(getApplication())
             com.example.voice.HardwareShortcutManager.ensureInitialized(getApplication())
         }
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.example.data.model.MessagePayloadOffloadManager.runStartupOversizedRowGuard(
+                    context = getApplication(),
+                    messageDao = database.messageDao(),
+                    chatDao = database.chatDao()
+                )
+            }
             runCatching {
                 com.example.reminder.ContextualReminderManager.initialize(getApplication())
             }

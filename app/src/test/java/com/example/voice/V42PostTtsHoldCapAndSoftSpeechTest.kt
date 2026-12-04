@@ -600,18 +600,24 @@ class V42PostTtsHoldCapAndSoftSpeechTest {
         )
         viewModel.speechRecognitionCoordinator.setInChatDictationMode(false, forceClearWakeLatch = true)
 
-        // 4. When completeVoiceTurnAndRearmIfIdle transitions isProcessing true -> false, passive wake listening re-arms cleanly
+        // 4. When completeVoiceTurnAndRearmIfIdle transitions isProcessing true -> false while Hands-Free is armed,
+        // the single-engine conversational loop unlocks turn processing and re-arms VoiceSessionState.LISTENING cleanly
+        viewModel.startHandsFreeFromIdle("test_v43_hands_free_arm")
         viewModel.speechRecognitionCoordinator.setProcessingState(true, lockForActiveTurn = true)
+        AudioStateMediator.updateVoiceSessionState(VoiceSessionState.PROCESSING_TTS)
         serviceTraces.clear()
         viewModel.completeVoiceTurnAndRearmIfIdle("test_post_tts_idle_rearm")
         assertFalse(viewModel.speechRecognitionCoordinator.isProcessing)
+        assertFalse(viewModel.speechRecognitionCoordinator.isTurnProcessingLocked)
         assertTrue(
-            "completeVoiceTurnAndRearmIfIdle must re-arm passive wake listening once pipeline transitions from PROCESSING to idle",
-            serviceTraces.any { it.first == "SERVICE_RESUMED_AFTER_UI_MIC" } ||
+            "completeVoiceTurnAndRearmIfIdle must re-arm conversational listening once pipeline transitions from PROCESSING to idle",
+            AudioStateMediator.voiceSessionState.value == VoiceSessionState.LISTENING ||
+                serviceTraces.any { it.first == "SERVICE_RESUMED_AFTER_UI_MIC" } ||
                 viewModel.isSpeechRecognizerListening.value
         )
 
         WakeWordVoiceService.onDiagnosticTraceCallback = null
+        viewModel.explicitStopHandsFreeVoice("test_v43_cleanup")
         viewModel.cleanShutdown(null)
     }
 

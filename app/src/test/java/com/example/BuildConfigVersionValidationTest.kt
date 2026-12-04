@@ -1128,6 +1128,7 @@ class BuildConfigVersionValidationTest {
     fun v65_handsFreeRadarUiResync_showsPausedWhenToggleOnAndEngineNullified() {
         val activityController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
+            com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.IDLE)
             var isToggleEnabled by mutableStateOf(true)
             var isEngineListening by mutableStateOf(false)
 
@@ -1167,7 +1168,7 @@ class BuildConfigVersionValidationTest {
             }
             composeTestRule.waitForIdle()
 
-            // When user toggle is ON but engine capture is nullified/false, UI stays ON but renders Reconnecting / Paused
+            // When user toggle is ON but engine capture is nullified/false (FSM == IDLE), UI stays ON and renders Paused / Conv Idle
             composeTestRule.onNodeWithTag("home_topbar_hands_free_pill")
                 .assertIsDisplayed()
                 .assertTextContains("Paused", substring = true)
@@ -1178,29 +1179,34 @@ class BuildConfigVersionValidationTest {
             )
             composeTestRule.onNodeWithTag("hands_free_radar_active_pill")
                 .assertIsDisplayed()
-                .assertTextContains("Radar Paused", substring = true)
+            composeTestRule.onNode(
+                hasText("Conv Idle", substring = true) and hasAnyAncestor(hasTestTag("hands_free_radar_active_pill"))
+            ).assertIsDisplayed()
             composeTestRule.onNodeWithTag("hands_free_radar_switch_row")
                 .assertIsDisplayed()
             composeTestRule.onNode(
-                hasText("Reconnecting / Paused", substring = true) and hasAnyAncestor(hasTestTag("hands_free_radar_switch_row"))
+                hasText("FSM: IDLE • Continuous loop ready", substring = true) and hasAnyAncestor(hasTestTag("hands_free_radar_switch_row"))
             ).assertIsDisplayed()
             composeTestRule.onNodeWithTag("active_wake_word_overlay_label", useUnmergedTree = true)
-                .assertTextContains("Reconnecting / Paused", substring = true)
+                .assertTextContains("LISTENING • \"Hey Gemini\"", substring = true)
 
-            // Once engine re-binds (isEngineListening = true), UI transitions cleanly to Active / Radar ON
+            // Once engine re-binds (isEngineListening = true, FSM == LISTENING), UI transitions cleanly to Radar / Conv ON
             isEngineListening = true
+            com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.LISTENING)
             composeTestRule.waitForIdle()
 
             composeTestRule.onNodeWithTag("home_topbar_hands_free_pill")
                 .assertTextContains("Radar", substring = true)
-            composeTestRule.onNodeWithTag("hands_free_radar_active_pill")
-                .assertTextContains("Radar ON", substring = true)
             composeTestRule.onNode(
-                hasText("Passive wake-word listener active", substring = true) and hasAnyAncestor(hasTestTag("hands_free_radar_switch_row"))
+                hasText("Conv ON", substring = true) and hasAnyAncestor(hasTestTag("hands_free_radar_active_pill"))
+            ).assertIsDisplayed()
+            composeTestRule.onNode(
+                hasText("FSM: LISTENING • VAD 1800ms", substring = true) and hasAnyAncestor(hasTestTag("hands_free_radar_switch_row"))
             ).assertIsDisplayed()
             composeTestRule.onNodeWithTag("active_wake_word_overlay_label", useUnmergedTree = true)
-                .assertTextContains("Listening for \"Hey Gemini\"", substring = true)
+                .assertTextContains("LISTENING • Speak or say \"Hey Gemini\"", substring = true)
         } finally {
+            com.example.voice.AudioStateMediator.updateVoiceSessionState(com.example.voice.VoiceSessionState.IDLE)
             activityController.pause().stop().destroy()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }

@@ -45,7 +45,7 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = true
+      isMinifyEnabled = false
       isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
@@ -234,7 +234,7 @@ dependencies {
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
   compilerOptions {
-    freeCompilerArgs.add("-Xbackend-threads=2")
+    freeCompilerArgs.add("-Xbackend-threads=3")
     if (name.contains("Release", ignoreCase = true)) {
       freeCompilerArgs.addAll(
         "-Xno-param-assertions",
