@@ -469,8 +469,8 @@ fun CustomWakeWordConversationCard(
             ) {
                 Button(
                     onClick = {
-                        val cleanedPhrase = draftPhrase.trim()
-                        if (cleanedPhrase.length < 2) {
+                        val cleanedPhrase = com.example.voice.WakePhraseValidationEngine.cleanDisplayPhrase(draftPhrase)
+                        if (!com.example.voice.WakePhraseValidationEngine.isValidSpeechPhrase(cleanedPhrase)) {
                             validationError = context.getString(R.string.wake_assoc_error_short_phrase)
                             return@Button
                         }
@@ -479,6 +479,7 @@ fun CustomWakeWordConversationCard(
                             return@Button
                         }
 
+                        val previousSavedPhrase = persistedPhrase
                         val targetId = selectedChat?.id?.takeIf { it > 0L }
                         val targetTitle = selectedChat?.title ?: "Default Chat"
                         val coercedSensitivity = wakeWordSensitivity.coerceIn(0.50f, 0.98f)
@@ -511,6 +512,15 @@ fun CustomWakeWordConversationCard(
                             targetChatTitle = selectedChat?.title
                         )
                         onSaveAssociation?.invoke(cleanedPhrase, targetId)
+                        com.example.voice.WakeWordTrainerCoordinator.openTrainerIfPhraseChanged(
+                            context = context,
+                            previousPhrase = previousSavedPhrase,
+                            candidatePhrase = cleanedPhrase,
+                            chatId = targetId,
+                            chatTitle = selectedChat?.title,
+                            previousSensitivity = coercedSensitivity,
+                            entrySource = "wake_assoc_card"
+                        )
 
                         confirmationBanner = context.getString(
                             R.string.wake_assoc_saved_banner,

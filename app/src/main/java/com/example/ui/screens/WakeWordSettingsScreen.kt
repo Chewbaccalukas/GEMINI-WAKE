@@ -228,7 +228,8 @@ fun WakeWordSettingsScreen(
     onToggleAiAutoSensitivity: ((Boolean) -> Unit)? = null,
     onSensitivitySliderChanged: ((Float) -> Unit)? = null,
     onResetAiSensitivityBias: (() -> Unit)? = null,
-    onRunAiSensitivityCalibrationNow: (() -> Unit)? = null
+    onRunAiSensitivityCalibrationNow: (() -> Unit)? = null,
+    onLaunchPersonaChat: (com.example.voice.AiPersonaWakeProfile) -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -1189,6 +1190,7 @@ fun WakeWordSettingsScreen(
                                     onSetDefaultWakeChat(chosenChatId)
                                 },
                                 onSaveWakeWord = { phraseToSave ->
+                                    val previousPhrase = effectiveSavedCustomWakeWord
                                     val cleaned = WakeWordRoutingEngine.resolveWakeWordOrSuggestedFallback(
                                         inputPhrase = phraseToSave,
                                         preferredSuggestion = AppSettingsManager.DEFAULT_CUSTOM_WAKE_WORD_PHRASE
@@ -1217,6 +1219,15 @@ fun WakeWordSettingsScreen(
                                             chatTitle = targetChatObj?.title
                                         )
                                     }
+                                    com.example.voice.WakeWordTrainerCoordinator.openTrainerIfPhraseChanged(
+                                        context = context,
+                                        previousPhrase = previousPhrase,
+                                        candidatePhrase = cleaned,
+                                        chatId = resolvedChatId,
+                                        chatTitle = targetChatObj?.title,
+                                        previousSensitivity = localGlobalSensitivity,
+                                        entrySource = "settings_custom_wake_card"
+                                    )
                                 },
                                 onResetDefault = {
                                     applyGlobalSensitivityUpdate(WakeWordDataStoreManager.DEFAULT_WAKE_WORD_SENSITIVITY)
@@ -1316,6 +1327,17 @@ fun WakeWordSettingsScreen(
                                     Button(
                                         onClick = {
                                             val targetPhrase = customTrainDraft.trim().ifBlank { effectiveSavedCustomWakeWord }
+                                            if (com.example.voice.WakePhraseValidationEngine.isValidSpeechPhrase(targetPhrase)) {
+                                                val targetChatObj = chats.firstOrNull { it.id == selectedTargetChatId }
+                                                com.example.voice.WakeWordTrainerCoordinator.openTrainer(
+                                                    context = context,
+                                                    phrase = targetPhrase,
+                                                    chatId = selectedTargetChatId.takeIf { it > 0L },
+                                                    chatTitle = targetChatObj?.title,
+                                                    previousSensitivity = localGlobalSensitivity,
+                                                    entrySource = "settings_template_card"
+                                                )
+                                            }
                                             onTrainCustomWakeWordTemplate(targetPhrase)
                                         },
                                         enabled = !isTrainingCustomWakeTemplate,
@@ -1656,19 +1678,30 @@ fun WakeWordSettingsScreen(
 
                                     Button(
                                         onClick = {
-                                            val cleanedPhrase = newPhraseInput.trim()
-                                            if (cleanedPhrase.isBlank()) {
-                                                validationMessage = "Please enter a wake word phrase."
+                                            val existingPhrases = configuredWakeWords.map { it.phrase } +
+                                                chats.filter { !it.isDeleted }.map { it.wakeWord }
+                                            val validation = com.example.voice.WakePhraseValidationEngine.validatePhraseChange(
+                                                previousPhrase = null,
+                                                candidatePhrase = newPhraseInput,
+                                                existingPhrases = existingPhrases
+                                            )
+                                            if (!validation.isAccepted) {
+                                                validationMessage = validation.userMessage
                                                 return@Button
                                             }
+                                            val cleanedPhrase = validation.sanitizedPhrase
                                             val sens = newWakeSensitivity.coerceIn(0.50f, 0.98f)
                                             val titleArg = newChatTitleInput.trim().ifBlank { null }
                                             val promptArg = newWakeStarterPromptInput.trim().ifBlank { null }
                                             val targetId = selectedTargetChatId.takeIf { it > 0L } ?: defaultChatId
+                                            var trainerChatId: Long? = targetId.takeIf { it > 0L }
+                                            var trainerChatTitle: String? = chats.firstOrNull { it.id == targetId }?.title
                                             if (newWakeActionType == WakeWordActionType.OPEN_CHAT &&
                                                 (createNewChatForWakeWord || chats.isEmpty())
                                             ) {
                                                 val resolvedChatTitle = titleArg ?: "$cleanedPhrase Chat"
+                                                trainerChatId = null
+                                                trainerChatTitle = resolvedChatTitle
                                                 AppSettingsManager.setWakeWordAction(context, cleanedPhrase, newWakeActionType)
                                                 onAddCustomWakeWordWithNewChat(cleanedPhrase, resolvedChatTitle, sens)
                                             } else if (onAddCustomWakeWordWithAction != null) {
@@ -1695,6 +1728,16 @@ fun WakeWordSettingsScreen(
                                             newWakeStarterPromptInput = ""
                                             newWakeActionType = WakeWordActionType.OPEN_CHAT
                                             validationMessage = null
+                                            if (validation.shouldLaunchTrainer) {
+                                                com.example.voice.WakeWordTrainerCoordinator.openTrainer(
+                                                    context = context,
+                                                    phrase = cleanedPhrase,
+                                                    chatId = trainerChatId,
+                                                    chatTitle = trainerChatTitle,
+                                                    previousSensitivity = sens,
+                                                    entrySource = "settings_add_wake_word"
+                                                )
+                                            }
                                         },
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1982,32 +2025,66 @@ fun WakeWordSettingsScreen(
                                                 )
                                             }
 
+                                            var editValidationError by remember(wakeItem.id) {
+                                                mutableStateOf<String?>(null)
+                                            }
+                                            if (!editValidationError.isNullOrBlank()) {
+                                                Text(
+                                                    text = editValidationError.orEmpty(),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.testTag("settings_edit_wake_validation_error_${wakeItem.id}")
+                                                )
+                                            }
+
                                             Button(
                                                 onClick = {
-                                                    val trimmed = editingWakePhraseDraft.trim()
-                                                    if (trimmed.isNotBlank()) {
-                                                        onUpdateWakeWordPhrase(wakeItem.id, trimmed)
-                                                        val titleArg = editingWakeNewChatTitleDraft.trim().ifBlank { null }
-                                                        val promptArg = editingWakeStarterPromptDraft.trim().ifBlank { null }
-                                                        if (onUpdateWakeWordActionAndPrompt != null) {
-                                                            onUpdateWakeWordActionAndPrompt(
-                                                                wakeItem.id,
-                                                                trimmed,
-                                                                editingWakeActionDraft,
-                                                                titleArg,
-                                                                promptArg
-                                                            )
-                                                        } else {
-                                                            AppSettingsManager.setWakeWordAction(context, trimmed, editingWakeActionDraft)
-                                                            AppSettingsManager.setWakeWordStarterPrompt(
-                                                                context = context,
-                                                                phrase = trimmed,
-                                                                starterPrompt = promptArg,
-                                                                newChatTitle = titleArg
-                                                            )
-                                                        }
-                                                        editingWakeWordId = null
+                                                    val existingPhrases = configuredWakeWords
+                                                        .filter { it.id != wakeItem.id }
+                                                        .map { it.phrase }
+                                                    val validation = com.example.voice.WakePhraseValidationEngine.validatePhraseChange(
+                                                        previousPhrase = wakeItem.phrase,
+                                                        candidatePhrase = editingWakePhraseDraft,
+                                                        existingPhrases = existingPhrases
+                                                    )
+                                                    if (!validation.isAccepted) {
+                                                        editValidationError = validation.userMessage
+                                                        return@Button
                                                     }
+                                                    editValidationError = null
+                                                    val trimmed = validation.sanitizedPhrase
+                                                    onUpdateWakeWordPhrase(wakeItem.id, trimmed)
+                                                    val titleArg = editingWakeNewChatTitleDraft.trim().ifBlank { null }
+                                                    val promptArg = editingWakeStarterPromptDraft.trim().ifBlank { null }
+                                                    if (onUpdateWakeWordActionAndPrompt != null) {
+                                                        onUpdateWakeWordActionAndPrompt(
+                                                            wakeItem.id,
+                                                            trimmed,
+                                                            editingWakeActionDraft,
+                                                            titleArg,
+                                                            promptArg
+                                                        )
+                                                    } else {
+                                                        AppSettingsManager.setWakeWordAction(context, trimmed, editingWakeActionDraft)
+                                                        AppSettingsManager.setWakeWordStarterPrompt(
+                                                            context = context,
+                                                            phrase = trimmed,
+                                                            starterPrompt = promptArg,
+                                                            newChatTitle = titleArg
+                                                        )
+                                                    }
+                                                    if (validation.shouldLaunchTrainer) {
+                                                        com.example.voice.WakeWordTrainerCoordinator.openTrainer(
+                                                            context = context,
+                                                            phrase = trimmed,
+                                                            wakeWordId = wakeItem.id,
+                                                            chatId = wakeItem.effectiveTargetChatId,
+                                                            chatTitle = linkedChat?.title ?: wakeItem.chatTitle.takeIf { it.isNotBlank() },
+                                                            previousSensitivity = wakeItem.sensitivity,
+                                                            entrySource = "settings_edit_wake_word"
+                                                        )
+                                                    }
+                                                    editingWakeWordId = null
                                                 },
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -2882,6 +2959,17 @@ fun WakeWordSettingsScreen(
                             }
                         }
                     }
+
+                    // =========================================================================
+                    // 6. v75 Custom Wake Word -> AI Persona Chats & Background Wake-to-App Launch
+                    // =========================================================================
+                    if (matchesWakeFilter("persona wake external app launch intent neural voice voice studio")) {
+                        item(key = "wake_settings_ai_persona_external_app_card") {
+                            com.example.ui.components.AiPersonaAndExternalAppWakeCard(
+                                onLaunchPersonaChat = onLaunchPersonaChat
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -3593,12 +3681,13 @@ fun CustomWakeWordPreferencesCard(
                         } else {
                             trimmed
                         }
-                        if (resolvedToSave.length < 2) {
-                            validationError = "Please enter a wake word with at least 2 characters."
+                        if (!com.example.voice.WakePhraseValidationEngine.isValidSpeechPhrase(resolvedToSave)) {
+                            validationError = "Please enter a spoken wake word with at least 2 letters or numbers."
                         } else {
+                            val normalizedToSave = com.example.voice.WakePhraseValidationEngine.cleanDisplayPhrase(resolvedToSave)
                             validationError = null
-                            draftPhrase = resolvedToSave
-                            onSaveWakeWord(resolvedToSave)
+                            draftPhrase = normalizedToSave
+                            onSaveWakeWord(normalizedToSave)
                             confirmationMessage = if (trimmed.isBlank()) {
                                 "No custom phrase entered — applied suggested wake word \"$resolvedToSave\""
                             } else {

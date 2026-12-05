@@ -70,8 +70,135 @@ data class ClipCalibrationResult(
     val clipConfidence: Float,
     val clippingDetected: Boolean,
     val isNoiseInterfering: Boolean,
-    val statusLabel: String
+    val statusLabel: String,
+    val hasQualityFailure: Boolean = false,
+    val qualityFailureReason: String? = null,
+    val isOutlier: Boolean = false,
+    val outlierReason: String? = null
 )
+
+enum class WakePhraseValidationStatus {
+    ALLOW_WITH_TRAINER,
+    COSMETIC_ONLY_NO_TRAINER,
+    DUPLICATE_BLOCKED,
+    INVALID_NON_SPEECH
+}
+
+data class WakePhraseValidationResult(
+    val status: WakePhraseValidationStatus,
+    val sanitizedPhrase: String,
+    val normalizedPhrase: String,
+    val userMessage: String? = null
+) {
+    val isAccepted: Boolean
+        get() = status == WakePhraseValidationStatus.ALLOW_WITH_TRAINER ||
+            status == WakePhraseValidationStatus.COSMETIC_ONLY_NO_TRAINER
+
+    val shouldLaunchTrainer: Boolean
+        get() = status == WakePhraseValidationStatus.ALLOW_WITH_TRAINER
+}
+
+data class ClipQualityEvaluation(
+    val hasFailure: Boolean,
+    val reason: String? = null
+)
+
+data class OutlierDetectionResult(
+    val outlierSlotIndex: Int? = null,
+    val reason: String? = null
+)
+
+/**
+ * Normalizes and validates custom wake phrases before committing or auto-launching the
+ * 3-Take Wake-Word Trainer wizard.
+ */
+object WakePhraseValidationEngine {
+
+    private val MULTI_SPACE_REGEX = Regex("\\s+")
+
+    /**
+     * Normalizes casing and internal whitespace so case-only or whitespace-only edits
+     * do not trigger redundant 3-take retraining.
+     */
+    fun normalizePhrase(raw: String): String {
+        return raw.trim()
+            .replace(MULTI_SPACE_REGEX, " ")
+            .lowercase(Locale.US)
+    }
+
+    /**
+     * Sanitizes user-entered phrase display formatting while collapsing redundant spaces.
+     */
+    fun cleanDisplayPhrase(raw: String): String {
+        return raw.trim().replace(MULTI_SPACE_REGEX, " ")
+    }
+
+    /**
+     * Rejects empty, too-short (< 2 alphanumeric characters), or pure-punctuation/symbol phrases.
+     */
+    fun isValidSpeechPhrase(raw: String): Boolean {
+        val cleaned = cleanDisplayPhrase(raw)
+        if (cleaned.isEmpty()) return false
+        val spokenCharCount = cleaned.count { it.isLetterOrDigit() }
+        return spokenCharCount >= 2
+    }
+
+    /**
+     * Validates [candidatePhrase] against [previousPhrase] (for edit flows) and [existingPhrases]
+     * (excluding [excludeExistingNormalized] so saving the unchanged edited record isn't flagged
+     * as its own duplicate).
+     */
+    fun validatePhraseChange(
+        previousPhrase: String?,
+        candidatePhrase: String,
+        existingPhrases: Collection<String>,
+        excludeExistingNormalized: String? = previousPhrase?.let { normalizePhrase(it) }
+    ): WakePhraseValidationResult {
+        val cleanedCandidate = cleanDisplayPhrase(candidatePhrase)
+        val normalizedCandidate = normalizePhrase(cleanedCandidate)
+
+        if (!isValidSpeechPhrase(cleanedCandidate)) {
+            return WakePhraseValidationResult(
+                status = WakePhraseValidationStatus.INVALID_NON_SPEECH,
+                sanitizedPhrase = cleanedCandidate,
+                normalizedPhrase = normalizedCandidate,
+                userMessage = "Enter a spoken wake phrase with at least 2 letters or numbers (punctuation-only phrases cannot be trained)."
+            )
+        }
+
+        val normalizedPrev = previousPhrase?.let { normalizePhrase(it) }?.takeIf { it.isNotEmpty() }
+        if (normalizedPrev != null && normalizedPrev == normalizedCandidate) {
+            return WakePhraseValidationResult(
+                status = WakePhraseValidationStatus.COSMETIC_ONLY_NO_TRAINER,
+                sanitizedPhrase = cleanedCandidate,
+                normalizedPhrase = normalizedCandidate,
+                userMessage = null
+            )
+        }
+
+        val duplicateMatch = existingPhrases.firstOrNull { existing ->
+            val normExisting = normalizePhrase(existing)
+            normExisting.isNotEmpty() &&
+                normExisting != excludeExistingNormalized &&
+                normExisting == normalizedCandidate
+        }
+        if (duplicateMatch != null) {
+            return WakePhraseValidationResult(
+                status = WakePhraseValidationStatus.DUPLICATE_BLOCKED,
+                sanitizedPhrase = cleanedCandidate,
+                normalizedPhrase = normalizedCandidate,
+                userMessage = "\"$cleanedCandidate\" already exists. Choose a distinct wake phrase or edit the existing entry."
+            )
+        }
+
+        return WakePhraseValidationResult(
+            status = WakePhraseValidationStatus.ALLOW_WITH_TRAINER,
+            sanitizedPhrase = cleanedCandidate,
+            normalizedPhrase = normalizedCandidate,
+            userMessage = null
+        )
+    }
+}
 
 /**
  * Synthesized calibration recommendation across the ambient baseline and 1..3 wake-word clips.
@@ -127,14 +254,17 @@ data class CalibrationRecommendation(
  * Evaluates 16 kHz 16-bit Little-Endian mono PCM buffers to measure:
  * 1. Ambient room noise floor (RMS dB, peak dB, spectral ZCR, and interference status).
  * 2. Individual wake-word clip confidence (SNR above baseline, voiced ZCR, syllable cadence,
- *    and clipping detection).
- * 3. Cross-clip envelope consistency and optimal sensitivity/ambient-offset recommendations.
+ *    clipping detection, and hard quality failure guards).
+ * 3. Cross-clip envelope consistency, 1-of-3 outlier detection, and optimal sensitivity/ambient-offset recommendations.
  */
 object WakeWordCalibrationEngine {
 
     const val DEFAULT_SAMPLE_RATE_HZ = 16_000
     const val BASELINE_TARGET_DURATION_MS = 3_000L
+    const val QUIET_CHECK_DURATION_MS = 2_000L
     const val CLIP_MAX_DURATION_MS = 3_000L
+    const val MIN_VALID_TAKE_DURATION_MS = 250L
+    const val MIN_VALID_TAKE_SNR_DB = 5f
     const val REQUIRED_CLIP_COUNT = 3
     private const val FRAME_SAMPLES = 320 // 20 ms at 16 kHz
     private const val CLIPPING_SAMPLE_THRESHOLD = 32_000
@@ -367,9 +497,18 @@ object WakeWordCalibrationEngine {
             ).coerceIn(0f, 1f)
 
         val isNoiseInterfering = snrDb < 10f || (baseline.isInterfering && snrDb < 14f)
+        val qualityEval = evaluateClipQuality(
+            durationMs = stats.durationMs,
+            speechPeakDb = speechPeakDb,
+            baselineMeanNoiseDb = baseline.meanNoiseDb,
+            snrDb = snrDb,
+            clippingDetected = clippingDetected
+        )
         val statusLabel = when {
-            stats.durationMs < 200L || speechPeakDb <= baseline.meanNoiseDb + 3f -> "Too Quiet / Short"
+            stats.durationMs < MIN_VALID_TAKE_DURATION_MS -> "Too Short (<250ms)"
+            speechPeakDb <= baseline.meanNoiseDb + 3f -> "Too Quiet / Silent"
             clippingDetected -> "Audio Clipping"
+            qualityEval.hasFailure -> "Low Signal"
             isNoiseInterfering -> "Noise Interfering"
             rawConfidence >= 0.78f -> "Clear Signal"
             else -> "Marginal"
@@ -389,8 +528,110 @@ object WakeWordCalibrationEngine {
             clipConfidence = rawConfidence,
             clippingDetected = clippingDetected,
             isNoiseInterfering = isNoiseInterfering,
-            statusLabel = statusLabel
+            statusLabel = statusLabel,
+            hasQualityFailure = qualityEval.hasFailure,
+            qualityFailureReason = qualityEval.reason
         )
+    }
+
+    /**
+     * Evaluates whether a recorded wake-word take is unusable for safe sensitivity calibration:
+     * - Severe clipping
+     * - Zero / negligible voice energy above room floor
+     * - Unusable SNR (< 5 dB)
+     * - Truncated capture (< 250 ms)
+     */
+    fun evaluateClipQuality(
+        durationMs: Long,
+        speechPeakDb: Float,
+        baselineMeanNoiseDb: Float,
+        snrDb: Float,
+        clippingDetected: Boolean
+    ): ClipQualityEvaluation {
+        return when {
+            durationMs < MIN_VALID_TAKE_DURATION_MS -> ClipQualityEvaluation(
+                hasFailure = true,
+                reason = "Recording under 250 ms — speak the full wake phrase."
+            )
+            speechPeakDb <= baselineMeanNoiseDb + 3f -> ClipQualityEvaluation(
+                hasFailure = true,
+                reason = "No clear voice energy detected above room noise."
+            )
+            clippingDetected -> ClipQualityEvaluation(
+                hasFailure = true,
+                reason = "Severe audio clipping — hold device slightly farther away."
+            )
+            snrDb < MIN_VALID_TAKE_SNR_DB -> ClipQualityEvaluation(
+                hasFailure = true,
+                reason = "Voice too close to room noise (< 5 dB SNR) — speak louder."
+            )
+            else -> ClipQualityEvaluation(hasFailure = false, reason = null)
+        }
+    }
+
+    /**
+     * Detects if exactly 1 of 3 takes diverges sharply from the other 2 (e.g. a cough,
+     * truncated stumble, or wrong word) while the other 2 takes agree cleanly.
+     */
+    fun detectAcousticOutlierSlot(
+        clips: List<ClipCalibrationResult>,
+        clipPcmBuffers: List<ByteArray>
+    ): OutlierDetectionResult {
+        if (clips.size != REQUIRED_CLIP_COUNT || clipPcmBuffers.size != REQUIRED_CLIP_COUNT) {
+            return OutlierDetectionResult()
+        }
+        val rawPcmList = clipPcmBuffers.map { WakeWordManager.extractPcmFromWavOrRaw(it) }
+        if (rawPcmList.any { it.size < 64 }) {
+            return OutlierDetectionResult()
+        }
+        val templates = rawPcmList.map { LocalKeywordSpotterEngine.extractNormalizedEnvelopeTemplate(it) }
+        val sim = Array(3) { DoubleArray(3) { 1.0 } }
+        for (i in 0 until 3) {
+            for (j in i + 1 until 3) {
+                val s = cosineSimilarity(templates[i], templates[j])
+                sim[i][j] = s
+                sim[j][i] = s
+            }
+        }
+
+        var bestOutlierIdx: Int? = null
+        var bestDivergenceScore = 0.0
+        var bestReason: String? = null
+
+        for (k in 0 until 3) {
+            val others = listOf(0, 1, 2).filter { it != k }
+            val a = others[0]
+            val b = others[1]
+            val peerSim = sim[a][b]
+            val simKA = sim[k][a]
+            val simKB = sim[k][b]
+            val avgSimK = (simKA + simKB) / 2.0
+
+            val durK = clips[k].durationMs.coerceAtLeast(1L).toDouble()
+            val durA = clips[a].durationMs.coerceAtLeast(1L).toDouble()
+            val durB = clips[b].durationMs.coerceAtLeast(1L).toDouble()
+            val peerMeanDur = (durA + durB) / 2.0
+            val peerDurSpread = maxOf(durA, durB) / minOf(durA, durB).coerceAtLeast(1.0)
+            val ratioK = maxOf(durK / peerMeanDur, peerMeanDur / durK)
+
+            val envelopeOutlier = peerSim >= 0.72 && maxOf(simKA, simKB) < 0.58 && (peerSim - avgSimK) >= 0.16
+            val durationOutlier = ratioK >= 1.90 && peerDurSpread < 1.50
+
+            if (envelopeOutlier || durationOutlier) {
+                val divergence = (if (envelopeOutlier) (peerSim - avgSimK) * 2.0 else 0.0) +
+                    (if (durationOutlier) (ratioK - 1.0) * 0.5 else 0.0)
+                if (divergence > bestDivergenceScore) {
+                    bestDivergenceScore = divergence
+                    bestOutlierIdx = k
+                    bestReason = if (durationOutlier && !envelopeOutlier) {
+                        "Take #${k + 1} duration differs sharply from takes #${a + 1} & #${b + 1} — quick retake recommended."
+                    } else {
+                        "Take #${k + 1} cadence differs from takes #${a + 1} & #${b + 1} — retake to avoid skewing sensitivity."
+                    }
+                }
+            }
+        }
+        return OutlierDetectionResult(outlierSlotIndex = bestOutlierIdx, reason = bestReason)
     }
 
     /**

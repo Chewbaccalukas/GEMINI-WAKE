@@ -963,4 +963,23 @@
     <string name="mesh_diag_test_spillover_button">Test &gt;64 KB Spillover</string>
     <string name="mesh_diag_copy_workspace_id_button">Copy Workspace ID</string>
     <string name="mesh_diag_copy_invite_link_button">Copy Invite Link</string>
+
+    <!-- 3-Take Wake-Word Trainer Wizard -->
+    <string name="wake_trainer_title">Wake-Word Trainer</string>
+    <string name="wake_trainer_subtitle_format">Phrase: \"%1$s\"</string>
+    <string name="wake_trainer_close_cd">Close Wake-Word Trainer and keep defaults</string>
+    <string name="wake_trainer_skip_button">Skip</string>
+    <string name="wake_trainer_measure_baseline_button">Check Quiet Room (2s)</string>
+    <string name="wake_trainer_skip_baseline_button">Skip Check</string>
+    <string name="wake_trainer_record_take_format">Record Take %1$d of 3</string>
+    <string name="wake_trainer_stop_take_button">Stop Recording</string>
+    <string name="wake_trainer_play_take_cd">Play Take %1$d preview</string>
+    <string name="wake_trainer_stop_preview_cd">Stop Take %1$d preview playback</string>
+    <string name="wake_trainer_retake_button">Retake</string>
+    <string name="wake_trainer_apply_button">Apply &amp; Finish</string>
+    <string name="wake_trainer_grant_mic_button">Grant Mic Permission</string>
+    <string name="wake_trainer_launch_studio_button">Launch 3-Take Trainer</string>
+    <string name="wake_trainer_best_clip_label">Best Clip</string>
+    <string name="wake_trainer_outlier_label">Outlier</string>
+    <string name="wake_trainer_failed_label">Retake Needed</string>
 </resources>

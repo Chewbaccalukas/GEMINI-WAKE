@@ -1,7 +1,7 @@
 {
   "active_version": {
-    "versionCode": 74,
-    "versionName": "74.0",
+    "versionCode": 76,
+    "versionName": "76.0",
     "roomVersion": 29,
     "applicationId": "com.aistudio.geminiwake.vztrkq",
     "namespace": "com.example",
@@ -9,8 +9,8 @@
     "postTtsSettleBufferMs": 300
   },
   "known_good_baseline": {
-    "versionCode": 73,
-    "versionName": "73.0",
+    "versionCode": 75,
+    "versionName": "75.0",
     "roomVersion": 29
   },
   "do_not_touch": [
@@ -21,16 +21,17 @@
   "build_verification_stage": "STAGE_4_VERIFIED",
   "verified_gates": {
     "stage_2_architecture_invariants_test": "PASSED (4/4)",
-    "stage_3_v74_ergonomics_haptic_vault_and_diagnostics_tests": "PASSED (3/3)",
-    "stage_3_v42_post_tts_hold_cap_and_soft_speech_tests": "PASSED (3/3)",
-    "stage_3_v69_haptic_hud_rhythm_lab_and_adaptive_calibration_tests": "PASSED (3/3)",
-    "stage_3_haptic_and_light_manager_tests": "PASSED (6/6)",
-    "stage_3_voice_upgrade_v68_unit_tests": "PASSED (8/8)",
+    "stage_3_v76_startup_and_timeout_optimization_tests": "PASSED (2/2)",
     "stage_3_build_config_version_validation_tests": "PASSED (11/11)",
+    "stage_3_v75_voice_studio_e2ee_neural_tts_and_deep_link_tests": "PASSED (6/6)",
+    "stage_3_v74_ergonomics_haptic_vault_and_diagnostics_tests": "PASSED (3/3)",
+    "stage_3_v69_haptic_hud_rhythm_lab_and_adaptive_calibration_tests": "PASSED (3/3)",
     "stage_3_play_store_compact_tabs_and_storage_tests": "PASSED (4/4)",
-    "stage_3_example_unit_tests": "PASSED (4/4)",
     "stage_3_chat_options_drawer_and_audio_route_tests": "PASSED (3/3)",
+    "stage_3_reddit_studio_and_watcher_tests": "PASSED (7/7)",
     "stage_3_bare_home_wake_handoff_and_sensitivity_tests": "PASSED (7/7)",
+    "stage_3_v42_post_tts_hold_cap_and_soft_speech_tests": "PASSED (7/7)",
+    "stage_3_hardware_profile_and_bridge_hardening_v581_tests": "PASSED (5/5)",
     "stage_3_compile_applet": "PASSED"
   },
   "touched_files": [
@@ -163,9 +164,19 @@
     "app/src/test/java/com/example/voice/VoiceGestureFeatureTest.kt",
     "app/src/test/java/com/example/voice/VoicePackCloudSyncTest.kt",
     "app/src/test/java/com/example/voice/WakeWordServiceAcousticStarvationFixTest.kt",
+    "app/src/main/java/com/example/e2ee/EncryptedChatSyncEngine.kt",
+    "app/src/main/java/com/example/navigation/GemiDeepLinkRouter.kt",
+    "app/src/main/java/com/example/ui/components/VoiceStudioUpgradeCards.kt",
+    "app/src/main/java/com/example/ui/screens/NeuralVoicesSettingsScreen.kt",
+    "app/src/main/java/com/example/ui/screens/WakeWordRecordingScreen.kt",
+    "app/src/main/java/com/example/voice/NeuralVoiceConversionInterface.kt",
+    "app/src/main/java/com/example/voice/VoiceStudioRouteEngine.kt",
+    "app/src/test/java/com/example/V75VoiceStudioE2eeNeuralTtsAndDeepLinkTest.kt",
+    "app/src/test/java/com/example/V76StartupAndTimeoutOptimizationTest.kt",
     "firebase-blueprint.json",
     "firestore.rules",
     "firestore.test.js",
+    "gradle.properties",
     "handoff_state.json"
   ]
 }

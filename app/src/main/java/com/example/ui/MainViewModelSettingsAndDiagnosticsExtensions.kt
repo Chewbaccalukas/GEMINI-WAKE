@@ -2359,6 +2359,8 @@ fun MainViewModel.cleanShutdown(activity: android.app.Activity?) {
         runCatching { dismissWakeHandoffVisualIndicator() }
         com.example.voice.WakeWordVoiceService.onSleepModeChangedCallback = null
         com.example.voice.WakeWordVoiceService.onWakeWordDetectedCallback = null
+        com.example.voice.WakeWordVoiceService.onDeepLinkOrThreeWordRouteCallback = null
+        com.example.voice.WakeWordVoiceService.onPersonaWakeTriggeredCallback = null
         com.example.voice.WakeWordVoiceService.onHardwareShortcutVoiceCaptureRequested = null
         com.example.voice.WakeWordVoiceService.onVoiceHistoryNavigationRequestedCallback = null
         com.example.voice.WakeWordVoiceService.onBatterySaverResumeRequestedCallback = null
@@ -2447,3 +2449,180 @@ fun MainViewModel.removeSearchHistoryQuery(query: String) = removeSearchHistoryI
 fun MainViewModel.clearSearchHistory() {
     AppSettingsManager.clearSearchHistory(getApplication())
 }
+
+fun MainViewModel.openOrLaunchPersonaProfile(
+    profile: com.example.voice.AiPersonaWakeProfile,
+    autoStartDictation: Boolean = false
+) {
+    com.example.voice.UnifiedNeuralVoiceConversionEngine.init(getApplication())
+    com.example.voice.UnifiedNeuralVoiceConversionEngine.updateProfile(getApplication()) { current ->
+        current.copy(
+            timbrePreset = profile.timbrePreset,
+            orionVoicePersona = profile.orionVoicePersona.ifBlank { current.orionVoicePersona },
+            basePitch = com.example.voice.NeuralVoiceBounds.clampPitch(profile.pitch),
+            baseSpeechRate = com.example.voice.NeuralVoiceBounds.clampSpeechRate(profile.speechRate)
+        )
+    }
+
+    val personaMarker = "[persona:${profile.personaKey}]"
+    val existingChat = allChats.value.firstOrNull { chat ->
+        !chat.isDeleted && (
+            chat.systemInstruction.contains(personaMarker, ignoreCase = true) ||
+                chat.title.equals(profile.personaTitle, ignoreCase = true)
+            )
+    }
+    if (existingChat != null) {
+        openChat(existingChat.id)
+        if (autoStartDictation && !_isInChatDictationActive.value) {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                kotlinx.coroutines.delay(180L)
+                onUserTappedInChatMicButton()
+            }
+        }
+        return
+    }
+
+    val newSession = com.example.data.model.ChatSession(
+        title = profile.personaTitle.ifBlank { "AI Persona" },
+        systemInstruction = "${profile.systemInstruction.trim()}\n$personaMarker".trim(),
+        wakeWord = "",
+        isPersistent = true
+    )
+    saveChat(newSession) { createdId ->
+        if (createdId > 0L) {
+            openChat(createdId)
+            if (autoStartDictation && !_isInChatDictationActive.value) {
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    kotlinx.coroutines.delay(180L)
+                    onUserTappedInChatMicButton()
+                }
+            }
+        }
+    }
+}
+
+fun MainViewModel.executeThreeWordVoiceRoute(
+    route: com.example.voice.VoiceStudioThreeWordRoute,
+    onOpenExternalHttps: (String) -> Unit = {}
+) {
+    when (route.targetType) {
+        com.example.voice.VoiceStudioTargetType.SAVED_CHAT_THREAD -> {
+            val chatId = route.targetChatId ?: 0L
+            if (chatId > 0L) {
+                openChat(chatId)
+            } else {
+                allChats.value.firstOrNull { !it.isDeleted }?.id?.let { openChat(it) }
+            }
+        }
+        com.example.voice.VoiceStudioTargetType.PINNED_CHAT_TURN -> {
+            val chatId = route.targetChatId ?: 0L
+            val turnId = route.targetTurnId ?: 0L
+            when {
+                chatId > 0L && turnId > 0L -> openChatAtMessage(chatId, turnId)
+                chatId > 0L -> openChat(chatId)
+                else -> allChats.value.firstOrNull { !it.isDeleted }?.id?.let { openChat(it) }
+            }
+        }
+        com.example.voice.VoiceStudioTargetType.AI_PERSONA_CHAT -> {
+            val existingProfile = com.example.voice.VoiceStudioRouteEngine.findPersonaByKey(route.personaKey)
+            val resolvedProfile = existingProfile ?: com.example.voice.AiPersonaWakeProfile(
+                wakePhrase = route.normalizedThreeWordPhrase,
+                personaKey = route.personaKey.ifBlank { "custom_persona" },
+                personaTitle = route.personaName.ifBlank { route.label },
+                systemInstruction = route.personaSystemPrompt.ifBlank { "Persona: ${route.label}" },
+                orionVoicePersona = route.personaVoiceName,
+                pitch = route.personaPitch,
+                speechRate = route.personaSpeechRate
+            )
+            openOrLaunchPersonaProfile(resolvedProfile)
+        }
+        com.example.voice.VoiceStudioTargetType.HTTPS_WEBLINK -> {
+            val safeUrl = com.example.navigation.GemiDeepLinkRouter.normalizeHttpsWeblinkOrNull(route.httpsWeblink)
+            if (safeUrl != null) {
+                com.example.voice.SafeTriggerIntentDispatcher.launchHttpsWeblink(
+                    context = getApplication(),
+                    rawUrl = safeUrl,
+                    label = route.label,
+                    allowNotificationFallback = true
+                )
+                onOpenExternalHttps(safeUrl)
+            } else {
+                wakeWordManager.setStatusMessage("Blocked non-HTTPS or malformed weblink.")
+            }
+        }
+        com.example.voice.VoiceStudioTargetType.EXTERNAL_APP -> {
+            val appIntent = com.example.voice.SafeTriggerIntentDispatcher.buildExternalAppIntent(
+                context = getApplication(),
+                mode = route.appTargetMode,
+                commonPreset = route.appCommonIntent,
+                packageName = route.appPackageName,
+                shortcutUri = route.appShortcutUri
+            )
+            if (appIntent != null) {
+                com.example.voice.SafeTriggerIntentDispatcher.launchExternalIntentSafely(
+                    context = getApplication(),
+                    intent = appIntent,
+                    displayTitle = route.label.ifBlank { "Open External App" },
+                    displayBody = "Triggered by \"${route.normalizedThreeWordPhrase}\"",
+                    allowNotificationFallback = true
+                )
+            } else {
+                wakeWordManager.setStatusMessage("External app trigger is missing a valid package or intent.")
+            }
+        }
+    }
+}
+
+fun MainViewModel.executeGemiDeepLinkTarget(
+    target: com.example.navigation.GemiDeepLinkTarget,
+    onOpenExternalHttps: (String) -> Unit = {}
+) {
+    when (target) {
+        is com.example.navigation.GemiDeepLinkTarget.OpenChat -> {
+            val turnId = target.turnId
+            if (turnId != null && turnId > 0L) {
+                openChatAtMessage(target.chatId, turnId)
+            } else {
+                openChat(target.chatId)
+            }
+            if (target.autoDictate && !_isInChatDictationActive.value) {
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    kotlinx.coroutines.delay(180L)
+                    onUserTappedInChatMicButton()
+                }
+            }
+        }
+        is com.example.navigation.GemiDeepLinkTarget.OpenPersona -> {
+            com.example.voice.VoiceStudioRouteEngine.init(getApplication())
+            val found = com.example.voice.VoiceStudioRouteEngine.findPersonaByKey(target.personaKey)
+            val fallbackTitle = target.personaKey.split('_', '-')
+                .filter { it.isNotBlank() }
+                .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } }
+                .ifBlank { "AI Persona" }
+            val profile = found ?: com.example.voice.AiPersonaWakeProfile(
+                wakePhrase = "hey ${target.personaKey}",
+                personaKey = target.personaKey,
+                personaTitle = fallbackTitle,
+                systemInstruction = "Act as specialized assistant persona: $fallbackTitle."
+            )
+            openOrLaunchPersonaProfile(profile, autoStartDictation = target.autoDictate)
+        }
+        is com.example.navigation.GemiDeepLinkTarget.ReplayVoiceTrigger -> {
+            com.example.voice.VoiceStudioRouteEngine.init(getApplication())
+            val route = com.example.voice.VoiceStudioRouteEngine.matchThreeWordRoute(
+                rawTranscript = target.normalizedPhrase,
+                confidenceScore = 1.0f,
+                consumeCooldown = false
+            )?.route
+            if (route != null) {
+                executeThreeWordVoiceRoute(route, onOpenExternalHttps = onOpenExternalHttps)
+            } else {
+                wakeWordManager.setStatusMessage("No active 3-word route found for \"${target.normalizedPhrase}\".")
+            }
+        }
+        is com.example.navigation.GemiDeepLinkTarget.Invalid -> {
+            wakeWordManager.setStatusMessage("Ignored unsafe deep link: ${target.reason}")
+        }
+    }
+}
+

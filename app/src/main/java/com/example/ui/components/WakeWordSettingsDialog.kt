@@ -170,6 +170,7 @@ fun WakeWordSettingsDialog(
     var editingWakeNewChatTitleDraft by remember { mutableStateOf("") }
     var editingWakeStarterPromptDraft by remember { mutableStateOf("") }
     var reassignNewChatTitleDraft by remember { mutableStateOf("") }
+    var wakeWordValidationError by remember { mutableStateOf<String?>(null) }
     val dialogContext = androidx.compose.ui.platform.LocalContext.current
     val wakeWordActionMap by com.example.util.AppSettingsManager.wakeWordActionMap.collectAsStateWithLifecycle()
     val supportedWakeActions = remember {
@@ -1101,7 +1102,10 @@ fun WakeWordSettingsDialog(
                         ) {
                             OutlinedTextField(
                                 value = newWakePhraseInput,
-                                onValueChange = { newWakePhraseInput = it },
+                                onValueChange = {
+                                    newWakePhraseInput = it
+                                    wakeWordValidationError = null
+                                },
                                 label = { Text("New Wake Word") },
                                 placeholder = { Text("e.g. Hey Jarvis, Quick Note") },
                                 singleLine = true,
@@ -1111,45 +1115,69 @@ fun WakeWordSettingsDialog(
                             )
                             FilledTonalButton(
                                 onClick = {
-                                    val clean = newWakePhraseInput.trim()
-                                    if (clean.isNotBlank()) {
-                                        val clampedSens = newWakeSensitivity.coerceIn(0.50f, 0.98f)
-                                        val titleArg = newWakeChatTitleInput.trim().ifBlank { null }
-                                        val promptArg = newWakeStarterPromptInput.trim().ifBlank { null }
-                                        val chatIdArg = enrollmentChat?.id ?: 0L
-                                        if (newWakeActionType == com.example.util.WakeWordActionType.OPEN_CHAT &&
-                                            (createNewChatForWakeWord || enrollmentChat == null)
-                                        ) {
-                                            val chatTitle = titleArg ?: "$clean Chat"
-                                            com.example.util.AppSettingsManager.setWakeWordAction(dialogContext, clean, newWakeActionType)
-                                            onAddCustomWakeWordWithNewChat(clean, chatTitle, clampedSens)
-                                            newWakeChatTitleInput = ""
-                                            createNewChatForWakeWord = false
-                                        } else if (onAddCustomWakeWordWithAction != null) {
-                                            onAddCustomWakeWordWithAction(
-                                                chatIdArg,
-                                                clean,
-                                                clampedSens,
-                                                newWakeActionType,
-                                                titleArg,
-                                                promptArg
-                                            )
-                                            newWakeChatTitleInput = ""
-                                            newWakeStarterPromptInput = ""
-                                        } else {
-                                            com.example.util.AppSettingsManager.setWakeWordAction(dialogContext, clean, newWakeActionType)
-                                            com.example.util.AppSettingsManager.setWakeWordStarterPrompt(
-                                                context = dialogContext,
-                                                phrase = clean,
-                                                starterPrompt = promptArg,
-                                                newChatTitle = titleArg
-                                            )
-                                            onAddCustomWakeWordWithSensitivity(chatIdArg, clean, clampedSens)
-                                            newWakeChatTitleInput = ""
-                                            newWakeStarterPromptInput = ""
-                                        }
-                                        newWakePhraseInput = ""
-                                        newWakeActionType = com.example.util.WakeWordActionType.OPEN_CHAT
+                                    val existingPhrases = configuredWakeWords.map { it.phrase } +
+                                        chats.filter { !it.isDeleted }.map { it.wakeWord }
+                                    val validation = com.example.voice.WakePhraseValidationEngine.validatePhraseChange(
+                                        previousPhrase = null,
+                                        candidatePhrase = newWakePhraseInput,
+                                        existingPhrases = existingPhrases
+                                    )
+                                    if (!validation.isAccepted) {
+                                        wakeWordValidationError = validation.userMessage
+                                        return@FilledTonalButton
+                                    }
+                                    wakeWordValidationError = null
+                                    val clean = validation.sanitizedPhrase
+                                    val clampedSens = newWakeSensitivity.coerceIn(0.50f, 0.98f)
+                                    val titleArg = newWakeChatTitleInput.trim().ifBlank { null }
+                                    val promptArg = newWakeStarterPromptInput.trim().ifBlank { null }
+                                    val chatIdArg = enrollmentChat?.id ?: 0L
+                                    var resolvedTrainerChatTitle = enrollmentChat?.title
+                                    var resolvedTrainerChatId: Long? = chatIdArg.takeIf { it > 0L }
+                                    if (newWakeActionType == com.example.util.WakeWordActionType.OPEN_CHAT &&
+                                        (createNewChatForWakeWord || enrollmentChat == null)
+                                    ) {
+                                        val chatTitle = titleArg ?: "$clean Chat"
+                                        resolvedTrainerChatTitle = chatTitle
+                                        resolvedTrainerChatId = null
+                                        com.example.util.AppSettingsManager.setWakeWordAction(dialogContext, clean, newWakeActionType)
+                                        onAddCustomWakeWordWithNewChat(clean, chatTitle, clampedSens)
+                                        newWakeChatTitleInput = ""
+                                        createNewChatForWakeWord = false
+                                    } else if (onAddCustomWakeWordWithAction != null) {
+                                        onAddCustomWakeWordWithAction(
+                                            chatIdArg,
+                                            clean,
+                                            clampedSens,
+                                            newWakeActionType,
+                                            titleArg,
+                                            promptArg
+                                        )
+                                        newWakeChatTitleInput = ""
+                                        newWakeStarterPromptInput = ""
+                                    } else {
+                                        com.example.util.AppSettingsManager.setWakeWordAction(dialogContext, clean, newWakeActionType)
+                                        com.example.util.AppSettingsManager.setWakeWordStarterPrompt(
+                                            context = dialogContext,
+                                            phrase = clean,
+                                            starterPrompt = promptArg,
+                                            newChatTitle = titleArg
+                                        )
+                                        onAddCustomWakeWordWithSensitivity(chatIdArg, clean, clampedSens)
+                                        newWakeChatTitleInput = ""
+                                        newWakeStarterPromptInput = ""
+                                    }
+                                    newWakePhraseInput = ""
+                                    newWakeActionType = com.example.util.WakeWordActionType.OPEN_CHAT
+                                    if (validation.shouldLaunchTrainer) {
+                                        com.example.voice.WakeWordTrainerCoordinator.openTrainer(
+                                            context = dialogContext,
+                                            phrase = clean,
+                                            chatId = resolvedTrainerChatId,
+                                            chatTitle = resolvedTrainerChatTitle,
+                                            previousSensitivity = clampedSens,
+                                            entrySource = "wake_dialog_add"
+                                        )
                                     }
                                 },
                                 enabled = newWakePhraseInput.trim().isNotBlank(),
@@ -1159,6 +1187,14 @@ fun WakeWordSettingsDialog(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Add")
                             }
+                        }
+                        if (!wakeWordValidationError.isNullOrBlank()) {
+                            Text(
+                                text = wakeWordValidationError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("wake_dialog_validation_error")
+                            )
                         }
                     }
                 }
@@ -1396,7 +1432,10 @@ fun WakeWordSettingsDialog(
                                 ) {
                                     OutlinedTextField(
                                         value = editingWakeWordDraft,
-                                        onValueChange = { editingWakeWordDraft = it },
+                                        onValueChange = {
+                                            editingWakeWordDraft = it
+                                            wakeWordValidationError = null
+                                        },
                                         label = { Text("Edit Wake Phrase") },
                                         singleLine = true,
                                         modifier = Modifier
@@ -1405,32 +1444,54 @@ fun WakeWordSettingsDialog(
                                     )
                                     IconButton(
                                         onClick = {
-                                            val clean = editingWakeWordDraft.trim()
-                                            if (clean.isNotBlank()) {
-                                                onUpdateConfiguredWakeWord(item.id, clean)
-                                                val titleArg = editingWakeNewChatTitleDraft.trim().ifBlank { null }
-                                                val promptArg = editingWakeStarterPromptDraft.trim().ifBlank { null }
-                                                if (onUpdateWakeWordActionAndPrompt != null) {
-                                                    onUpdateWakeWordActionAndPrompt(
-                                                        item.id,
-                                                        clean,
-                                                        editingWakeActionDraft,
-                                                        titleArg,
-                                                        promptArg
-                                                    )
-                                                } else {
-                                                    com.example.util.AppSettingsManager.setWakeWordAction(dialogContext, clean, editingWakeActionDraft)
-                                                    com.example.util.AppSettingsManager.setWakeWordStarterPrompt(
-                                                        context = dialogContext,
-                                                        phrase = clean,
-                                                        starterPrompt = promptArg,
-                                                        newChatTitle = titleArg
-                                                    )
-                                                }
-                                                editingWakeWordId = null
-                                                editingWakeWordDraft = ""
-                                                reassignNewChatTitleDraft = ""
+                                            val existingPhrases = configuredWakeWords
+                                                .filter { it.id != item.id }
+                                                .map { it.phrase }
+                                            val validation = com.example.voice.WakePhraseValidationEngine.validatePhraseChange(
+                                                previousPhrase = item.phrase,
+                                                candidatePhrase = editingWakeWordDraft,
+                                                existingPhrases = existingPhrases
+                                            )
+                                            if (!validation.isAccepted) {
+                                                wakeWordValidationError = validation.userMessage
+                                                return@IconButton
                                             }
+                                            wakeWordValidationError = null
+                                            val clean = validation.sanitizedPhrase
+                                            onUpdateConfiguredWakeWord(item.id, clean)
+                                            val titleArg = editingWakeNewChatTitleDraft.trim().ifBlank { null }
+                                            val promptArg = editingWakeStarterPromptDraft.trim().ifBlank { null }
+                                            if (onUpdateWakeWordActionAndPrompt != null) {
+                                                onUpdateWakeWordActionAndPrompt(
+                                                    item.id,
+                                                    clean,
+                                                    editingWakeActionDraft,
+                                                    titleArg,
+                                                    promptArg
+                                                )
+                                            } else {
+                                                com.example.util.AppSettingsManager.setWakeWordAction(dialogContext, clean, editingWakeActionDraft)
+                                                com.example.util.AppSettingsManager.setWakeWordStarterPrompt(
+                                                    context = dialogContext,
+                                                    phrase = clean,
+                                                    starterPrompt = promptArg,
+                                                    newChatTitle = titleArg
+                                                )
+                                            }
+                                            if (validation.shouldLaunchTrainer) {
+                                                com.example.voice.WakeWordTrainerCoordinator.openTrainer(
+                                                    context = dialogContext,
+                                                    phrase = clean,
+                                                    wakeWordId = item.id,
+                                                    chatId = item.effectiveTargetChatId,
+                                                    chatTitle = item.chatTitle.takeIf { it.isNotBlank() },
+                                                    previousSensitivity = item.sensitivity,
+                                                    entrySource = "wake_dialog_edit"
+                                                )
+                                            }
+                                            editingWakeWordId = null
+                                            editingWakeWordDraft = ""
+                                            reassignNewChatTitleDraft = ""
                                         },
                                         modifier = Modifier.testTag("wake_word_save_${item.id}")
                                     ) {
@@ -1445,6 +1506,7 @@ fun WakeWordSettingsDialog(
                                             editingWakeWordId = null
                                             editingWakeWordDraft = ""
                                             reassignNewChatTitleDraft = ""
+                                            wakeWordValidationError = null
                                         },
                                         modifier = Modifier.testTag("wake_word_cancel_${item.id}")
                                     ) {

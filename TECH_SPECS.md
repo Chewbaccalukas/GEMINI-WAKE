@@ -1,6 +1,6 @@
-# Gemi Wake Up — v74.0 (`versionCode = 74`) Post-Build Technical Specification
+# Gemi Wake Up — v76.0 (`versionCode = 76`) Post-Build Technical Specification
 
-> **Build Gate Status**: `STAGE_4_VERIFIED` — Play Store bump to `versionCode = 74` / `versionName = "74.0"` with Canonical Audio-Route Haptic Latency Auto-Switching (`0ms / +25ms / +85ms`), Idempotent Haptic Cloud Vault Bundle + Local DataStore Sync, Collapsible S-Pen Quick Actions Dock Bar (`SM-N981U`), Desk-Stand Ambient Radar Dock (`LENOVO_TB336FU`), and 1-Tap Workbench Health Check & Unified Diagnostic Log Header.
+> **Build Gate Status**: `STAGE_4_VERIFIED` — Play Store bump to `versionCode = 76` / `versionName = "76.0"` delivering Gradle/Robolectric test worker anti-timeout speed optimizations (`2048m` worker heap, `ParallelGC`, `forkEvery = 0`, quiet Robolectric logging, 10-minute warm daemon idle timeout), non-blocking `Dispatchers.IO` cold-start offloading in `MainViewModel` & `MainActivity` (zero main-thread Room DB or `FirebaseAuth` IPC stalls), verified compatibility across **Samsung Galaxy Note 20 5G**, **Lenovo IdeaTab Gen 2**, **Amazon Fire HD 10 (11th Gen)**, and **Anbernic RG353V**, plus Voice Studio Pro, E2EE SQLite Cache, Neural Voice Conversion, and `gemiwake://` Deep Linking.
 
 ---
 
@@ -11,11 +11,11 @@
 | **Application ID** | `com.aistudio.geminiwake.vztrkq` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
 | **Namespace** | `com.example` | `app/build.gradle.kts` |
 | **Launcher Name (`app_name`)** | `Gemi` | `app/src/main/res/values/strings.xml`, `metadata.json`, `ArchitectureInvariantsTest` |
-| **Version Code / Name** | `versionCode = 74` / `versionName = "74.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
-| **Room Database Schema** | `AppDatabase` locked at `version = 29` (20 `@Entity` tables, zero migrations/column edits) | `ARCHITECTURE_LOCKS.md`, `ArchitectureInvariantsTest` (non-synthetic/non-static field fingerprint) |
+| **Version Code / Name** | `versionCode = 76` / `versionName = "76.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
+| **Room Database Schema** | `AppDatabase` locked at `version = 29` (20 `@Entity` tables, zero migrations/column edits; E2EE uses isolated `e2ee_message_cache.db`) | `ARCHITECTURE_LOCKS.md`, `ArchitectureInvariantsTest` (non-synthetic/non-static field fingerprint) |
 | **Acoustic Settle Buffer** | `WakeWordManager.POST_TTS_SETTLE_BUFFER_MS = 300L` | `WakeWordManager.kt`, `ArchitectureInvariantsTest` |
 | **Dictation Silence Floor** | `MIN_DICTATION_SILENCE_FLOOR_MS = 1500L` (`0L` = Manual Send / Off, `2500L` runtime clamp) | `AppSettingsManager.kt`, `SpeechRecognitionCoordinator.kt`, `firestore.rules` |
-| **Play Console Hygiene** | Zero `AD_ID` (`tools:node="remove"`), zero broad storage permissions, `${applicationId}.fileprovider`, `>= 48.dp` touch targets | `AndroidManifest.xml`, `ArchitectureInvariantsTest` |
+| **Play Console Hygiene** | Zero `AD_ID` (`tools:node="remove"`), zero `QUERY_ALL_PACKAGES`, zero broad storage permissions, `${applicationId}.fileprovider`, `>= 48.dp` touch targets | `AndroidManifest.xml`, `ArchitectureInvariantsTest` |
 
 ---
 
@@ -24,7 +24,7 @@
 ### 2.1 Supported Hardware Targets (`HardwareTargetKey`)
 - **`SAMSUNG_SM_N981U`** — **Samsung Galaxy Note 20 5G** (`412 × 915 dp`, compact handheld + S-Pen posture, `enableLandscapeTwoPane = false`, `enableSPenQuickActions = true`, default `rmsNoiseGateDb = -42.5f`, `silenceThresholdMs = 3500L`, `wakeSensitivityThreshold = 0.62f`).
 - **`LENOVO_TB336FU`** — **Lenovo IdeaTab Gen 2** (`800 × 1280 dp`, tablet/desk-stand far-field posture, `enableLandscapeTwoPane = true`, `enableSPenQuickActions = false`, default `rmsNoiseGateDb = -45.0f`, `silenceThresholdMs = 3800L`, `wakeSensitivityThreshold = 0.58f`).
-- **`GENERAL_ANDROID`** — Fallback Android profile (`rmsNoiseGateDb = -43.0f`, `silenceThresholdMs = 3500L`, `wakeSensitivityThreshold = 0.60f`).
+- **`GENERAL_ANDROID`** — Fallback Android profile covering **Amazon Fire HD 10 (11th Gen)** (`KFTRWI`, `800 × 1280 dp`), **Anbernic RG353V** (`480 × 640 dp` / compact Android handheld), and general Android devices (`rmsNoiseGateDb = -43.0f`, `silenceThresholdMs = 3500L`, `wakeSensitivityThreshold = 0.60f`).
 
 ### 2.2 Storage Separation & Corrupt-JSON Self-Healing
 - **Zero Room `v29` Modifications**: Device profiles persist locally in `Preferences DataStore` (`gemi_device_profiles`) with `SerializationException` fallback to `HardwareProfileModels.defaultStoreState()` and finite `Float`/`Double` sanitization (`NaN`/`Infinity` clamped to hardware defaults).
@@ -312,4 +312,40 @@
 - **In-Memory 5-Subsystem Audit (`WorkbenchHealthCheckRunner.runHealthCheck`)**:
   - Audits **(1) Service-Hosted `SpeechRecognizer` Bridge**, **(2) `MicHardwareMutex` Contention Guard**, **(3) Acoustic Vault & Settle Buffer (`300ms`)**, **(4) Haptic & Audio-Route Latency Sync (`-100..300ms`)**, and **(5) Cloud Profile & Room Schema Parity (`v29`, `26` keys)** in `< 50ms` with zero hardware side effects.
   - Embeds `=== 1B. WORKBENCH 5-SUBSYSTEM HEALTH CHECK MATRIX ===` into `DiagnosticsUnifiedLogExporter.buildUnifiedDiagnosticLog`.
+
+---
+
+## 14. v76.0 Build/Test Anti-Timeout & Non-Blocking Cold-Start Optimization (`versionCode = 76`, `versionName = "76.0"`)
+
+### 14.1 Gradle & Robolectric Test Worker Anti-Timeout Tuning (`app/build.gradle.kts`, `gradle.properties`)
+- **Test Worker JVM Sizing & Reuse (`tasks.withType<Test>`)**:
+  - Allocated `minHeapSize = "512m"` and `maxHeapSize = "2048m"` with `-XX:+UseParallelGC`, `-Djava.awt.headless=true`, `-Drobolectric.logging=none`, and `forkEvery = 0` to eliminate 512 MB worker heap GC thrashing and redundant Robolectric JVM re-forks during Compose UI tests.
+  - Raised task safety timeout to `Duration.ofMinutes(4)` while keeping `--max-workers=1` execution predictable and fast (targeted multi-class Robolectric batches complete in `11–35s`).
+- **Warm Daemon & 4-Core Parallel Retention (`gradle.properties`)**:
+  - Extended `org.gradle.daemon.idletimeout` from `60000` (`1 min`) to `600000` (`10 min`) and raised `org.gradle.workers.max` from `2` to `4` (matching the 4-core `12 GB` container) alongside `org.gradle.caching=true` and `org.gradle.configuration-cache=true` to avoid cold daemon restarts and keep release bundle packaging well under gateway timeouts.
+
+### 14.2 Non-Blocking Cold-Start Runtime Offload (`MainViewModel.kt`, `MainActivity.kt`)
+- **Zero Main-Thread Room Initialization (`MainViewModel.kt`)**:
+  - Wrapped Room-backed reactive flows (`allChats`, `allWakeWords`, `chatWakeWords`, `handsFreeWakeWords`, `allWakeWordSamples`) with `flow { emitAll(...) }.flowOn(Dispatchers.IO)` and added `isDatabaseInitializedOnMainThread` telemetry to ensure `AppDatabase.getDatabase(...)` never opens SQLite synchronously on the Main thread during ViewModel construction.
+  - Moved non-UI-critical startup work (`KeywordDictionaryLogManager.ensureInitialized`, `MessagePayloadOffloadManager.initialize`, `WakeAndCommandAnalyticsManager.ensureInitialized`, `HardwareShortcutManager.ensureInitialized`, `MeshPreferencesStore.ensureInitialized`, `MeshCommandDispatcher.refreshPeerStatus`, `chatImportWorker.progressState` collection, `voiceSettingsRepository.startBackgroundOrphanSync`, and `PrioritizedMessageTaskListenerService.start`) onto `Dispatchers.IO`, and yielded before starting `systemClipboardMonitor.startListening()`.
+- **Non-Blocking First-Frame Auth State (`MainActivity.kt`)**:
+  - Replaced synchronous `FirebaseAuth.getInstance().currentUser` lookup inside `setContent` initial composition with non-blocking `GoogleAuthManager.authUiState.value.currentUser`, deferring live Firebase Auth reconciliation until after frame 1 (`isFirstFrameRendered`).
+- **Target Hardware Matrix Coverage**:
+  - Preserves responsive cold-start, `>= 48.dp` touch targets, and device profile routing across **Samsung Galaxy Note 20 5G (`SM-N981U`)**, **Lenovo IdeaTab Gen 2 (`TB336FU`)**, **Amazon Fire HD 10 (11th Gen)** (`GENERAL_ANDROID`), and **Anbernic RG353V** (`GENERAL_ANDROID`).
+
+### 14.3 v76.0 Verification Summary (`Stage 2`, `Stage 3`, `Stage 4`)
+- **Stage 2 (`ArchitectureInvariantsTest`)**: `4/4 PASSED` (`--max-workers=1`)
+- **Stage 3 (`V76StartupAndTimeoutOptimizationTest`)**: `2/2 PASSED` (`--max-workers=1`)
+- **Stage 3 (`BuildConfigVersionValidationTest`)**: `11/11 PASSED` (`--max-workers=1`)
+- **Stage 3 (`V75VoiceStudioE2eeNeuralTtsAndDeepLinkTest`)**: `6/6 PASSED` (`--max-workers=1`)
+- **Stage 3 (`V74ErgonomicsHapticVaultAndDiagnosticsTest`)**: `3/3 PASSED` (`--max-workers=1`)
+- **Stage 3 (`V69HapticHudRhythmLabAndAdaptiveCalibrationTest`)**: `3/3 PASSED` (`--max-workers=1`)
+- **Stage 3 (`PlayStoreCompactTabsAndStorageSuiteTest`)**: `4/4 PASSED` (`--max-workers=1`)
+- **Stage 3 (`ChatOptionsDrawerAndAudioRouteTest`)**: `3/3 PASSED` (`--max-workers=1`)
+- **Stage 3 (`RedditStudioAndWatcherTest`)**: `7/7 PASSED` (`--max-workers=1`)
+- **Stage 3 (`BareHomeWakeHandoffLatchAndSensitivityTest`)**: `7/7 PASSED` (`--max-workers=1`)
+- **Stage 3 (`V42PostTtsHoldCapAndSoftSpeechTest`)**: `7/7 PASSED` (`--max-workers=1`)
+- **Stage 3 (`HardwareProfileAndBridgeHardeningV581Test`)**: `5/5 PASSED` (`--max-workers=1`)
+- **Stage 3 (`compile_applet`)**: `BUILD SUCCEEDED`
+
 

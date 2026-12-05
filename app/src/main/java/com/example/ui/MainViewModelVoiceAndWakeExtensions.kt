@@ -853,6 +853,56 @@ fun MainViewModel.processSpeechRecognizerResults(candidates: List<String>?, isFi
     }
 
     if (isFinal && !isCurrentlyDictating && !hasPendingTrackerConfirm) {
+        com.example.voice.VoiceStudioRouteEngine.init(getApplication())
+        val activeWakePrefixes = collectAllActiveWakePhrases()
+        val matchedAppRule = com.example.voice.VoiceStudioRouteEngine.matchExternalAppWakePhrase(primaryTranscript)
+        if (matchedAppRule != null) {
+            val extIntent = com.example.voice.SafeTriggerIntentDispatcher.buildExternalAppIntent(
+                context = getApplication(),
+                mode = matchedAppRule.appTargetMode,
+                commonPreset = matchedAppRule.commonIntent,
+                packageName = matchedAppRule.packageName,
+                shortcutUri = matchedAppRule.shortcutUri
+            )
+            if (extIntent != null) {
+                com.example.voice.AudioCommandSanitizer.playVoiceCommandHaptic(
+                    getApplication(),
+                    "App Launch (\"${matchedAppRule.displayLabel}\")"
+                )
+                com.example.voice.SafeTriggerIntentDispatcher.launchExternalIntentSafely(
+                    context = getApplication(),
+                    intent = extIntent,
+                    displayTitle = "Launch ${matchedAppRule.displayLabel}",
+                    displayBody = "Triggered by \"${matchedAppRule.wakePhrase}\"",
+                    allowNotificationFallback = true
+                )
+                return true
+            }
+        }
+        val matchedThreeWord = com.example.voice.VoiceStudioRouteEngine.matchThreeWordRoute(
+            rawTranscript = primaryTranscript,
+            confidenceScore = null,
+            knownWakePrefixes = activeWakePrefixes,
+            consumeCooldown = true
+        )
+        if (matchedThreeWord != null) {
+            com.example.voice.AudioCommandSanitizer.playVoiceCommandHaptic(
+                getApplication(),
+                "3-Word Route (\"${matchedThreeWord.route.normalizedThreeWordPhrase}\")"
+            )
+            executeThreeWordVoiceRoute(matchedThreeWord.route)
+            return true
+        }
+        val matchedPersona = com.example.voice.VoiceStudioRouteEngine.matchPersonaWakePhrase(primaryTranscript)
+        if (matchedPersona != null) {
+            com.example.voice.AudioCommandSanitizer.playVoiceCommandHaptic(
+                getApplication(),
+                "Persona Wake (\"${matchedPersona.personaTitle}\")"
+            )
+            openOrLaunchPersonaProfile(matchedPersona)
+            return true
+        }
+
         val dictRules = collectCombinedKeywordAndBookmarkRules()
         if (dictRules.isNotEmpty() && evaluateAndExecuteKeywordDictionaryForSpokenInput(
                 spokenTranscript = primaryTranscript,
@@ -4957,6 +5007,94 @@ internal fun MainViewModel.executeKeywordDictionaryActionImmediate(
         com.example.voice.KeywordAppFunction.OPEN_ANALYTICS -> {
             dispatchVoiceNavigationCommand("analytics_dashboard", spokenTranscript)
         }
+    }
+}
+
+fun MainViewModel.bindWakeWordTrainerCallbacks() {
+    com.example.voice.WakeWordTrainerCoordinator.bindHostCallbacks(
+        isBackgroundListeningActive = {
+            isPassiveEngineActivelyListening.value ||
+                wakeWordManager.isListening.value ||
+                speechRecognitionCoordinator.isListening.value ||
+                _isHandsFreeActive.value
+        },
+        pauseBackgroundListener = {
+            pauseBackgroundAudioForCustomDictationCapture()
+            com.example.voice.WakeWordVoiceService.pauseForUiDictation(getApplication())
+        },
+        resumeBackgroundListener = {
+            com.example.voice.WakeWordVoiceService.resumeAfterUiDictation(
+                context = getApplication(),
+                restartLoop = _isHandsFreeActive.value && !_isSleepMode.value && !lowPowerModeEnabled.value
+            )
+            resumeBackgroundAudioAfterCustomDictationCapture()
+        },
+        onCalibrationCommitted = { payload ->
+            applyCommittedWakeWordTrainerCalibration(payload)
+        }
+    )
+}
+
+fun MainViewModel.applyCommittedWakeWordTrainerCalibration(
+    payload: com.example.voice.TrainerCommitPayload
+) {
+    applyWakeWordCalibrationRecommendation(payload.recommendation)
+    val chatId = payload.chatId?.takeIf { it > 0L }
+    val targetWakeWordId = payload.wakeWordId?.takeIf { it > 0L }
+    val recSensitivity = payload.recommendation.recommendedSensitivity.coerceIn(0.50f, 0.98f)
+    wakeWordManager.wakeWordSensitivity = recSensitivity
+    _wakeWordSensitivity.value = recSensitivity
+    viewModelScope.launch(Dispatchers.IO) {
+        if (targetWakeWordId != null) {
+            wakeWordRepository.updateWakeWordSensitivity(targetWakeWordId, recSensitivity)
+            wakeWordManager.updateWakeWordItemSensitivity(targetWakeWordId, recSensitivity)
+            syncWakeWordToCloudIfSignedIn(targetWakeWordId)
+        } else if (chatId != null) {
+            val matching = wakeWordRepository.getChatWakeWordsForChatSync(chatId)
+                .firstOrNull {
+                    com.example.voice.WakePhraseValidationEngine.normalizePhrase(it.phrase) ==
+                        payload.normalizedPhrase
+                }
+            if (matching != null) {
+                wakeWordRepository.updateWakeWordSensitivity(matching.id, recSensitivity)
+                wakeWordManager.updateWakeWordItemSensitivity(matching.id, recSensitivity)
+                syncWakeWordToCloudIfSignedIn(matching.id)
+            }
+        }
+        if (chatId != null && payload.committedSamplePaths.isNotEmpty()) {
+            val existingSamples = repository.getSamplesForChat(chatId)
+            val committedSet = payload.committedSamplePaths.toSet()
+            existingSamples.filter { it.samplePath !in committedSet }.forEach { oldSample ->
+                repository.deleteSampleById(oldSample.id)
+                wakeWordStorageManager.deleteFile(oldSample.samplePath)
+            }
+            payload.committedSamplePaths.forEach { path ->
+                val f = java.io.File(path)
+                val meta = wakeWordStorageManager.extractMetadata(f)
+                val existingForPath = existingSamples.firstOrNull { it.samplePath == path }
+                if (existingForPath != null) {
+                    repository.deleteSampleById(existingForPath.id)
+                }
+                repository.insertWakeWordSample(
+                    com.example.data.model.WakeWordSample(
+                        chatId = chatId,
+                        wakeWordId = targetWakeWordId,
+                        sampleUuid = java.util.UUID.randomUUID().toString(),
+                        wakePhrase = payload.phrase,
+                        samplePath = path,
+                        recordedAt = System.currentTimeMillis(),
+                        durationMs = meta.durationMs,
+                        sizeBytes = meta.sizeBytes,
+                        mimeType = meta.mimeType
+                    )
+                )
+            }
+            loadWakeWordSamples(chatId)
+            _wakeWordStorageBytes.value = wakeWordStorageManager.getTotalStorageBytes()
+        }
+        wakeWordManager.setStatusMessage(
+            "Calibrated \"${payload.phrase}\" (${(recSensitivity * 100).toInt()}%, +${payload.recommendation.recommendedAmbientOffsetDb.toInt()} dB offset)"
+        )
     }
 }
 

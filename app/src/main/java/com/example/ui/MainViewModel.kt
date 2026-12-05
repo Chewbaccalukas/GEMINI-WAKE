@@ -208,6 +208,10 @@ class MainViewModel(
         private set
 
     @Volatile
+    var isDatabaseInitializedOnMainThread: Boolean = false
+        private set
+
+    @Volatile
     var isGeminiServiceInitialized: Boolean = false
         private set
 
@@ -217,6 +221,8 @@ class MainViewModel(
 
     internal val database: AppDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         isDatabaseInitialized = true
+        isDatabaseInitializedOnMainThread =
+            android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
         com.example.data.model.MessagePayloadOffloadManager.initialize(application)
         AppDatabase.getDatabase(application, viewModelScope)
     }
@@ -1414,8 +1420,10 @@ class MainViewModel(
     internal val _wakeWordStorageBytes = MutableStateFlow(0L)
     val wakeWordStorageBytes: StateFlow<Long> = _wakeWordStorageBytes.asStateFlow()
 
-    val allWakeWordSamples: StateFlow<List<WakeWordSample>> = chatRepository.getAllWakeWordSamplesFlow()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val allWakeWordSamples: StateFlow<List<WakeWordSample>> = flow {
+        emitAll(chatRepository.getAllWakeWordSamplesFlow())
+    }.flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     internal val wakeHandoffEventCounter = java.util.concurrent.atomic.AtomicLong(0L)
     internal var wakeHandoffAutoHideJob: Job? = null
@@ -1568,20 +1576,28 @@ class MainViewModel(
     @Volatile
     internal var isAppInForeground: Boolean = true
 
-    val allChats: StateFlow<List<ChatSession>> = chatRepository.allChats
+    val allChats: StateFlow<List<ChatSession>> = flow {
+        emitAll(chatRepository.allChats)
+    }.flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val allWakeWords: StateFlow<List<WakeWord>> = wakeWordRepository.allWakeWords
+    val allWakeWords: StateFlow<List<WakeWord>> = flow {
+        emitAll(wakeWordRepository.allWakeWords)
+    }.flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val configuredWakeWords: StateFlow<List<WakeWord>> = allWakeWords
 
-    val chatWakeWords: StateFlow<List<WakeWord>> = wakeWordRepository.chatWakeWords
+    val chatWakeWords: StateFlow<List<WakeWord>> = flow {
+        emitAll(wakeWordRepository.chatWakeWords)
+    }.flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeWakeWords: StateFlow<List<WakeWord>> = allWakeWords
 
-    val handsFreeWakeWords: StateFlow<List<WakeWord>> = wakeWordRepository.systemTriggers
+    val handsFreeWakeWords: StateFlow<List<WakeWord>> = flow {
+        emitAll(wakeWordRepository.systemTriggers)
+    }.flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val filteredWakeWords: StateFlow<List<WakeWord>> = allWakeWords
@@ -2094,7 +2110,11 @@ class MainViewModel(
             isHapticEnabled = localSettingsBootSnapshot.isHapticEnabled,
             isVisualPulseEnabled = localSettingsBootSnapshot.isVisualPulseEnabled
         )
-        com.example.util.KeywordDictionaryLogManager.ensureInitialized(getApplication())
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.example.util.KeywordDictionaryLogManager.ensureInitialized(getApplication())
+            }
+        }
         com.example.voice.AudioRouteMonitor.registerAudioDeviceCallback(getApplication())
         com.example.voice.AudioRouteMonitor.setOnOutputRouteUpdatedListener {
             if (isExoPlayerInitialized) {
@@ -2302,7 +2322,7 @@ class MainViewModel(
             }
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             chatImportWorker.progressState.collect { state ->
                 _importProgressState.value = state
             }
@@ -2461,6 +2481,18 @@ class MainViewModel(
             }
         }
 
+        com.example.voice.WakeWordVoiceService.onDeepLinkOrThreeWordRouteCallback = { route ->
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                executeThreeWordVoiceRoute(route)
+            }
+        }
+
+        com.example.voice.WakeWordVoiceService.onPersonaWakeTriggeredCallback = { personaProfile ->
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                openOrLaunchPersonaProfile(personaProfile)
+            }
+        }
+
         com.example.voice.WakeWordVoiceService.onHardwareShortcutVoiceCaptureRequested = { sourceLabel ->
             com.example.voice.HardwareShortcutManager.recordTriggeredSource(sourceLabel)
             viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -2487,16 +2519,19 @@ class MainViewModel(
                 com.example.coupler.ChromeBridgeSocketManager.start(getApplication())
             }
         }
-        runCatching { systemClipboardMonitor.startListening() }
+        viewModelScope.launch {
+            kotlinx.coroutines.yield()
+            runCatching { systemClipboardMonitor.startListening() }
+        }
     }
 
     init {
-        runCatching {
-            com.example.data.model.MessagePayloadOffloadManager.initialize(getApplication())
-            com.example.analytics.WakeAndCommandAnalyticsManager.ensureInitialized(getApplication())
-            com.example.voice.HardwareShortcutManager.ensureInitialized(getApplication())
-        }
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.example.data.model.MessagePayloadOffloadManager.initialize(getApplication())
+                com.example.analytics.WakeAndCommandAnalyticsManager.ensureInitialized(getApplication())
+                com.example.voice.HardwareShortcutManager.ensureInitialized(getApplication())
+            }
             runCatching {
                 com.example.data.model.MessagePayloadOffloadManager.runStartupOversizedRowGuard(
                     context = getApplication(),
@@ -2510,6 +2545,29 @@ class MainViewModel(
             runCatching {
                 AppSettingsManager.getDefaultWakeRoutingMode(getApplication())
                 AppSettingsManager.getDesignatedWakeFavoriteChatId(getApplication())
+            }
+            runCatching {
+                voiceSettingsRepository.startBackgroundOrphanSync(
+                    pinnedIdsFlow = AppSettingsManager.pinnedMessageIds,
+                    chatsFlow = allChats,
+                    messagesChangeSignalFlow = messageRepository.allMessages,
+                    loadMessagesForChat = { chatId -> messageRepository.getMessagesForChatSync(chatId) },
+                    resolveChatIdForMessage = { messageId -> messageRepository.getMessageByIdSync(messageId)?.chatId }
+                )
+            }
+            runCatching {
+                com.example.tasks.PrioritizedMessageTaskListenerService.start(
+                    context = getApplication(),
+                    messagesFlow = messageRepository.observeAllMessages(),
+                    chatPriorityMapFlow = AppSettingsManager.chatPriorityMap,
+                    pinnedMessageIdsFlow = AppSettingsManager.pinnedMessageIds,
+                    tasksRepository = googleTasksRepository,
+                    scope = viewModelScope
+                )
+            }
+            runCatching {
+                com.example.mesh.MeshPreferencesStore.ensureInitialized(getApplication())
+                com.example.mesh.MeshCommandDispatcher.refreshPeerStatus(getApplication())
             }
             while (isActive) {
                 try {
@@ -2528,21 +2586,6 @@ class MainViewModel(
                 delay(15_000L)
             }
         }
-        voiceSettingsRepository.startBackgroundOrphanSync(
-            pinnedIdsFlow = AppSettingsManager.pinnedMessageIds,
-            chatsFlow = allChats,
-            messagesChangeSignalFlow = messageRepository.allMessages,
-            loadMessagesForChat = { chatId -> messageRepository.getMessagesForChatSync(chatId) },
-            resolveChatIdForMessage = { messageId -> messageRepository.getMessageByIdSync(messageId)?.chatId }
-        )
-        com.example.tasks.PrioritizedMessageTaskListenerService.start(
-            context = getApplication(),
-            messagesFlow = messageRepository.observeAllMessages(),
-            chatPriorityMapFlow = AppSettingsManager.chatPriorityMap,
-            pinnedMessageIdsFlow = AppSettingsManager.pinnedMessageIds,
-            tasksRepository = googleTasksRepository,
-            scope = viewModelScope
-        )
         viewModelScope.launch {
             AppSettingsManager.proximityGestureMuteEnabledState.collect { enabled ->
                 if (enabled) {
@@ -2560,8 +2603,6 @@ class MainViewModel(
         com.example.util.SyncErrorAndFlushCoordinator.onFlushActiveCloudCallback = {
             flushActiveChatToCloud(null)
         }
-        com.example.mesh.MeshPreferencesStore.ensureInitialized(getApplication())
-        com.example.mesh.MeshCommandDispatcher.refreshPeerStatus(getApplication())
         viewModelScope.launch {
             _currentUserUid.collect { uid ->
                 if (!uid.isNullOrBlank()) {

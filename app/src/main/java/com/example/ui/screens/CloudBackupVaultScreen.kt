@@ -468,6 +468,13 @@ fun CloudBackupVaultScreen(
                 HapticCloudVaultBundleCard(
                     snackbarHostState = snackbarHostState
                 )
+                val activeLocalChat = remember(localChats) {
+                    localChats.firstOrNull { !it.isDeleted }
+                }
+                com.example.ui.components.E2eeCompressedSyncCard(
+                    activeChatId = activeLocalChat?.id,
+                    activeChatTitle = activeLocalChat?.title.orEmpty()
+                )
                 if (cloudChats.isEmpty()) {
                 Box(
                     modifier = Modifier

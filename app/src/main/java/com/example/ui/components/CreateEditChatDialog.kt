@@ -1115,15 +1115,16 @@ fun CreateEditChatDialog(
                         titleError = true
                         return@Button
                     }
-                    val trimmedWake = wakeWord.trim()
-                    if (trimmedWake.isBlank()) {
+                    val trimmedWake = com.example.voice.WakePhraseValidationEngine.cleanDisplayPhrase(wakeWord)
+                    if (!com.example.voice.WakePhraseValidationEngine.isValidSpeechPhrase(trimmedWake)) {
                         wakeWordError = true
                         return@Button
                     }
+                    val normalizedCandidate = com.example.voice.WakePhraseValidationEngine.normalizePhrase(trimmedWake)
                     val conflictingChat = existingChats.firstOrNull { chat ->
                         !chat.isDeleted &&
                             chat.id != (initialChat?.id ?: -1L) &&
-                            chat.wakeWord.trim().equals(trimmedWake, ignoreCase = true)
+                            com.example.voice.WakePhraseValidationEngine.normalizePhrase(chat.wakeWord) == normalizedCandidate
                     }
                     if (conflictingChat != null) {
                         duplicateWakeWordConflictTitle = conflictingChat.title

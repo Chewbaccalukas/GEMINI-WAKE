@@ -464,11 +464,13 @@ class WakeWordVoiceService : Service() {
             sawNonZeroRmsInCurrentSrCycle = false
             consecutiveZeroRmsCycles = 0
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+            val confidences = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
             var detected: WakeWordDetectionResult? = null
-            for (candidate in matches) {
+            for ((index, candidate) in matches.withIndex()) {
                 if (candidate.isNotBlank()) {
                     submitTranscriptForKeywordCheck(candidate)
-                    val match = evaluateSpeechRecognizerTranscript(candidate, isPartial = false)
+                    val score = confidences?.getOrNull(index)
+                    val match = evaluateSpeechRecognizerTranscript(candidate, isPartial = false, confidenceScore = score)
                     if (match != null) {
                         detected = match
                         break
@@ -1716,9 +1718,11 @@ class WakeWordVoiceService : Service() {
      * against sleep/wake commands and the customizable + repository wake words, triggering the
      * Gemini assistant immediately when matched.
      */
+    @JvmOverloads
     fun evaluateSpeechRecognizerTranscript(
         transcript: String,
-        isPartial: Boolean = false
+        isPartial: Boolean = false,
+        confidenceScore: Float? = null
     ): WakeWordDetectionResult? {
         val cleanTranscript = transcript.trim()
         if (cleanTranscript.isBlank()) return null
@@ -1749,6 +1753,9 @@ class WakeWordVoiceService : Service() {
         if (_isSleepModeGlobal.value || _isQuietModeGlobal.value || isIntentionallyPaused) return null
 
         val effectiveWords = getEffectiveWakeWords(_serviceActiveWakeWords.value)
+        if (!isPartial && dispatchVoiceStudioOrExternalAppRoute(cleanTranscript, confidenceScore, effectiveWords)) {
+            return null
+        }
         if (!isPartial && AudioCommandSanitizer.isVoiceHistoryNavigationCommand(
                 cleanTranscript,
                 effectiveWords.map { it.phrase }
@@ -2000,6 +2007,9 @@ class WakeWordVoiceService : Service() {
             return null
         }
 
+        if (dispatchVoiceStudioOrExternalAppRoute(cleanTranscript, null, effectiveActive)) {
+            return null
+        }
         val match = matchWakeWordFromList(cleanTranscript, effectiveActive)
         LocalKeywordSpotterEngine.evaluateCandidateTranscript(
             transcript = cleanTranscript,
@@ -3811,9 +3821,19 @@ class WakeWordVoiceService : Service() {
         val detectedWakeWordsFlow: SharedFlow<WakeWordDetectionResult> = _detectedWakeWordsFlow.asSharedFlow()
 
         var onWakeWordDetectedCallback: ((WakeWordDetectionResult) -> Unit)? = null
+        var onDeepLinkOrThreeWordRouteCallback: ((VoiceStudioThreeWordRoute) -> Unit)? = null
+        var onPersonaWakeTriggeredCallback: ((AiPersonaWakeProfile) -> Unit)? = null
         var onSleepModeChangedCallback: ((Boolean) -> Unit)? = null
         var onBatterySaverResumeRequestedCallback: (() -> Unit)? = null
         var onVoiceHistoryNavigationRequestedCallback: ((String) -> Unit)? = null
+
+        fun canAttemptBackgroundActivityLaunch(): Boolean {
+            if (isMainActivityInForeground) return true
+            if (activeInstance == null) return false
+            return !_isMicPausedRequiresForeground.value &&
+                !_isSleepModeGlobal.value &&
+                !isIntentionallyPaused
+        }
 
         @Volatile
         var backgroundPendingIntentSendCount: Int = 0
@@ -4878,6 +4898,122 @@ class WakeWordVoiceService : Service() {
             sensitivityOverride = customWakeWordSensitivity,
             dispatchToDetectionCallbacks = dispatchToDetectionCallbacks
         )
+    }
+
+    private fun dispatchVoiceStudioOrExternalAppRoute(
+        cleanTranscript: String,
+        confidenceScore: Float?,
+        effectiveWords: List<WakeWord>
+    ): Boolean {
+        val ctx = applicationContext ?: return false
+        VoiceStudioRouteEngine.init(ctx)
+        val matchedApp = VoiceStudioRouteEngine.matchExternalAppWakePhrase(cleanTranscript)
+        if (matchedApp != null) {
+            val extIntent = SafeTriggerIntentDispatcher.buildExternalAppIntent(
+                context = ctx,
+                mode = matchedApp.appTargetMode,
+                commonPreset = matchedApp.commonIntent,
+                packageName = matchedApp.packageName,
+                shortcutUri = matchedApp.shortcutUri
+            )
+            if (extIntent != null) {
+                stopSpeechRecognizerListening(destroyInstance = false)
+                stopAndReleaseServiceAudioRecordSynchronously("wake_to_external_app")
+                AudioCommandSanitizer.playWakeWordHaptic(ctx, matchedApp.wakePhrase)
+                SafeTriggerIntentDispatcher.launchExternalIntentSafely(
+                    context = ctx,
+                    intent = extIntent,
+                    displayTitle = "Launch ${matchedApp.displayLabel}",
+                    displayBody = "Triggered by \"${matchedApp.wakePhrase}\"",
+                    allowNotificationFallback = true
+                )
+                return true
+            }
+        }
+
+        val matchedThreeWord = VoiceStudioRouteEngine.matchThreeWordRoute(
+            rawTranscript = cleanTranscript,
+            confidenceScore = confidenceScore,
+            knownWakePrefixes = effectiveWords.map { it.phrase },
+            consumeCooldown = true
+        )
+        if (matchedThreeWord != null) {
+            val route = matchedThreeWord.route
+            stopSpeechRecognizerListening(destroyInstance = false)
+            stopAndReleaseServiceAudioRecordSynchronously("three_word_route")
+            AudioCommandSanitizer.playWakeWordHaptic(ctx, route.normalizedThreeWordPhrase)
+            if (route.targetType == VoiceStudioTargetType.HTTPS_WEBLINK) {
+                SafeTriggerIntentDispatcher.launchHttpsWeblink(
+                    context = ctx,
+                    rawUrl = route.httpsWeblink,
+                    label = route.label,
+                    allowNotificationFallback = true
+                )
+            } else if (route.targetType == VoiceStudioTargetType.EXTERNAL_APP) {
+                val appIntent = SafeTriggerIntentDispatcher.buildExternalAppIntent(
+                    context = ctx,
+                    mode = route.appTargetMode,
+                    commonPreset = route.appCommonIntent,
+                    packageName = route.appPackageName,
+                    shortcutUri = route.appShortcutUri
+                )
+                if (appIntent != null) {
+                    SafeTriggerIntentDispatcher.launchExternalIntentSafely(
+                        context = ctx,
+                        intent = appIntent,
+                        displayTitle = route.label,
+                        displayBody = "Triggered by \"${route.normalizedThreeWordPhrase}\"",
+                        allowNotificationFallback = true
+                    )
+                }
+            } else {
+                val callback = onDeepLinkOrThreeWordRouteCallback
+                if (isMainActivityInForeground && callback != null) {
+                    callback.invoke(route)
+                } else {
+                    val deepIntent = com.example.navigation.GemiDeepLinkRouter.buildDeepLinkRoutingIntent(
+                        context = ctx,
+                        deepLinkUri = route.buildDeepLinkUri()
+                    )
+                    SafeTriggerIntentDispatcher.launchExternalIntentSafely(
+                        context = ctx,
+                        intent = deepIntent,
+                        displayTitle = route.label.ifBlank { "Open Gemini Route" },
+                        displayBody = "Voice trigger: \"${route.normalizedThreeWordPhrase}\"",
+                        allowNotificationFallback = true
+                    )
+                }
+            }
+            return true
+        }
+
+        val matchedPersona = VoiceStudioRouteEngine.matchPersonaWakePhrase(cleanTranscript)
+        if (matchedPersona != null) {
+            stopSpeechRecognizerListening(destroyInstance = false)
+            stopAndReleaseServiceAudioRecordSynchronously("persona_wake_trigger")
+            AudioCommandSanitizer.playWakeWordHaptic(ctx, matchedPersona.wakePhrase)
+            val callback = onPersonaWakeTriggeredCallback
+            if (isMainActivityInForeground && callback != null) {
+                callback.invoke(matchedPersona)
+            } else {
+                val personaIntent = com.example.navigation.GemiDeepLinkRouter.buildDeepLinkRoutingIntent(
+                    context = ctx,
+                    deepLinkUri = com.example.navigation.GemiDeepLinkRouter.buildPersonaDeepLinkUri(
+                        personaKey = matchedPersona.personaKey,
+                        autoDictate = false
+                    )
+                )
+                SafeTriggerIntentDispatcher.launchExternalIntentSafely(
+                    context = ctx,
+                    intent = personaIntent,
+                    displayTitle = "Open ${matchedPersona.personaTitle}",
+                    displayBody = "Triggered by \"${matchedPersona.wakePhrase}\"",
+                    allowNotificationFallback = true
+                )
+            }
+            return true
+        }
+        return false
     }
 
     enum class State {

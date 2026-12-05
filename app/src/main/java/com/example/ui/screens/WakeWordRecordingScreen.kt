@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -62,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -303,7 +305,10 @@ fun WakeWordRecordingScreen(
     onToggleWakeWordEnabled: (Long, Boolean) -> Unit,
     onDeleteWakeWord: (Long) -> Unit,
     onTriggerWakeWordAndOpenChat: (WakeWord) -> Unit,
-    onOpenChat: (Long) -> Unit
+    onOpenChat: (Long) -> Unit,
+    pinnedTurnOptions: List<com.example.voice.PinnedTurnOption> = emptyList(),
+    onExecuteThreeWordRoute: (com.example.voice.VoiceStudioThreeWordRoute) -> Unit = {},
+    onOpenDeepLinkUri: (String) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -325,6 +330,8 @@ fun WakeWordRecordingScreen(
     var customPhraseInput by remember(selectedChat?.id) {
         mutableStateOf(selectedChat?.wakeWord ?: "Hey Gemini")
     }
+    val studioContext = androidx.compose.ui.platform.LocalContext.current
+    val trainedCalibrationMap by com.example.util.WakeWordDataStoreManager.trainedWakeCalibrationMetaMap.collectAsStateWithLifecycle()
     var statusFeedbackBanner by remember { mutableStateOf<String?>(null) }
 
     val selectedChatSamples by remember(selectedChat?.id) {
@@ -944,26 +951,95 @@ fun WakeWordRecordingScreen(
                             }
                         }
 
+                        val normalizedStudioDraft = com.example.voice.WakePhraseValidationEngine.normalizePhrase(customPhraseInput)
+                        val trainedMetaForDraft = trainedCalibrationMap[normalizedStudioDraft]
+                        OutlinedButton(
+                            onClick = {
+                                val targetPhrase = com.example.voice.WakePhraseValidationEngine.cleanDisplayPhrase(customPhraseInput)
+                                if (!com.example.voice.WakePhraseValidationEngine.isValidSpeechPhrase(targetPhrase)) {
+                                    statusFeedbackBanner = "Enter a spoken wake phrase with at least 2 letters or numbers before training."
+                                    return@OutlinedButton
+                                }
+                                val targetId = if (createNewChatMode) null else selectedChat?.id?.takeIf { it > 0L }
+                                val targetTitle = if (createNewChatMode) newChatTitleInput.trim().ifBlank { null } else selectedChat?.title
+                                com.example.voice.WakeWordTrainerCoordinator.openTrainer(
+                                    context = studioContext,
+                                    phrase = targetPhrase,
+                                    chatId = targetId,
+                                    chatTitle = targetTitle,
+                                    previousSensitivity = newWakeWordSensitivity,
+                                    entrySource = "wake_studio_manual"
+                                )
+                            },
+                            enabled = customPhraseInput.trim().isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("studio_launch_3take_trainer_button")
+                        ) {
+                            Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (trainedMetaForDraft != null) {
+                                    "Retrain 3-Take Sensitivity (${(trainedMetaForDraft.recommendedSensitivity * 100).toInt()}%)"
+                                } else {
+                                    "Launch 3-Take Wake-Word Trainer"
+                                }
+                            )
+                        }
+
                         Button(
                             onClick = {
-                                val cleanPhrase = customPhraseInput.trim()
-                                if (cleanPhrase.isNotBlank()) {
-                                    if (createNewChatMode) {
-                                        val title = newChatTitleInput.trim().ifBlank { "$cleanPhrase Chat" }
-                                        onSaveCustomWakeWordWithNewChat(cleanPhrase, title, newWakeWordSensitivity)
-                                        statusFeedbackBanner = "Created chat \"$title\" & bound wake word \"$cleanPhrase\" (${(newWakeWordSensitivity * 100).toInt()}% sensitivity)!"
-                                        createNewChatMode = false
-                                        newChatTitleInput = ""
-                                    } else {
-                                        val targetId = selectedChat?.id ?: 0L
-                                        onSaveCustomWakeWordWithSamples(cleanPhrase, targetId, newWakeWordSensitivity)
-                                        statusFeedbackBanner = "Saved custom wake word \"$cleanPhrase\" (${(newWakeWordSensitivity * 100).toInt()}%) & linked ${selectedChatSamples.size} audio sample(s) to ${selectedChat?.title ?: "Chat"}!"
+                                val existingPhrases = configuredWakeWords.map { it.phrase } +
+                                    chats.filter { !it.isDeleted && it.id != selectedChat?.id }.map { it.wakeWord }
+                                val previousPhrase = if (createNewChatMode) null else selectedChat?.wakeWord
+                                val validation = com.example.voice.WakePhraseValidationEngine.validatePhraseChange(
+                                    previousPhrase = previousPhrase,
+                                    candidatePhrase = customPhraseInput,
+                                    existingPhrases = existingPhrases
+                                )
+                                if (!validation.isAccepted) {
+                                    statusFeedbackBanner = validation.userMessage
+                                    return@Button
+                                }
+                                val cleanPhrase = validation.sanitizedPhrase
+                                customPhraseInput = cleanPhrase
+                                if (createNewChatMode) {
+                                    val title = newChatTitleInput.trim().ifBlank { "$cleanPhrase Chat" }
+                                    onSaveCustomWakeWordWithNewChat(cleanPhrase, title, newWakeWordSensitivity)
+                                    statusFeedbackBanner = "Created chat \"$title\" & bound wake word \"$cleanPhrase\" (${(newWakeWordSensitivity * 100).toInt()}% sensitivity)!"
+                                    createNewChatMode = false
+                                    newChatTitleInput = ""
+                                    if (validation.shouldLaunchTrainer) {
+                                        com.example.voice.WakeWordTrainerCoordinator.openTrainer(
+                                            context = studioContext,
+                                            phrase = cleanPhrase,
+                                            chatTitle = title,
+                                            previousSensitivity = newWakeWordSensitivity,
+                                            entrySource = "wake_studio_new_chat"
+                                        )
+                                    }
+                                } else {
+                                    val targetId = selectedChat?.id ?: 0L
+                                    onSaveCustomWakeWordWithSamples(cleanPhrase, targetId, newWakeWordSensitivity)
+                                    statusFeedbackBanner = "Saved custom wake word \"$cleanPhrase\" (${(newWakeWordSensitivity * 100).toInt()}%) & linked ${selectedChatSamples.size} audio sample(s) to ${selectedChat?.title ?: "Chat"}!"
+                                    if (validation.shouldLaunchTrainer) {
+                                        com.example.voice.WakeWordTrainerCoordinator.openTrainer(
+                                            context = studioContext,
+                                            phrase = cleanPhrase,
+                                            chatId = targetId.takeIf { it > 0L },
+                                            chatTitle = selectedChat?.title,
+                                            previousSensitivity = newWakeWordSensitivity,
+                                            entrySource = "wake_studio_edit"
+                                        )
                                     }
                                 }
                             },
                             enabled = customPhraseInput.trim().isNotBlank(),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
                                 .testTag("save_custom_wake_word_button")
                         ) {
                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1217,6 +1293,25 @@ fun WakeWordRecordingScreen(
                         }
                     }
                 }
+            }
+
+            // 7. v75 Voice Studio Pro: Custom 3-Word Gesture Router & Pinned-Turn Deep-Link Card
+            item(key = "studio_three_word_routes_card") {
+                com.example.ui.components.VoiceStudioThreeWordRoutesCard(
+                    chats = chats,
+                    pinnedTurnOptions = pinnedTurnOptions,
+                    activeWakeWords = configuredWakeWords.filter { it.isEnabled }.map { it.phrase },
+                    onTestRouteAction = onExecuteThreeWordRoute,
+                    onTestDeepLinkUri = onOpenDeepLinkUri
+                )
+            }
+
+            // 8. v75 End-to-End Encrypted Compressed SQLite Cache + Firebase Sync Card
+            item(key = "studio_e2ee_compressed_sync_card") {
+                com.example.ui.components.E2eeCompressedSyncCard(
+                    activeChatId = selectedChat?.id ?: defaultChat?.id,
+                    activeChatTitle = selectedChat?.title ?: defaultChat?.title.orEmpty()
+                )
             }
         }
     }

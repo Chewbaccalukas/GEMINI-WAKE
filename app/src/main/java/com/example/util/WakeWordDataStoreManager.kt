@@ -984,6 +984,99 @@ object WakeWordDataStoreManager {
         AppSettingsManager.resetCustomWakeWordPhrase(context)
         return result
     }
+
+    /**
+     * Per-phrase metadata persisted atomically when the 3-Take Wake-Word Trainer finishes.
+     * Stored in SharedPreferences + reactive StateFlow so Room Database stays strictly untouched at v29.
+     */
+    data class TrainedWakeWordCalibrationMeta(
+        val phrase: String,
+        val normalizedPhrase: String,
+        val recommendedSensitivity: Float,
+        val ambientFloorDb: Float,
+        val ambientNoiseOffsetDb: Float,
+        val environmentPresetName: String,
+        val bestClipIndex: Int,
+        val overallConfidence: Float,
+        val averageSnrDb: Float,
+        val trainedAtEpochMs: Long
+    )
+
+    private const val PREF_TRAINED_WAKE_META_PREFIX = "trained_wake_meta_v1_"
+    private val _trainedWakeCalibrationMetaMap = MutableStateFlow<Map<String, TrainedWakeWordCalibrationMeta>>(emptyMap())
+    val trainedWakeCalibrationMetaMap: StateFlow<Map<String, TrainedWakeWordCalibrationMeta>> =
+        _trainedWakeCalibrationMetaMap.asStateFlow()
+
+    private fun trainerMetaKey(normalizedPhrase: String): String {
+        val safe = normalizedPhrase.trim().lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]+"), "_")
+        return "$PREF_TRAINED_WAKE_META_PREFIX$safe"
+    }
+
+    fun saveTrainedWakeWordCalibrationMeta(
+        context: Context,
+        meta: TrainedWakeWordCalibrationMeta
+    ) {
+        val appContext = context.applicationContext ?: context
+        val norm = com.example.voice.WakePhraseValidationEngine.normalizePhrase(meta.phrase)
+        if (norm.isBlank()) return
+        val normalizedMeta = meta.copy(normalizedPhrase = norm)
+        val encoded = listOf(
+            normalizedMeta.phrase.replace("|", " "),
+            normalizedMeta.normalizedPhrase,
+            normalizedMeta.recommendedSensitivity.toString(),
+            normalizedMeta.ambientFloorDb.toString(),
+            normalizedMeta.ambientNoiseOffsetDb.toString(),
+            normalizedMeta.environmentPresetName,
+            normalizedMeta.bestClipIndex.toString(),
+            normalizedMeta.overallConfidence.toString(),
+            normalizedMeta.averageSnrDb.toString(),
+            normalizedMeta.trainedAtEpochMs.toString()
+        ).joinToString("|")
+        runCatching {
+            appContext.getSharedPreferences(AppSettingsManager.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(trainerMetaKey(norm), encoded)
+                .apply()
+        }
+        _trainedWakeCalibrationMetaMap.value = _trainedWakeCalibrationMetaMap.value + (norm to normalizedMeta)
+    }
+
+    fun getTrainedWakeWordCalibrationMeta(
+        context: Context,
+        phrase: String
+    ): TrainedWakeWordCalibrationMeta? {
+        val norm = com.example.voice.WakePhraseValidationEngine.normalizePhrase(phrase)
+        if (norm.isBlank()) return null
+        _trainedWakeCalibrationMetaMap.value[norm]?.let { return it }
+        val appContext = context.applicationContext ?: context
+        val raw = runCatching {
+            appContext.getSharedPreferences(AppSettingsManager.PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(trainerMetaKey(norm), null)
+        }.getOrNull() ?: return null
+        val parts = raw.split("|")
+        if (parts.size < 10) return null
+        val parsed = runCatching {
+            TrainedWakeWordCalibrationMeta(
+                phrase = parts[0],
+                normalizedPhrase = parts[1],
+                recommendedSensitivity = parts[2].toFloat().coerceIn(0.50f, 0.98f),
+                ambientFloorDb = parts[3].toFloat(),
+                ambientNoiseOffsetDb = parts[4].toFloat().coerceIn(0f, 24f),
+                environmentPresetName = parts[5],
+                bestClipIndex = parts[6].toInt().coerceIn(0, 2),
+                overallConfidence = parts[7].toFloat().coerceIn(0f, 1f),
+                averageSnrDb = parts[8].toFloat().coerceAtLeast(0f),
+                trainedAtEpochMs = parts[9].toLong()
+            )
+        }.getOrNull() ?: return null
+        _trainedWakeCalibrationMetaMap.value = _trainedWakeCalibrationMetaMap.value + (norm to parsed)
+        return parsed
+    }
+
+    fun clearTrainedWakeWordCalibrationMetaForTest() {
+        _trainedWakeCalibrationMetaMap.value = emptyMap()
+    }
 }
+
 
 

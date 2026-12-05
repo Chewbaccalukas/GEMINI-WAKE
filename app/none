@@ -1,0 +1,16 @@
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #45
+W/FileTestStorage: Output properties is not supported.
+I/Tracing: Tracer added: class androidx.test.platform.tracing.AndroidXTracer
+D/EventInjectionStrategy: Creating injection strategy with input manager.
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #45
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #45
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #45
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #45
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: RESUMED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007fd3a895dea8@64458131

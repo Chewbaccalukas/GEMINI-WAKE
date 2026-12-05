@@ -18,8 +18,8 @@ android {
     applicationId = "com.aistudio.geminiwake.vztrkq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 74
-    versionName = "74.0"
+    versionCode = 76
+    versionName = "76.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -128,7 +128,15 @@ composeCompiler {
 
 tasks.withType<Test> {
   failFast = true
-  timeout.set(Duration.ofMinutes(2))
+  timeout.set(Duration.ofMinutes(4))
+  minHeapSize = "512m"
+  maxHeapSize = "2048m"
+  forkEvery = 0
+  jvmArgs(
+    "-XX:+UseParallelGC",
+    "-Djava.awt.headless=true",
+    "-Drobolectric.logging=none",
+  )
   systemProperty(
     "robolectric.dependency.repo.url",
     "https://maven-central.storage-download.googleapis.com/maven2/",
@@ -234,7 +242,8 @@ dependencies {
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
   compilerOptions {
-    freeCompilerArgs.add("-Xbackend-threads=3")
+    val backendThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+    freeCompilerArgs.add("-Xbackend-threads=$backendThreads")
     if (name.contains("Release", ignoreCase = true)) {
       freeCompilerArgs.addAll(
         "-Xno-param-assertions",

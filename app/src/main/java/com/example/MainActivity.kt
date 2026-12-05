@@ -367,11 +367,7 @@ class MainActivity : FragmentActivity() {
             ) {
                 val authFlow = remember { GoogleAuthManager.observeAuthState() }
                 val managerUser by authFlow.collectAsStateWithLifecycle(
-                    initialValue = try {
-                        com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
-                    } catch (_: Exception) {
-                        null
-                    }
+                    initialValue = GoogleAuthManager.authUiState.value.currentUser
                 )
                 val vmCurrentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
                 val currentUser = vmCurrentUser ?: managerUser
@@ -1075,6 +1071,30 @@ class MainActivity : FragmentActivity() {
                                             }
                                         )
 
+                                        val wakeTrainerState by com.example.voice.WakeWordTrainerCoordinator
+                                            .state
+                                            .collectAsStateWithLifecycle()
+                                        LaunchedEffect(Unit) {
+                                            viewModel.bindWakeWordTrainerCallbacks()
+                                            val savedBundle = viewModel.savedStateHandle
+                                                .get<android.os.Bundle>(com.example.voice.WakeWordTrainerCoordinator.SAVED_STATE_KEY)
+                                            com.example.voice.WakeWordTrainerCoordinator.restoreFromSavedBundle(
+                                                context = this@MainActivity.applicationContext,
+                                                bundle = savedBundle
+                                            )
+                                        }
+                                        LaunchedEffect(wakeTrainerState) {
+                                            viewModel.savedStateHandle[com.example.voice.WakeWordTrainerCoordinator.SAVED_STATE_KEY] =
+                                                if (wakeTrainerState.isOpen) {
+                                                    com.example.voice.WakeWordTrainerCoordinator.exportToSavedBundle()
+                                                } else {
+                                                    null
+                                                }
+                                        }
+                                        com.example.ui.components.WakeWordTrainerWizardDialogHost(
+                                            state = wakeTrainerState
+                                        )
+
                                         val isHubOpen by com.example.ui.workbench.WorkbenchOverlayController.isHubSheetOpen.collectAsStateWithLifecycle()
                                         val isLiveVisionOpen by com.example.ui.workbench.WorkbenchOverlayController.isLiveVisionOpen.collectAsStateWithLifecycle()
                                         val isBriefingOpen by com.example.ui.workbench.WorkbenchOverlayController.isBriefingOpen.collectAsStateWithLifecycle()
@@ -1754,6 +1774,17 @@ class MainActivity : FragmentActivity() {
                         "Hardware Mesh handoff: ${meshEnvelope?.title ?: "${scheme}://mesh"}",
                         Toast.LENGTH_SHORT
                     ).show()
+                } else if (com.example.navigation.GemiDeepLinkRouter.isSupportedDeepLinkScheme(scheme)) {
+                    val parsedDeepLink = com.example.navigation.GemiDeepLinkRouter.parseAndSanitize(dataUri)
+                    if (parsedDeepLink is com.example.navigation.GemiDeepLinkTarget.Invalid) {
+                        Toast.makeText(this, "Blocked unsafe link: ${parsedDeepLink.reason}", Toast.LENGTH_SHORT).show()
+                    }
+                    parsedDeepLink?.let { target ->
+                        viewModel.executeGemiDeepLinkTarget(target) { urlString ->
+                            viewModel.recordIncomingExternalLink(urlString)
+                            incomingExternalWebUrl.value = urlString
+                        }
+                    }
                 } else if (scheme == "http" || scheme == "https") {
                     val urlString = dataUri.toString()
                     viewModel.recordIncomingExternalLink(urlString)
@@ -5445,6 +5476,8 @@ private fun MainWakeWordStudioSection(
     val currentlyPlayingPath by viewModel.currentlyPlayingSnippetPath.collectAsStateWithLifecycle()
     val isSnippetPaused by viewModel.isSnippetPaused.collectAsStateWithLifecycle()
     val configuredWakeWords by wakeWordViewModel.chatWakeWords.collectAsStateWithLifecycle()
+    val pinnedTurnOptions by viewModel.pinnedTurnOptions.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     WakeWordRecordingScreen(
         chats = chats,
@@ -5524,6 +5557,20 @@ private fun MainWakeWordStudioSection(
         onOpenChat = { chatId ->
             viewModel.selectChat(chatId)
             onNavigate(Screen.Chat(chatId))
+        },
+        pinnedTurnOptions = pinnedTurnOptions,
+        onExecuteThreeWordRoute = { route ->
+            viewModel.executeThreeWordVoiceRoute(route) { url ->
+                viewModel.recordIncomingExternalLink(url)
+            }
+        },
+        onOpenDeepLinkUri = { uriString ->
+            val target = com.example.navigation.GemiDeepLinkRouter.parseAndSanitize(android.net.Uri.parse(uriString))
+            target?.let {
+                viewModel.executeGemiDeepLinkTarget(it) { url ->
+                    viewModel.recordIncomingExternalLink(url)
+                }
+            }
         }
     )
 }
@@ -6207,7 +6254,10 @@ private fun MainWakeWordSettingsSection(
         onToggleAiAutoSensitivity = { enabled -> viewModel.setAiAutoSensitivityEnabled(enabled) },
         onSensitivitySliderChanged = { value -> viewModel.onSensitivitySliderChanged(value) },
         onResetAiSensitivityBias = { viewModel.resetAiSensitivityBias() },
-        onRunAiSensitivityCalibrationNow = { viewModel.runAiSensitivityCalibrationNow() }
+        onRunAiSensitivityCalibrationNow = { viewModel.runAiSensitivityCalibrationNow() },
+        onLaunchPersonaChat = { profile ->
+            viewModel.openOrLaunchPersonaProfile(profile)
+        }
     )
 }
 
@@ -6390,6 +6440,7 @@ private fun MainAppCreateEditChatModal(
     onRequestRecordSnippet: (Long, Int) -> Unit,
     onDismissDialog: () -> Unit
 ) {
+    val appContextForTrainer = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val enrollmentRecording by viewModel.isWakeWordEnrollmentRecording.collectAsStateWithLifecycle()
     val activeRecordingSlot by viewModel.activeRecordingSlot.collectAsStateWithLifecycle()
     val recordingDurationMs by viewModel.snippetRecordingDurationMs.collectAsStateWithLifecycle()
@@ -6447,9 +6498,19 @@ private fun MainAppCreateEditChatModal(
             onDismissDialog()
         },
         onSave = { savedChat ->
+            val previousWake = chatToEdit?.wakeWord
             viewModel.cancelRecordingWakeSnippet()
             viewModel.stopSnippetPreview()
-            viewModel.saveChat(savedChat) { _ ->
+            viewModel.saveChat(savedChat) { savedId ->
+                val resolvedId = savedId.takeIf { it > 0L } ?: chatToEdit?.id
+                com.example.voice.WakeWordTrainerCoordinator.openTrainerIfPhraseChanged(
+                    context = appContextForTrainer,
+                    previousPhrase = previousWake,
+                    candidatePhrase = savedChat.wakeWord,
+                    chatId = resolvedId,
+                    chatTitle = savedChat.title,
+                    entrySource = if (chatToEdit == null) "create_chat_dialog" else "edit_chat_dialog"
+                )
                 onDismissDialog()
             }
         },

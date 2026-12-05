@@ -127,6 +127,7 @@ fun NeuralVoicesSettingsScreen(
         AppSettingsManager.ensureInitialized(context)
         TextToSpeechManager.refreshActiveCatalog()
         NeuralVoicePackManager.syncPersistedPacks(context)
+        com.example.voice.UnifiedNeuralVoiceConversionEngine.init(context)
     }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -415,6 +416,19 @@ fun NeuralVoicesSettingsScreen(
                             }
                         )
 
+                        com.example.voice.ScalableNeuralVoiceConversionCard(
+                            samplePhrase = samplePhrase,
+                            onAuditionConversion = {
+                                coroutineScope.launch {
+                                    val outcome = com.example.voice.UnifiedNeuralVoiceConversionEngine.synthesizeWithProfile(
+                                        context = context,
+                                        text = samplePhrase
+                                    )
+                                    statusBannerText = "Auditioned via ${outcome.diagnosticDetail}"
+                                }
+                            }
+                        )
+
                         VoiceSearchAndFilterCard(
                             searchQuery = searchQuery,
                             onSearchQueryChange = { searchQuery = it },
@@ -503,6 +517,21 @@ fun NeuralVoicesSettingsScreen(
                                         } else {
                                             "All synced voice packs are already on this device."
                                         }
+                                    }
+                                }
+                            )
+                        }
+
+                        item(key = "neural_voices_conversion_studio_card") {
+                            com.example.voice.ScalableNeuralVoiceConversionCard(
+                                samplePhrase = samplePhrase,
+                                onAuditionConversion = {
+                                    coroutineScope.launch {
+                                        val outcome = com.example.voice.UnifiedNeuralVoiceConversionEngine.synthesizeWithProfile(
+                                            context = context,
+                                            text = samplePhrase
+                                        )
+                                        statusBannerText = "Auditioned via ${outcome.diagnosticDetail}"
                                     }
                                 }
                             )
