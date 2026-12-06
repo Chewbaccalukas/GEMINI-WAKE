@@ -18,8 +18,8 @@ android {
     applicationId = "com.aistudio.geminiwake.vztrkq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 76
-    versionName = "76.0"
+    versionCode = 77
+    versionName = "77.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

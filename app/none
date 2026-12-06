@@ -1,16 +1,182 @@
-W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #45
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
 W/FileTestStorage: Output properties is not supported.
 I/Tracing: Tracer added: class androidx.test.platform.tracing.AndroidXTracer
 D/EventInjectionStrategy: Creating injection strategy with input manager.
-W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #45
-W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #45
-W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #45
-W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #45
-D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: PRE_ON_CREATE
-D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: CREATED
-D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: STARTED
-D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: RESUMED
-D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: PAUSED
-D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: STOPPED
-D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@12fbd8cd in: DESTROYED
-W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007fd3a895dea8@64458131
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@bc12ac in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@bc12ac in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@bc12ac in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@bc12ac in: RESUMED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@bc12ac in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@bc12ac in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@bc12ac in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@7905e704
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d613a57 in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d613a57 in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d613a57 in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d613a57 in: RESUMED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d613a57 in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d613a57 in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d613a57 in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@5027f307
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@353c84f1 in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@353c84f1 in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@353c84f1 in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@353c84f1 in: RESUMED
+W/WindowOnBackDispatcher: OnBackInvokedCallback is not enabled for the application.
+Set 'android:enableOnBackInvokedCallback="true"' in the application manifest.
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@353c84f1 in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@353c84f1 in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@353c84f1 in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@1e613527
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@45e04049 in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@45e04049 in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@45e04049 in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@45e04049 in: RESUMED
+W/WindowOnBackDispatcher: OnBackInvokedCallback is not enabled for the application.
+Set 'android:enableOnBackInvokedCallback="true"' in the application manifest.
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@45e04049 in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@45e04049 in: STOPPED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@779edb24
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@45e04049 in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@213cb757
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@24e01f11 in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@24e01f11 in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@24e01f11 in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@24e01f11 in: RESUMED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@24e01f11 in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@24e01f11 in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@24e01f11 in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@24bfabcf
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@17976672 in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@17976672 in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@17976672 in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@17976672 in: RESUMED
+W/WindowOnBackDispatcher: OnBackInvokedCallback is not enabled for the application.
+Set 'android:enableOnBackInvokedCallback="true"' in the application manifest.
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@17976672 in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@17976672 in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@17976672 in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@bdb1cfa
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@60898c2 in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@60898c2 in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@60898c2 in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@60898c2 in: RESUMED
+W/WindowOnBackDispatcher: OnBackInvokedCallback is not enabled for the application.
+Set 'android:enableOnBackInvokedCallback="true"' in the application manifest.
+W/WindowOnBackDispatcher: OnBackInvokedCallback is not enabled for the application.
+Set 'android:enableOnBackInvokedCallback="true"' in the application manifest.
+W/WindowOnBackDispatcher: OnBackInvokedCallback is not enabled for the application.
+Set 'android:enableOnBackInvokedCallback="true"' in the application manifest.
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@60898c2 in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@60898c2 in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@60898c2 in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@29d5d082
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/BatterySaverWorker: Battery check: pct=82%, charging=false, below15=false, smartSaver20=false, syncTier=NORMAL_15M(thresh=20%), powerSave=false, inActiveUse=false, wasPaused=false
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@5f239fe3 in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@5f239fe3 in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@5f239fe3 in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@5f239fe3 in: RESUMED
+W/WindowOnBackDispatcher: OnBackInvokedCallback is not enabled for the application.
+Set 'android:enableOnBackInvokedCallback="true"' in the application manifest.
+D/BatterySaverWorker: Battery check: pct=12%, charging=false, below15=true, smartSaver20=false, syncTier=DEEP_CONSERVATION_120M(thresh=20%), powerSave=false, inActiveUse=false, wasPaused=false
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@5f239fe3 in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@5f239fe3 in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@5f239fe3 in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@f549d2d
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@11b3ae69 in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@11b3ae69 in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@11b3ae69 in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@11b3ae69 in: RESUMED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@11b3ae69 in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@11b3ae69 in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@11b3ae69 in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@2ab0c70
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7ec9474b in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7ec9474b in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7ec9474b in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7ec9474b in: RESUMED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7ec9474b in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7ec9474b in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7ec9474b in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@38edb7a2
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d6d74fb in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d6d74fb in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d6d74fb in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d6d74fb in: RESUMED
+D/WakeWordVoiceService: [SR-Trace] stage=SERVICE_AUDIORECORD_NULLIFIED | serviceAudioRecord=null atEpochMs=1796514728332 releaseCompletedEpochMs=1796514728332 hadActiveRecord=false activeInstance=null reason=tts_speaking
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d6d74fb in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d6d74fb in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@7d6d74fb in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@62d27c99
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@8c7c6c in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@8c7c6c in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@8c7c6c in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@8c7c6c in: RESUMED
+W/WindowOnBackDispatcher: OnBackInvokedCallback is not enabled for the application.
+Set 'android:enableOnBackInvokedCallback="true"' in the application manifest.
+W/WindowOnBackDispatcher: OnBackInvokedCallback is not enabled for the application.
+Set 'android:enableOnBackInvokedCallback="true"' in the application manifest.
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@8c7c6c in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@8c7c6c in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@8c7c6c in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@5517ac01
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@369015c5 in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@369015c5 in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@369015c5 in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@369015c5 in: RESUMED
+W/WindowOnBackDispatcher: OnBackInvokedCallback is not enabled for the application.
+Set 'android:enableOnBackInvokedCallback="true"' in the application manifest.
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@369015c5 in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@369015c5 in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@369015c5 in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@5697c41a
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@d09ba78 in: PRE_ON_CREATE
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@d09ba78 in: CREATED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@d09ba78 in: STARTED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@d09ba78 in: RESUMED
+D/PredictiveTtsPreloader: Invalidated tts_prewarm_cache (rate_changed:1.0)
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@d09ba78 in: PAUSED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@d09ba78 in: STOPPED
+D/LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@d09ba78 in: DESTROYED
+W/WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=falsecallback=android.view.ViewRootImpl$$Lambda/0x00007f9ec899c000@164715b3
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+W/GeminiRepository: Firebase.ai TTS (gemini-3.1-flash-tts-preview) failed, checking direct speechConfig fallback: Default FirebaseApp is not initialized in this process com.aistudio.geminiwake.vztrkq. Make sure to call FirebaseApp.initializeApp(Context) first.
+W/GeminiRepository: Direct REST TTS (gemini-3.1-flash-tts-preview) returned HTTP 403
+D/PredictiveTtsPreloader: Invalidated tts_prewarm_cache (pitch_changed:2.0)
+D/PredictiveTtsPreloader: Invalidated tts_prewarm_cache (rate_changed:0.54)
+D/PredictiveTtsPreloader: Invalidated tts_prewarm_cache (setSpeechPitch:2.0)
+D/PredictiveTtsPreloader: Invalidated tts_prewarm_cache (setSpeechRate:0.54)
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+D/AudioRouteMonitor: AudioDeviceCallback registered successfully
+D/SpeechRecCoordinator: [SR-Trace] stage=DESTROY | thread=SDK 34 Main Thread#19(main=true) | state=PAUSED_OR_IDLE fsm=IDLE listening=false paused=true processing=false asleep=false dictating=false bypass=NORMAL | markIntentionallyPaused=true isProcessing=false destroyCount=1 extSrActive=false destroying SpeechRecognizer instance
+D/WakeWordManager: [SR-Trace] DESTROY -> [SDK 34 Main Thread#19 main=true] state=PAUSED_OR_IDLE fsm=IDLE listening=false paused=true processing=false asleep=false dictating=false bypass=NORMAL | markIntentionallyPaused=true isProcessing=false destroyCount=1 extSrActive=false destroying SpeechRecognizer instance
+D/SpeechRecCoordinator: [SR-Trace] stage=SERVICE_SR_RESTARTS_CANCELLED | thread=SDK 34 Main Thread#19(main=true) | state=PAUSED_OR_IDLE fsm=IDLE listening=false paused=true processing=false asleep=false dictating=false bypass=NORMAL | reason=coordinator_destroy
+D/WakeWordManager: [SR-Trace] SERVICE_SR_RESTARTS_CANCELLED -> [SDK 34 Main Thread#19 main=true] state=PAUSED_OR_IDLE fsm=IDLE listening=false paused=true processing=false asleep=false dictating=false bypass=NORMAL | reason=coordinator_destroy
+D/WakeWordManager: AudioRecord STOPPING (Tearing down hardware resources)
+D/LocalSyncRelayServer: LocalSyncRelayServer stopped
+I/ChromeBridgeSocket: ChromeBridgeSocketManager running on http://127.0.0.1:62860/?nonce=325cdeb95558622d956dc97e279cdd9f
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57
+W/PackageParser: Unknown element under <manifest>: queries at /app/applet/app/build/intermediates/apk_for_local_test/debugUnitTest/packageDebugUnitTestForUnitTest/apk-for-local-test.ap_ Binary XML file line #57

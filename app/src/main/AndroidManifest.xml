@@ -25,13 +25,16 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Nexus Bridge Inter-App Host Chat Bridge Permission -->
     <uses-permission android:name="com.aistudio.nexusbridge.permission.HOST_CHAT_BRIDGE" />
-    <!-- Three-App Hardware Mesh Signature IPC Permission (Gemi Wake <-> Tellinor <-> Obsidian Quill) -->
-    <permission
-        android:name="com.aistudio.obsidianquill.permission.MESH_IPC"
-        android:protectionLevel="signature" />
+    <!-- Three-App Hardware Mesh Signature IPC Permission (owned by Obsidian Quill; consumer-only here to prevent INSTALL_FAILED_DUPLICATE_PERMISSION) -->
     <uses-permission android:name="com.aistudio.obsidianquill.permission.MESH_IPC" />
     <!-- Explicitly strip AD_ID so transitive SDKs never introduce advertising identifiers -->
     <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
+    <!-- Mark optional hardware features as not required so camera-less or GPS-less devices (e.g., Anbernic RG353V, Fire HD tablets) can install cleanly -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.network" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Note: File & media access uses zero-permission Storage Access Framework (OpenDocument / CreateDocument)
          and Photo Picker (PickVisualMedia) with FileProvider in full compliance with Google Play policies. -->
 

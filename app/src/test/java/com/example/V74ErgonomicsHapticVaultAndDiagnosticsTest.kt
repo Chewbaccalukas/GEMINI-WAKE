@@ -254,8 +254,8 @@ class V74ErgonomicsHapticVaultAndDiagnosticsTest {
     @Test
     fun guardrail2And4And5AndRec6_docksHealthCheckAndVersion74Locks() {
         // Guardrail #4 & #5: Version 75 & Tier-1 architectural locks
-        assertEquals(76, BuildConfig.VERSION_CODE)
-        assertEquals("76.0", BuildConfig.VERSION_NAME)
+        assertEquals(77, BuildConfig.VERSION_CODE)
+        assertEquals("77.0", BuildConfig.VERSION_NAME)
         assertEquals(300L, WakeWordManager.POST_TTS_SETTLE_BUFFER_MS)
         assertEquals(26, HardwareProfileModels.FIRESTORE_ALLOWED_KEYS.size)
 

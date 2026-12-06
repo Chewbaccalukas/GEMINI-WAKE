@@ -1,6 +1,6 @@
-# Gemi Wake Up — v76.0 (`versionCode = 76`) Post-Build Technical Specification
+# Gemi Wake Up — v77.0 (`versionCode = 77`) Post-Build Technical Specification
 
-> **Build Gate Status**: `STAGE_4_VERIFIED` — Play Store bump to `versionCode = 76` / `versionName = "76.0"` delivering Gradle/Robolectric test worker anti-timeout speed optimizations (`2048m` worker heap, `ParallelGC`, `forkEvery = 0`, quiet Robolectric logging, 10-minute warm daemon idle timeout), non-blocking `Dispatchers.IO` cold-start offloading in `MainViewModel` & `MainActivity` (zero main-thread Room DB or `FirebaseAuth` IPC stalls), verified compatibility across **Samsung Galaxy Note 20 5G**, **Lenovo IdeaTab Gen 2**, **Amazon Fire HD 10 (11th Gen)**, and **Anbernic RG353V**, plus Voice Studio Pro, E2EE SQLite Cache, Neural Voice Conversion, and `gemiwake://` Deep Linking.
+> **Build Gate Status**: `STAGE_4_VERIFIED` — Play Store release `versionCode = 77` / `versionName = "77.0"` resolving Android installation blockers by removing the duplicate `<permission android:name="com.aistudio.obsidianquill.permission.MESH_IPC" />` redeclaration (`INSTALL_FAILED_DUPLICATE_PERMISSION` conflict with Obsidian Quill / Tellinor) while retaining consumer `<uses-permission>`, marking optional camera/location/microphone `<uses-feature>` entries `android:required="false"` for camera-less/GPS-less devices, preserving Gradle/Robolectric anti-timeout optimizations and non-blocking `Dispatchers.IO` cold-start offloading across **Samsung Galaxy Note 20 5G**, **Lenovo IdeaTab Gen 2**, **Amazon Fire HD 10 (11th Gen)**, and **Anbernic RG353V**.
 
 ---
 
@@ -11,11 +11,11 @@
 | **Application ID** | `com.aistudio.geminiwake.vztrkq` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
 | **Namespace** | `com.example` | `app/build.gradle.kts` |
 | **Launcher Name (`app_name`)** | `Gemi` | `app/src/main/res/values/strings.xml`, `metadata.json`, `ArchitectureInvariantsTest` |
-| **Version Code / Name** | `versionCode = 76` / `versionName = "76.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
+| **Version Code / Name** | `versionCode = 77` / `versionName = "77.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
 | **Room Database Schema** | `AppDatabase` locked at `version = 29` (20 `@Entity` tables, zero migrations/column edits; E2EE uses isolated `e2ee_message_cache.db`) | `ARCHITECTURE_LOCKS.md`, `ArchitectureInvariantsTest` (non-synthetic/non-static field fingerprint) |
 | **Acoustic Settle Buffer** | `WakeWordManager.POST_TTS_SETTLE_BUFFER_MS = 300L` | `WakeWordManager.kt`, `ArchitectureInvariantsTest` |
 | **Dictation Silence Floor** | `MIN_DICTATION_SILENCE_FLOOR_MS = 1500L` (`0L` = Manual Send / Off, `2500L` runtime clamp) | `AppSettingsManager.kt`, `SpeechRecognitionCoordinator.kt`, `firestore.rules` |
-| **Play Console Hygiene** | Zero `AD_ID` (`tools:node="remove"`), zero `QUERY_ALL_PACKAGES`, zero broad storage permissions, `${applicationId}.fileprovider`, `>= 48.dp` touch targets | `AndroidManifest.xml`, `ArchitectureInvariantsTest` |
+| **Play Console Hygiene** | Zero `AD_ID` (`tools:node="remove"`), zero duplicate `MESH_IPC` `<permission>` ownership, optional `uses-feature` (`required="false"`), zero `QUERY_ALL_PACKAGES`, zero broad storage permissions, `${applicationId}.fileprovider`, `>= 48.dp` touch targets | `AndroidManifest.xml`, `ArchitectureInvariantsTest`, `V76StartupAndTimeoutOptimizationTest` |
 
 ---
 
