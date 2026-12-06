@@ -31,11 +31,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.widget.Toast
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
@@ -86,9 +90,15 @@ import com.example.coupler.ChromeBridgeState
 import com.example.util.AppSettingsManager
 import com.example.util.BridgeAndSyncTelemetrySnapshot
 import com.example.util.BridgeAndSyncTelemetryTracker
+import com.example.util.RoomFirestoreSyncStatusMonitor
+import com.example.util.SyncErrorAndFlushCoordinator
 import androidx.compose.foundation.layout.height
 import com.example.util.WebSocketHealthStatus
+import com.example.voice.AdaptiveSyncBatteryTier
+import com.example.voice.BatterySaverMonitorWorker
 import com.example.voice.NavigationGateTimeoutPolicy
+import com.example.voice.WakeAndKeywordCloudSyncEngine
+import kotlinx.coroutines.delay
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -984,6 +994,516 @@ fun DraggableChromeBridgeHealthPill(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Compact, freely draggable floating recovery pill for **Adaptive Sync**, **Force Reset / Sync**,
+ * and **Auto-Reset Error Correction** on Home and Chat screens.
+ *
+ * Includes:
+ * - Drag handle (`adaptive_sync_pill_drag_handle`) with double-tap / long-press position reset.
+ * - Live battery tier / error status badge (`adaptive_sync_pill_status_badge`).
+ * - 1-tap **Force Sync** button (`adaptive_sync_pill_force_sync_button`) that clears stale errors,
+ *   resets any stale manual override, and runs [SyncErrorAndFlushCoordinator.triggerManualFlushAndSync].
+ * - 1-tap **Clear** errors button (`adaptive_sync_pill_clear_errors_button`) that clears sync,
+ *   auth, and queued failure states via [SyncErrorAndFlushCoordinator.clearAllErrorsEverywhere].
+ * - **Close (`X`)** dismiss button (`adaptive_sync_pill_dismiss_button`) persisted in
+ *   [AppSettingsManager.adaptiveSyncResetPillEnabled].
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun DraggableAdaptiveSyncResetPill(
+    visible: Boolean = true,
+    onOpenAdaptiveSyncSettings: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    if (!visible) return
+
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val safeDrawing = WindowInsets.safeDrawing
+
+    LaunchedEffect(context) {
+        AppSettingsManager.ensureInitialized(context)
+    }
+
+    val batteryUiState by BatterySaverMonitorWorker.batterySaverUiState.collectAsStateWithLifecycle()
+    val syncSnapshot by RoomFirestoreSyncStatusMonitor.syncSnapshot.collectAsStateWithLifecycle()
+    val telemetry by BridgeAndSyncTelemetryTracker.telemetryState.collectAsStateWithLifecycle()
+    val wakeSync by WakeAndKeywordCloudSyncEngine.syncStatus.collectAsStateWithLifecycle()
+
+    val persistedNormX by AppSettingsManager.adaptiveSyncResetPillNormX.collectAsStateWithLifecycle()
+    val persistedNormY by AppSettingsManager.adaptiveSyncResetPillNormY.collectAsStateWithLifecycle()
+
+    var liveNormX by remember { mutableFloatStateOf(persistedNormX) }
+    var liveNormY by remember { mutableFloatStateOf(persistedNormY) }
+    var isDragging by remember { mutableStateOf(false) }
+    var transientBadgeNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(persistedNormX, persistedNormY, isDragging) {
+        if (!isDragging) {
+            liveNormX = persistedNormX
+            liveNormY = persistedNormY
+        }
+    }
+
+    LaunchedEffect(transientBadgeNotice) {
+        if (transientBadgeNotice != null) {
+            delay(2200L)
+            transientBadgeNotice = null
+        }
+    }
+
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var pillSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val edgeMarginPx = with(density) { 8.dp.roundToPx() }
+    val safeLeftPx = safeDrawing.getLeft(density, layoutDirection) + edgeMarginPx
+    val safeTopPx = safeDrawing.getTop(density) + edgeMarginPx
+    val safeRightPx = safeDrawing.getRight(density, layoutDirection) + edgeMarginPx
+    val safeBottomPx = safeDrawing.getBottom(density) + edgeMarginPx
+
+    val clampedOffset = computeClampedOverlayPillOffset(
+        normX = liveNormX,
+        normY = liveNormY,
+        defaultNormX = AppSettingsManager.DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X,
+        defaultNormY = AppSettingsManager.DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y,
+        containerWidthPx = containerSize.width,
+        containerHeightPx = containerSize.height,
+        pillWidthPx = pillSize.width,
+        pillHeightPx = pillSize.height,
+        safeLeftPx = safeLeftPx,
+        safeTopPx = safeTopPx,
+        safeRightPx = safeRightPx,
+        safeBottomPx = safeBottomPx
+    )
+
+    val latestContainerSize by rememberUpdatedState(containerSize)
+    val latestPillSize by rememberUpdatedState(pillSize)
+    val latestSafeLeftPx by rememberUpdatedState(safeLeftPx)
+    val latestSafeTopPx by rememberUpdatedState(safeTopPx)
+    val latestSafeRightPx by rememberUpdatedState(safeRightPx)
+    val latestSafeBottomPx by rememberUpdatedState(safeBottomPx)
+
+    val applyDragDelta: (Float, Float) -> Unit = { dx, dy ->
+        val currentOffset = computeClampedOverlayPillOffset(
+            normX = liveNormX,
+            normY = liveNormY,
+            defaultNormX = AppSettingsManager.DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X,
+            defaultNormY = AppSettingsManager.DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y,
+            containerWidthPx = latestContainerSize.width,
+            containerHeightPx = latestContainerSize.height,
+            pillWidthPx = latestPillSize.width,
+            pillHeightPx = latestPillSize.height,
+            safeLeftPx = latestSafeLeftPx,
+            safeTopPx = latestSafeTopPx,
+            safeRightPx = latestSafeRightPx,
+            safeBottomPx = latestSafeBottomPx
+        )
+        val (nextX, nextY) = computeNormalizedOverlayPillOffset(
+            pixelX = currentOffset.x + dx,
+            pixelY = currentOffset.y + dy,
+            defaultNormX = AppSettingsManager.DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X,
+            defaultNormY = AppSettingsManager.DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y,
+            containerWidthPx = latestContainerSize.width,
+            containerHeightPx = latestContainerSize.height,
+            pillWidthPx = latestPillSize.width,
+            pillHeightPx = latestPillSize.height,
+            safeLeftPx = latestSafeLeftPx,
+            safeTopPx = latestSafeTopPx,
+            safeRightPx = latestSafeRightPx,
+            safeBottomPx = latestSafeBottomPx
+        )
+        liveNormX = nextX
+        liveNormY = nextY
+    }
+
+    val hasActiveSyncError = syncSnapshot.hasRecentSyncError ||
+        !telemetry.lastFirestoreSyncSuccess ||
+        !wakeSync.lastError.isNullOrBlank()
+    val tier = batteryUiState.adaptiveSyncTier
+    val baseTierColor = when {
+        hasActiveSyncError -> Color(0xFFEF4444)
+        tier == AdaptiveSyncBatteryTier.GREEN_ABOVE_50 -> Color(0xFF10B981)
+        tier == AdaptiveSyncBatteryTier.HEALTHY_34_TO_50 -> Color(0xFF14B8A6)
+        tier == AdaptiveSyncBatteryTier.ORANGE_LOW_POWER_33 -> Color(0xFFF59E0B)
+        else -> Color(0xFFEF4444)
+    }
+    val accentColor by animateColorAsState(
+        targetValue = baseTierColor,
+        animationSpec = tween(250),
+        label = "adaptive_sync_reset_pill_color"
+    )
+
+    val statusText = when {
+        transientBadgeNotice != null -> transientBadgeNotice!!
+        hasActiveSyncError -> "Err"
+        syncSnapshot.totalPendingCount > 0 -> "${batteryUiState.batteryPercent}%•${syncSnapshot.totalPendingCount}"
+        else -> "${batteryUiState.batteryPercent}%"
+    }
+
+    val dragCd = stringResource(R.string.adaptive_sync_pill_drag_cd)
+    val forceSyncLabel = stringResource(R.string.adaptive_sync_pill_force_sync_label)
+    val forceSyncCd = stringResource(R.string.adaptive_sync_pill_force_sync_cd)
+    val clearLabel = stringResource(R.string.adaptive_sync_pill_clear_label)
+    val clearCd = stringResource(R.string.adaptive_sync_pill_clear_cd)
+    val dismissCd = stringResource(R.string.adaptive_sync_pill_dismiss_cd)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged { containerSize = it }
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+            border = BorderStroke(
+                width = if (isDragging) 1.7.dp else 1.1.dp,
+                color = accentColor.copy(alpha = if (isDragging) 0.95f else 0.70f)
+            ),
+            shadowElevation = if (isDragging) 10.dp else 4.dp,
+            modifier = Modifier
+                .offset { clampedOffset }
+                .onSizeChanged { pillSize = it }
+                .gemiLightBorder(
+                    surfaceTarget = com.example.haptics.LightBorderSurfaceTarget.STATUS_PILLS,
+                    cornerRadius = 999.dp
+                )
+                .testTag("draggable_adaptive_sync_reset_pill")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                // Drag Handle (with double-tap / long-click position reset)
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { isDragging = true },
+                                onDragEnd = {
+                                    isDragging = false
+                                    AppSettingsManager.setAdaptiveSyncResetPillNormalizedOffset(
+                                        context,
+                                        liveNormX,
+                                        liveNormY
+                                    )
+                                },
+                                onDragCancel = {
+                                    isDragging = false
+                                    AppSettingsManager.setAdaptiveSyncResetPillNormalizedOffset(
+                                        context,
+                                        liveNormX,
+                                        liveNormY
+                                    )
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    applyDragDelta(dragAmount.x, dragAmount.y)
+                                }
+                            )
+                        }
+                        .combinedClickable(
+                            onClick = {},
+                            onDoubleClick = {
+                                isDragging = false
+                                liveNormX = AppSettingsManager.DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X
+                                liveNormY = AppSettingsManager.DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y
+                                AppSettingsManager.resetAdaptiveSyncResetPillNormalizedOffset(context)
+                                transientBadgeNotice = "Reset Pos"
+                            },
+                            onLongClick = {
+                                isDragging = false
+                                liveNormX = AppSettingsManager.DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X
+                                liveNormY = AppSettingsManager.DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y
+                                AppSettingsManager.resetAdaptiveSyncResetPillNormalizedOffset(context)
+                                transientBadgeNotice = "Reset Pos"
+                            }
+                        )
+                        .semantics { contentDescription = dragCd }
+                        .testTag("adaptive_sync_pill_drag_handle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DragIndicator,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
+                // Compact Status Badge (tap to open Adaptive Sync Settings if wired)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .then(
+                            if (onOpenAdaptiveSyncSettings != null) {
+                                Modifier.clickable { onOpenAdaptiveSyncSettings() }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .semantics {
+                            contentDescription = "Adaptive Sync status $statusText"
+                        }
+                        .testTag("adaptive_sync_pill_status_badge")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(accentColor.copy(alpha = 0.14f))
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(accentColor)
+                        )
+                        Icon(
+                            imageVector = if (hasActiveSyncError) Icons.Default.ErrorOutline else Icons.Default.Bolt,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
+                            ),
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("adaptive_sync_pill_status_text")
+                        )
+                    }
+                }
+
+                // 1-Tap Force Reset / Force Sync Button
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable {
+                            if (batteryUiState.isManualLowBatterySyncOverride) {
+                                BatterySaverMonitorWorker.resetManualSyncOverride(
+                                    context = context,
+                                    reason = "adaptive_sync_floating_pill_reset"
+                                )
+                            }
+                            SyncErrorAndFlushCoordinator.clearAllErrorsEverywhere(
+                                context = context,
+                                triggerFlushAfterReset = false,
+                                reason = "adaptive_sync_floating_pill_force_sync"
+                            )
+                            val flushRes = SyncErrorAndFlushCoordinator.triggerManualFlushAndSync(
+                                context = context,
+                                source = "adaptive_sync_floating_pill"
+                            )
+                            com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                                context = context,
+                                constantKind = com.example.haptics.HapticConstantKind.CONFIRM,
+                                triggerLabel = "Adaptive Sync Floating Pill Force Sync"
+                            )
+                            transientBadgeNotice = "Synced"
+                            Toast.makeText(context, flushRes.noticeMessage, Toast.LENGTH_SHORT).show()
+                        }
+                        .semantics { contentDescription = forceSyncCd }
+                        .testTag("adaptive_sync_pill_force_sync_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Sync,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = forceSyncLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // 1-Tap Clear Errors Button
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable {
+                            SyncErrorAndFlushCoordinator.clearAllErrorsEverywhere(
+                                context = context,
+                                triggerFlushAfterReset = false,
+                                reason = "adaptive_sync_floating_pill_clear"
+                            )
+                            com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                                context = context,
+                                constantKind = com.example.haptics.HapticConstantKind.CLOCK_TICK,
+                                triggerLabel = "Adaptive Sync Floating Pill Clear Errors"
+                            )
+                            transientBadgeNotice = "Cleared"
+                            Toast.makeText(
+                                context,
+                                "Sync, auth, and transient UI errors cleared.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        .semantics { contentDescription = clearCd }
+                        .testTag("adaptive_sync_pill_clear_errors_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (hasActiveSyncError) {
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                                }
+                            )
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            tint = if (hasActiveSyncError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = clearLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
+                            ),
+                            color = if (hasActiveSyncError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // Close (X) Dismiss Button
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable {
+                            AppSettingsManager.setAdaptiveSyncResetPillEnabled(context, false)
+                            com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                                context = context,
+                                constantKind = com.example.haptics.HapticConstantKind.TOGGLE_OFF,
+                                triggerLabel = "Adaptive Sync Floating Pill Dismissed"
+                            )
+                        }
+                        .semantics { contentDescription = dismissCd }
+                        .testTag("adaptive_sync_pill_dismiss_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact top-bar restore chip shown on Home and Chat screens when [DraggableAdaptiveSyncResetPill]
+ * has been dismissed, allowing 1-tap re-enablement.
+ */
+@Composable
+fun AdaptiveSyncPillRestoreChip(
+    visible: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = "adaptive_sync_pill_restore_chip"
+) {
+    if (!visible) return
+    val restoreLabel = stringResource(R.string.adaptive_sync_pill_restore_chip_label)
+    val restoreCd = stringResource(R.string.adaptive_sync_pill_restore_chip_cd)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = restoreCd
+            }
+            .testTag(testTag)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Sync,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = restoreLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    ),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1
+                )
             }
         }
     }

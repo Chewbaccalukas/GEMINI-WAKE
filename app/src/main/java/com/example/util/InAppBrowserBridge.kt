@@ -1,12 +1,21 @@
 package com.example.util
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Rect
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Base64
 import android.util.Log
+import android.view.PixelCopy
 import android.webkit.WebView
 import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -159,29 +168,97 @@ object InAppBrowserBridge {
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
-    private fun captureDownscaledBitmapOnMain(webView: WebView): Bitmap? {
-        return runCatching {
-            val rawW = webView.width
-            val rawH = webView.height
-            if (!webView.isAttachedToWindow || rawW <= 0 || rawH <= 0) {
-                return@runCatching null
+    private fun findHostActivity(context: Context?): Activity? {
+        var current = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return null
+    }
+
+    /**
+     * Captures a viewport snapshot asynchronously via [PixelCopy] on API 26+ hardware-accelerated
+     * windows so rendering executes off the UI thread on the GPU RenderThread. Falls back to
+     * downscaled Canvas draw only on API 24-25 or headless test environments without a Window.
+     */
+    private suspend fun captureViewportBitmapAsync(webView: WebView): Bitmap? {
+        val metrics = withContext(Dispatchers.Main.immediate) {
+            if (!webView.isAttachedToWindow || webView.width <= 0 || webView.height <= 0) {
+                return@withContext null
             }
-            val scale = if (rawW > SNAPSHOT_MAX_WIDTH_PX) {
-                SNAPSHOT_MAX_WIDTH_PX.toFloat() / rawW.toFloat()
-            } else {
-                1f
+            val loc = IntArray(2)
+            webView.getLocationInWindow(loc)
+            val rect = Rect(loc[0], loc[1], loc[0] + webView.width, loc[1] + webView.height)
+            val hostWindow = findHostActivity(webView.context)?.window
+            Triple(webView.width to webView.height, rect, hostWindow)
+        } ?: return null
+
+        val (dims, rect, hostWindow) = metrics
+        val (rawW, rawH) = dims
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hostWindow != null && rect.width() > 0 && rect.height() > 0) {
+            val copyResult = withContext(Dispatchers.Default) {
+                val targetBitmap = runCatching {
+                    Bitmap.createBitmap(rawW, rawH, Bitmap.Config.ARGB_8888)
+                }.getOrNull() ?: return@withContext null
+
+                val pixelCopyDeferred = CompletableDeferred<Int>()
+                val thread = HandlerThread("GemiWebViewPixelCopy").apply { start() }
+                try {
+                    val handler = Handler(thread.looper)
+                    PixelCopy.request(
+                        hostWindow,
+                        rect,
+                        targetBitmap,
+                        { copyStatus -> pixelCopyDeferred.complete(copyStatus) },
+                        handler
+                    )
+                    val status = withTimeoutOrNull(1_500L) { pixelCopyDeferred.await() }
+                    if (status == PixelCopy.SUCCESS) {
+                        val scaled = scaleBitmapToMaxWidth(targetBitmap, SNAPSHOT_MAX_WIDTH_PX)
+                        if (scaled !== targetBitmap && !targetBitmap.isRecycled) {
+                            targetBitmap.recycle()
+                        }
+                        scaled
+                    } else {
+                        if (!targetBitmap.isRecycled) targetBitmap.recycle()
+                        null
+                    }
+                } catch (_: Throwable) {
+                    if (!targetBitmap.isRecycled) targetBitmap.recycle()
+                    null
+                } finally {
+                    runCatching { thread.quitSafely() }
+                }
             }
-            val targetW = (rawW * scale).roundToInt().coerceIn(1, SNAPSHOT_MAX_WIDTH_PX)
-            val targetH = (rawH * scale).roundToInt().coerceIn(1, 1440)
-            val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            canvas.save()
-            canvas.scale(scale, scale)
-            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
-            webView.draw(canvas)
-            canvas.restore()
-            bitmap
-        }.getOrNull()
+            if (copyResult != null) return copyResult
+        }
+
+        // Safe fallback for API 24-25 or headless Robolectric windows
+        return withContext(Dispatchers.Main.immediate) {
+            runCatching {
+                val w = webView.width
+                val h = webView.height
+                if (!webView.isAttachedToWindow || w <= 0 || h <= 0) {
+                    return@runCatching null
+                }
+                val scale = if (w > SNAPSHOT_MAX_WIDTH_PX) {
+                    SNAPSHOT_MAX_WIDTH_PX.toFloat() / w.toFloat()
+                } else {
+                    1f
+                }
+                val targetW = (w * scale).roundToInt().coerceIn(1, SNAPSHOT_MAX_WIDTH_PX)
+                val targetH = (h * scale).roundToInt().coerceIn(1, 1440)
+                val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bitmap)
+                canvas.save()
+                canvas.scale(scale, scale)
+                canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
+                webView.draw(canvas)
+                canvas.restore()
+                bitmap
+            }.getOrNull()
+        }
     }
 
     private fun timeoutJson(snapshot: InAppBrowserPageState): JSONObject {
@@ -237,60 +314,63 @@ object InAppBrowserBridge {
                         .put("error", "No embedded in-app browser page is currently open.")
                 }
 
-                val jsResultDeferred = kotlinx.coroutines.CompletableDeferred<String>()
-                val snapshotMetadataAndBitmap = withContext(Dispatchers.Main.immediate) {
+                val rawJsResultDeferred = CompletableDeferred<String>()
+                val liveMetadata = withContext(Dispatchers.Main.immediate) {
                     val liveUrl = webView.url?.takeIf { it.isNotBlank() } ?: _pageState.value.url
                     val liveTitle = webView.title?.takeIf { it.isNotBlank() } ?: _pageState.value.title
                     updatePageMetadata(url = liveUrl, title = liveTitle)
 
+                    // Trigger async JS evaluation with zero string parsing on the UI thread
                     try {
                         webView.evaluateJavascript(
                             "(function(){ return document.body ? document.body.innerText : ''; })();"
                         ) { rawValue ->
-                            jsResultDeferred.complete(unescapeEvaluateJavascriptResult(rawValue))
+                            rawJsResultDeferred.complete(rawValue ?: "")
                         }
                     } catch (_: Throwable) {
-                        jsResultDeferred.complete("")
+                        rawJsResultDeferred.complete("")
                     }
-
-                    val bitmap = if (
-                        includeSnapshot &&
-                        webView.isAttachedToWindow &&
-                        webView.width > 0 &&
-                        webView.height > 0
-                    ) {
-                        captureDownscaledBitmapOnMain(webView)
-                    } else {
-                        null
-                    }
-                    Triple(liveUrl, liveTitle, bitmap)
+                    liveUrl to liveTitle
                 }
 
                 var jsTimedOut = false
-                val extracted = withTimeoutOrNull(INSPECT_JS_MAIN_TIMEOUT_MS) {
-                    jsResultDeferred.await()
+                val rawJsPayload = withTimeoutOrNull(INSPECT_JS_MAIN_TIMEOUT_MS) {
+                    rawJsResultDeferred.await()
                 } ?: run {
                     jsTimedOut = true
                     ""
                 }
 
-                val cappedText = extracted.take(MAX_VISIBLE_TEXT_CHARS)
+                // Offload DOM JSON unescaping and text capping strictly to Dispatchers.Default
+                val (cappedText, wasTruncated) = withContext(Dispatchers.Default) {
+                    val extracted = unescapeEvaluateJavascriptResult(rawJsPayload)
+                    extracted.take(MAX_VISIBLE_TEXT_CHARS) to (extracted.length > MAX_VISIBLE_TEXT_CHARS)
+                }
+
+                val capturedBitmap = if (includeSnapshot) {
+                    captureViewportBitmapAsync(webView)
+                } else {
+                    null
+                }
+
                 val mainCapture = BrowserMainCapture(
-                    url = snapshotMetadataAndBitmap.first,
-                    title = snapshotMetadataAndBitmap.second,
+                    url = liveMetadata.first,
+                    title = liveMetadata.second,
                     visibleText = cappedText,
-                    wasTruncated = extracted.length > MAX_VISIBLE_TEXT_CHARS,
-                    bitmap = snapshotMetadataAndBitmap.third
+                    wasTruncated = wasTruncated,
+                    bitmap = capturedBitmap
                 )
-                var encodedBase64: String? = null
-                var snapW = 0
-                var snapH = 0
-                val rawBitmap = mainCapture.bitmap
-                if (rawBitmap != null) {
-                    snapW = rawBitmap.width
-                    snapH = rawBitmap.height
-                    encodedBase64 = withContext(Dispatchers.Default) {
-                        try {
+
+                // Offload JPEG encoding, Base64 conversion, and JSON response assembly to Dispatchers.Default
+                withContext(Dispatchers.Default) {
+                    var encodedBase64: String? = null
+                    var snapW = 0
+                    var snapH = 0
+                    val rawBitmap = mainCapture.bitmap
+                    if (rawBitmap != null) {
+                        snapW = rawBitmap.width
+                        snapH = rawBitmap.height
+                        encodedBase64 = try {
                             encodeBitmapToJpegBase64(rawBitmap, SNAPSHOT_JPEG_QUALITY)
                         } catch (_: Exception) {
                             null
@@ -300,23 +380,23 @@ object InAppBrowserBridge {
                             }
                         }
                     }
-                }
 
-                JSONObject()
-                    .put("status", if (jsTimedOut) "partial_timeout" else "ok")
-                    .put("url", mainCapture.url)
-                    .put("title", mainCapture.title)
-                    .put("visibleText", mainCapture.visibleText)
-                    .put("truncated", mainCapture.wasTruncated)
-                    .put("snapshotIncluded", encodedBase64 != null)
-                    .apply {
-                        if (encodedBase64 != null) {
-                            put("snapshotMimeType", "image/jpeg")
-                            put("snapshotWidth", snapW)
-                            put("snapshotHeight", snapH)
-                            put("snapshotBase64", encodedBase64)
+                    JSONObject()
+                        .put("status", if (jsTimedOut) "partial_timeout" else "ok")
+                        .put("url", mainCapture.url)
+                        .put("title", mainCapture.title)
+                        .put("visibleText", mainCapture.visibleText)
+                        .put("truncated", mainCapture.wasTruncated)
+                        .put("snapshotIncluded", encodedBase64 != null)
+                        .apply {
+                            if (encodedBase64 != null) {
+                                put("snapshotMimeType", "image/jpeg")
+                                put("snapshotWidth", snapW)
+                                put("snapshotHeight", snapH)
+                                put("snapshotBase64", encodedBase64)
+                            }
                         }
-                    }
+                }
             } ?: timeoutJson(_pageState.value)
         } catch (ce: CancellationException) {
             if (!currentCoroutineContext().isActive) throw ce
@@ -361,6 +441,22 @@ object InAppBrowserBridge {
             }
             append("[/PAGE VISION CONTEXT]\n\nPlease review this page:")
         }
+    }
+
+    /**
+     * Offloads Page Vision regex normalization and excerpt formatting strictly to [Dispatchers.Default]
+     * so invoking page inspection from Compose never stutters the main looper.
+     */
+    suspend fun buildPageVisionPrefillAsync(
+        inspectionJson: JSONObject?,
+        fallbackUrl: String,
+        fallbackTitle: String
+    ): String = withContext(Dispatchers.Default) {
+        buildPageVisionPrefill(
+            inspectionJson = inspectionJson,
+            fallbackUrl = fallbackUrl,
+            fallbackTitle = fallbackTitle
+        )
     }
 
     fun extractDomainRoot(hostOrUrl: String?): String {

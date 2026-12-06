@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,16 +14,22 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Mic
@@ -34,6 +41,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +62,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -100,12 +110,14 @@ fun CloudBackupVaultScreen(
     onConsumeRestoredChatEvent: () -> Unit = {},
     onOpenRestoredChatInIdleMode: (Long) -> Unit = {},
     isSignedIn: Boolean = !userEmail.isNullOrBlank() || !userDisplayName.isNullOrBlank(),
-    onReauthenticate: (() -> Unit)? = null
+    onReauthenticate: (() -> Unit)? = null,
+    onCreateSnapshot: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val footerScope = rememberCoroutineScope()
 
     LaunchedEffect(restoredChatEvent?.eventId) {
         val event = restoredChatEvent ?: return@LaunchedEffect
@@ -127,8 +139,15 @@ fun CloudBackupVaultScreen(
 
     var chatPendingCloudDelete by remember { mutableStateOf<FirestoreChatDoc?>(null) }
     var showSignOutConfirmDialog by remember { mutableStateOf(false) }
-    var showWakeTargetSelectorTab by remember { mutableStateOf(false) }
-    var wakeSelectorSearchQuery by remember { mutableStateOf("") }
+    var showWakeTargetSelectorTab by rememberSaveable { mutableStateOf(false) }
+    var wakeSelectorSearchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedBackupKey by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val selectedBackupDoc = remember(cloudChats, selectedBackupKey) {
+        cloudChats.firstOrNull { doc ->
+            doc.id.ifBlank { "cloud_chat_${doc.localChatId}" } == selectedBackupKey
+        } ?: cloudChats.firstOrNull()
+    }
 
     val dateFormatter = remember {
         SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault())
@@ -216,12 +235,6 @@ fun CloudBackupVaultScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.testTag("cloud_vault_snackbar_host")
-            )
-        },
         topBar = {
             TopAppBar(
                 expandedHeight = rememberAdaptiveTopBarExpandedHeight(),
@@ -293,21 +306,192 @@ fun CloudBackupVaultScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 )
             )
+        },
+        bottomBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.testTag("cloud_vault_snackbar_host")
+                )
+                Surface(
+                    tonalElevation = 3.dp,
+                    shadowElevation = 8.dp,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cloud_vault_pinned_action_footer")
+                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!showWakeTargetSelectorTab) {
+                            val activeSelectionLabel = selectedBackupDoc?.let { doc ->
+                                val title = doc.title.ifBlank { "Gemini Chat" }
+                                "Selected Backup: \"$title\" (${cloudChats.size} available)"
+                            } ?: "Local Haptic & Sync Snapshot Ready (No cloud chats yet)"
+                            Text(
+                                text = activeSelectionLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("cloud_vault_footer_selection_label")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val exportedJson = com.example.haptics.HapticLightPreferenceRepository
+                                            .exportHapticVaultBackupJson(context)
+                                        (onCreateSnapshot ?: onSyncNow).invoke()
+                                        footerScope.launch {
+                                            snackbarHostState.showAudioGatedSnackbar(
+                                                context = context,
+                                                message = "Snapshot saved (${exportedJson.length} B haptic vault) & cloud sync requested.",
+                                                duration = SnackbarDuration.Short,
+                                                category = "CLOUD_SNAPSHOT"
+                                            )
+                                        }
+                                    },
+                                    enabled = !isCloudOperationInProgress,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("cloud_vault_create_snapshot_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudUpload,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Create Snapshot",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+
+                                Button(
+                                    onClick = {
+                                        val targetChat = selectedBackupDoc
+                                        if (targetChat != null) {
+                                            onRestoreToDevice(targetChat)
+                                        } else {
+                                            val cachedJson = com.example.haptics.HapticLightPreferenceRepository
+                                                .getCachedHapticVaultBackupJson(context)
+                                            if (cachedJson != null) {
+                                                val res = com.example.haptics.HapticLightPreferenceRepository
+                                                    .restoreHapticVaultBackupJson(context, cachedJson)
+                                                val msg = when (res) {
+                                                    is com.example.haptics.HapticVaultRestoreResult.Success ->
+                                                        "Restored Haptic Vault snapshot (${res.totalRhythmCount} rhythms)."
+                                                    is com.example.haptics.HapticVaultRestoreResult.InvalidPayload ->
+                                                        "Snapshot skipped: ${res.errorMessage}"
+                                                }
+                                                footerScope.launch {
+                                                    snackbarHostState.showAudioGatedSnackbar(
+                                                        context = context,
+                                                        message = msg,
+                                                        duration = SnackbarDuration.Short,
+                                                        category = "CLOUD_RESTORE"
+                                                    )
+                                                }
+                                            } else {
+                                                onSyncNow()
+                                            }
+                                        }
+                                    },
+                                    enabled = !isCloudOperationInProgress,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("cloud_vault_pinned_restore_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDownload,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Restore Backup",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showWakeTargetSelectorTab = false },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("cloud_vault_footer_backups_tab_button")
+                                ) {
+                                    Text(
+                                        text = "Backup & Restore",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                                Button(
+                                    onClick = onSyncNow,
+                                    enabled = !isCloudOperationInProgress,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("cloud_vault_footer_sync_firestore_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Sync,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Sync Firestore",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            }
         }
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .consumeWindowInsets(innerPadding)
-                .padding(horizontal = 16.dp)
-                .testTag("cloud_backup_vault_screen")
-        ) {
-            // Account & Sync Status Card
+        val accountAndTabsHeader: @Composable () -> Unit = {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp)
+                    .padding(top = 8.dp)
                     .testTag("cloud_vault_account_card"),
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
@@ -408,10 +592,13 @@ fun CloudBackupVaultScreen(
                             ),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .testTag("cloud_vault_tab_backups_button")
                         ) {
                             Text(
                                 text = "Backup & Restore",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                             )
                         }
@@ -431,6 +618,7 @@ fun CloudBackupVaultScreen(
                             ),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .testTag("cloud_vault_tab_wake_selector_button")
                         ) {
                             Icon(
@@ -441,13 +629,24 @@ fun CloudBackupVaultScreen(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Wake-Word Selector",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                             )
                         }
                     }
                 }
             }
+        }
 
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .padding(horizontal = 16.dp)
+                .testTag("cloud_backup_vault_screen")
+        ) {
             if (showWakeTargetSelectorTab) {
                 FirestoreWakeChatSelectorContent(
                     cloudChats = cloudChats,
@@ -460,329 +659,375 @@ fun CloudBackupVaultScreen(
                     onSelectWakeTargetChat = onSelectWakeTargetChat,
                     onOpenFirestoreChat = onRestoreToDevice,
                     onSyncNow = onSyncNow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
+                    headerContent = accountAndTabsHeader,
+                    modifier = Modifier.fillMaxSize()
                 )
             } else {
-                HapticCloudVaultBundleCard(
-                    snackbarHostState = snackbarHostState
-                )
                 val activeLocalChat = remember(localChats) {
                     localChats.firstOrNull { !it.isDeleted }
                 }
-                com.example.ui.components.E2eeCompressedSyncCard(
-                    activeChatId = activeLocalChat?.id,
-                    activeChatTitle = activeLocalChat?.title.orEmpty()
-                )
-                if (cloudChats.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("cloud_vault_empty_card"),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CloudDone,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(44.dp)
-                            )
-                            Text(
-                                text = "No Cloud Backups Found",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = "Persistent chats created on your device are automatically backed up to your private Cloud Firestore vault. Tap Refresh to check for new backups.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            OutlinedButton(
-                                onClick = onSyncNow,
-                                enabled = !isCloudOperationInProgress
-                            ) {
-                                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Refresh Cloud Vault")
-                            }
-                        }
-                    }
-                }
-            } else {
                 LazyColumn(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
+                        .fillMaxSize()
                         .testTag("cloud_vault_chats_list"),
-                    contentPadding = PaddingValues(vertical = 8.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(
-                        items = cloudChats,
-                        key = { doc -> doc.id.ifBlank { "cloud_chat_${doc.localChatId}" } }
-                    ) { cloudDoc ->
-                        val resolvedSession = remember(cloudDoc) { cloudDoc.toChatSession() }
-                        val targetLocalId = if (cloudDoc.localChatId > 0L) cloudDoc.localChatId else resolvedSession.id
-                        val isOnDevice = remember(localChats, cloudDoc, targetLocalId) {
-                            localChats.any { local ->
-                                (cloudDoc.id.isNotBlank() && local.remoteId == cloudDoc.id) ||
-                                    (targetLocalId > 0L && local.id == targetLocalId)
-                            }
-                        }
-                        val messageCount = remember(cloudMessages, targetLocalId) {
-                            cloudMessages.count { it.localChatId == targetLocalId && it.content.isNotBlank() }
-                        }
-                        val accentColor = remember(cloudDoc.themeColorHex) {
-                            try {
-                                Color(android.graphics.Color.parseColor(cloudDoc.themeColorHex.trim()))
-                            } catch (_: Throwable) {
-                                Color(0xFF38BDF8)
-                            }
-                        }
-                        val updatedTimeStr = remember(cloudDoc.updatedAt, cloudDoc.createdAt) {
-                            val ts = cloudDoc.updatedAt?.toDate() ?: cloudDoc.createdAt?.toDate() ?: Date()
-                            dateFormatter.format(ts)
-                        }
+                    item(key = "vault_account_card") {
+                        accountAndTabsHeader()
+                    }
 
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("cloud_backup_card_${cloudDoc.id.ifBlank { targetLocalId.toString() }}"),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surface
-                            ),
-                            border = androidx.compose.foundation.BorderStroke(
-                                width = 1.dp,
-                                color = if (isOnDevice) {
-                                    Color(0xFF10B981).copy(alpha = 0.45f)
-                                } else {
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-                                }
-                            )
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
+                    item(key = "vault_haptic_bundle_card") {
+                        HapticCloudVaultBundleCard(
+                            snackbarHostState = snackbarHostState
+                        )
+                    }
+
+                    item(key = "vault_e2ee_sync_card") {
+                        com.example.ui.components.E2eeCompressedSyncCard(
+                            activeChatId = activeLocalChat?.id,
+                            activeChatTitle = activeLocalChat?.title.orEmpty()
+                        )
+                    }
+
+                    if (cloudChats.isEmpty()) {
+                        item(key = "vault_empty_state_card") {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cloud_vault_empty_card"),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(accentColor.copy(alpha = 0.16f)),
-                                        contentAlignment = Alignment.Center
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDone,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(44.dp)
+                                    )
+                                    Text(
+                                        text = "No Cloud Backups Found",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = "Persistent chats created on your device are automatically backed up to your private Cloud Firestore vault. Tap Refresh to check for new backups.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedButton(
+                                        onClick = onSyncNow,
+                                        enabled = !isCloudOperationInProgress,
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = getIconForName(cloudDoc.iconName),
-                                            contentDescription = null,
-                                            tint = accentColor,
-                                            modifier = Modifier.size(22.dp)
-                                        )
+                                        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Refresh Cloud Vault")
                                     }
+                                }
+                            }
+                        }
+                    } else {
+                        item(key = "vault_chats_section_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Cloud Chat Snapshots (${cloudChats.size})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Tap card to target Restore",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
 
-                                    Spacer(modifier = Modifier.width(12.dp))
+                        items(
+                            items = cloudChats,
+                            key = { doc -> doc.id.ifBlank { "cloud_chat_${doc.localChatId}" } }
+                        ) { cloudDoc ->
+                            val resolvedSession = remember(cloudDoc) { cloudDoc.toChatSession() }
+                            val targetLocalId = if (cloudDoc.localChatId > 0L) cloudDoc.localChatId else resolvedSession.id
+                            val docKey = cloudDoc.id.ifBlank { "cloud_chat_${cloudDoc.localChatId}" }
+                            val isSelectedForFooter = selectedBackupDoc?.let { sel ->
+                                sel.id.ifBlank { "cloud_chat_${sel.localChatId}" } == docKey
+                            } == true
+                            val isOnDevice = remember(localChats, cloudDoc, targetLocalId) {
+                                localChats.any { local ->
+                                    (cloudDoc.id.isNotBlank() && local.remoteId == cloudDoc.id) ||
+                                        (targetLocalId > 0L && local.id == targetLocalId)
+                                }
+                            }
+                            val messageCount = remember(cloudMessages, targetLocalId) {
+                                cloudMessages.count { it.localChatId == targetLocalId && it.content.isNotBlank() }
+                            }
+                            val accentColor = remember(cloudDoc.themeColorHex) {
+                                try {
+                                    Color(android.graphics.Color.parseColor(cloudDoc.themeColorHex.trim()))
+                                } catch (_: Throwable) {
+                                    Color(0xFF38BDF8)
+                                }
+                            }
+                            val updatedTimeStr = remember(cloudDoc.updatedAt, cloudDoc.createdAt) {
+                                val ts = cloudDoc.updatedAt?.toDate() ?: cloudDoc.createdAt?.toDate() ?: Date()
+                                dateFormatter.format(ts)
+                            }
 
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedBackupKey = docKey }
+                                    .testTag("cloud_backup_card_${cloudDoc.id.ifBlank { targetLocalId.toString() }}"),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelectedForFooter) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    }
+                                ),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (isSelectedForFooter) 1.5.dp else 1.dp,
+                                    color = when {
+                                        isSelectedForFooter -> MaterialTheme.colorScheme.primary
+                                        isOnDevice -> Color(0xFF10B981).copy(alpha = 0.45f)
+                                        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                    }
+                                )
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(accentColor.copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Text(
-                                                text = cloudDoc.title.ifBlank { "Gemini Chat" },
-                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                            Icon(
+                                                imageVector = getIconForName(cloudDoc.iconName),
+                                                contentDescription = null,
+                                                tint = accentColor,
+                                                modifier = Modifier.size(22.dp)
                                             )
-                                            if (isOnDevice) {
+                                        }
+
+                                        Spacer(modifier = Modifier.width(12.dp))
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = cloudDoc.title.ifBlank { "Gemini Chat" },
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (isOnDevice) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = Color(0xFF10B981).copy(alpha = 0.16f)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.CheckCircle,
+                                                                contentDescription = "Restored on device",
+                                                                tint = Color(0xFF10B981),
+                                                                modifier = Modifier.size(11.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(3.dp))
+                                                            Text(
+                                                                text = "On Device",
+                                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.Bold
+                                                                ),
+                                                                color = Color(0xFF10B981)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Spacer(modifier = Modifier.height(4.dp))
+
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
                                                 Surface(
                                                     shape = RoundedCornerShape(6.dp),
-                                                    color = Color(0xFF10B981).copy(alpha = 0.16f)
+                                                    color = MaterialTheme.colorScheme.surfaceVariant
                                                 ) {
                                                     Row(
                                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Icon(
-                                                            imageVector = Icons.Default.CheckCircle,
-                                                            contentDescription = "Restored on device",
-                                                            tint = Color(0xFF10B981),
-                                                            modifier = Modifier.size(11.dp)
+                                                            imageVector = Icons.Default.Mic,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(12.dp)
                                                         )
-                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                        Spacer(modifier = Modifier.width(4.dp))
                                                         Text(
-                                                            text = "On Device",
-                                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                                fontSize = 10.sp,
-                                                                fontWeight = FontWeight.Bold
-                                                            ),
-                                                            color = Color(0xFF10B981)
+                                                            text = "\"${cloudDoc.wakeWord.ifBlank { "Hey Gemini" }}\"",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
                                                     }
                                                 }
+
+                                                Text(
+                                                    text = "$messageCount msg${if (messageCount == 1) "" else "s"} • $updatedTimeStr",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                         }
-
-                                        Spacer(modifier = Modifier.height(4.dp))
-
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Mic,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(12.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text(
-                                                        text = "\"${cloudDoc.wakeWord.ifBlank { "Hey Gemini" }}\"",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
-
-                                            Text(
-                                                text = "$messageCount msg${if (messageCount == 1) "" else "s"} • $updatedTimeStr",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
                                     }
-                                }
 
-                                Spacer(modifier = Modifier.height(14.dp))
+                                    Spacer(modifier = Modifier.height(14.dp))
 
-                                val isDefaultWakeTarget = cloudDoc.isDefaultWakeChat ||
-                                    localChats.any { it.id == targetLocalId && it.isDefaultWakeChat }
-
-                                OutlinedButton(
-                                    onClick = { onSelectWakeTargetChat(cloudDoc) },
-                                    enabled = !isCloudOperationInProgress,
-                                    border = androidx.compose.foundation.BorderStroke(
-                                        1.dp,
-                                        if (isDefaultWakeTarget) {
-                                            Color(0xFF10B981)
-                                        } else {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("select_wake_target_from_vault_${cloudDoc.id.ifBlank { targetLocalId.toString() }}")
-                                ) {
-                                    Icon(
-                                        imageVector = if (isDefaultWakeTarget) {
-                                            Icons.Default.CheckCircle
-                                        } else {
-                                            Icons.Default.Mic
-                                        },
-                                        contentDescription = null,
-                                        tint = if (isDefaultWakeTarget) {
-                                            Color(0xFF10B981)
-                                        } else {
-                                            MaterialTheme.colorScheme.primary
-                                        },
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (isDefaultWakeTarget) {
-                                            "Active Wake-Word Target (Multi-Synced)"
-                                        } else {
-                                            "Set to Open on Wake-Word (Multi-Sync)"
-                                        },
-                                        color = if (isDefaultWakeTarget) {
-                                            Color(0xFF10B981)
-                                        } else {
-                                            MaterialTheme.colorScheme.primary
-                                        },
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Button(
-                                        onClick = { onRestoreToDevice(cloudDoc) },
-                                        enabled = !isCloudOperationInProgress,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("restore_to_device_button_${cloudDoc.id.ifBlank { targetLocalId.toString() }}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.CloudDownload,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Restore to Device",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                                        )
-                                    }
+                                    val isDefaultWakeTarget = cloudDoc.isDefaultWakeChat ||
+                                        localChats.any { it.id == targetLocalId && it.isDefaultWakeChat }
 
                                     OutlinedButton(
-                                        onClick = { chatPendingCloudDelete = cloudDoc },
+                                        onClick = { onSelectWakeTargetChat(cloudDoc) },
                                         enabled = !isCloudOperationInProgress,
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            contentColor = MaterialTheme.colorScheme.error
-                                        ),
                                         border = androidx.compose.foundation.BorderStroke(
                                             1.dp,
-                                            MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                                            if (isDefaultWakeTarget) {
+                                                Color(0xFF10B981)
+                                            } else {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                            }
                                         ),
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("delete_from_cloud_button_${cloudDoc.id.ifBlank { targetLocalId.toString() }}")
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("select_wake_target_from_vault_${cloudDoc.id.ifBlank { targetLocalId.toString() }}")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.DeleteForever,
+                                            imageVector = if (isDefaultWakeTarget) {
+                                                Icons.Default.CheckCircle
+                                            } else {
+                                                Icons.Default.Mic
+                                            },
                                             contentDescription = null,
+                                            tint = if (isDefaultWakeTarget) {
+                                                Color(0xFF10B981)
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "Delete from Cloud",
+                                            text = if (isDefaultWakeTarget) {
+                                                "Active Wake-Word Target (Multi-Synced)"
+                                            } else {
+                                                "Set to Open on Wake-Word (Multi-Sync)"
+                                            },
+                                            color = if (isDefaultWakeTarget) {
+                                                Color(0xFF10B981)
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                         )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Button(
+                                            onClick = { onRestoreToDevice(cloudDoc) },
+                                            enabled = !isCloudOperationInProgress,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("restore_to_device_button_${cloudDoc.id.ifBlank { targetLocalId.toString() }}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.CloudDownload,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Restore to Device",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { chatPendingCloudDelete = cloudDoc },
+                                            enabled = !isCloudOperationInProgress,
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = MaterialTheme.colorScheme.error
+                                            ),
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("delete_from_cloud_button_${cloudDoc.id.ifBlank { targetLocalId.toString() }}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteForever,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Delete from Cloud",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
                 }
             }
         }

@@ -27,8 +27,8 @@ class V76StartupAndTimeoutOptimizationTest {
 
     @Test
     fun version77Identity_andFourTargetHardwareProfileFallbacks() {
-        assertEquals(77, BuildConfig.VERSION_CODE)
-        assertEquals("77.0", BuildConfig.VERSION_NAME)
+        assertEquals(78, BuildConfig.VERSION_CODE)
+        assertEquals("78.0", BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
         assertEquals(300L, WakeWordManager.POST_TTS_SETTLE_BUFFER_MS)
 

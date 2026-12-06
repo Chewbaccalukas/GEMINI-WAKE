@@ -818,7 +818,7 @@ class WakeWordManager(
         }
 
         /** 500ms debounce before re-arming listening on AUDIOFOCUS_GAIN. */
-        const val AUDIOFOCUS_GAIN_DEBOUNCE_MS = 500L
+        const val AUDIOFOCUS_GAIN_DEBOUNCE_MS = 150L
 
         /** Fast 150ms settle window for windowFocus changes to eliminate focus-return dead zones. */
         const val WINDOW_FOCUS_DEBOUNCE_MS = 150L
@@ -1124,10 +1124,8 @@ class WakeWordManager(
         }
         val nowEpochMs = System.currentTimeMillis()
         val recentSameProcessBounce =
-            (WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs > 0L &&
-                (nowEpochMs - WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs) in 0L..750L) ||
-                (WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs > 0L &&
-                    (nowEpochMs - WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs) in 0L..750L)
+            WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs > 0L &&
+                (nowEpochMs - WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs) in 0L..250L
         val coordinatorOrSameProcessActive = isExternalSpeechRecognizerActive ||
             WakeWordVoiceService.isExternalSpeechRecognizerActive.value ||
             WakeWordVoiceService.isForegroundCoordinatorOwningMic ||
@@ -1146,10 +1144,11 @@ class WakeWordManager(
         }
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 appendDiagnosticTraceLog(
                     stage = "AUDIOFOCUS_CALLBACK",
-                    details = "response=$responseLabel action=YIELD_AUDIORECORD"
+                    details = "response=$responseLabel action=PAUSED_CONTENTION_YIELD_AUDIORECORD"
                 )
                 com.example.profile.AcousticProfileVaultManager.recordAudioFocusInterruption(
                     detail = "WakeWordManager:$responseLabel",
@@ -1165,14 +1164,6 @@ class WakeWordManager(
                 if (_isListening.value) {
                     stopAndReleaseForYield("Paused for external audio focus")
                 }
-                onAudioFocusChangeCallback?.invoke(focusChange)
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                // Do NOT yield audio focus on CAN_DUCK — keep handsFreeMode and listening active
-                appendDiagnosticTraceLog(
-                    stage = "AUDIOFOCUS_CALLBACK",
-                    details = "response=$responseLabel action=IGNORE_CAN_DUCK"
-                )
                 onAudioFocusChangeCallback?.invoke(focusChange)
             }
             AudioManager.AUDIOFOCUS_GAIN,

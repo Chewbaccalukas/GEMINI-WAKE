@@ -293,6 +293,12 @@ object AppSettingsManager {
     const val DEFAULT_BACKGROUND_CHARGING_FLUSH_ENABLED = true
     const val KEY_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY = "background_charging_flush_wifi_only_v70"
     const val DEFAULT_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY = false
+    const val KEY_ADAPTIVE_SYNC_RESET_PILL_ENABLED = "adaptive_sync_reset_pill_enabled_v78"
+    const val DEFAULT_ADAPTIVE_SYNC_RESET_PILL_ENABLED = true
+    const val KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_X = "adaptive_sync_reset_pill_norm_x_v78"
+    const val KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_Y = "adaptive_sync_reset_pill_norm_y_v78"
+    const val DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X = 0.88f
+    const val DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y = 0.16f
 
     const val DEFAULT_BATTERY_CAPACITY_MAH = 4300f
     const val BASE_IDLE_APP_DRAIN_MA = 145f
@@ -746,6 +752,9 @@ object AppSettingsManager {
     private val TTS_VOLUME_BOOST_ENABLED_PREF = booleanPreferencesKey(KEY_TTS_VOLUME_BOOST_ENABLED)
     private val BACKGROUND_CHARGING_FLUSH_ENABLED_PREF = booleanPreferencesKey(KEY_BACKGROUND_CHARGING_FLUSH_ENABLED)
     private val BACKGROUND_CHARGING_FLUSH_WIFI_ONLY_PREF = booleanPreferencesKey(KEY_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY)
+    private val ADAPTIVE_SYNC_RESET_PILL_ENABLED_PREF = booleanPreferencesKey(KEY_ADAPTIVE_SYNC_RESET_PILL_ENABLED)
+    private val ADAPTIVE_SYNC_RESET_PILL_NORM_X_PREF = floatPreferencesKey(KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_X)
+    private val ADAPTIVE_SYNC_RESET_PILL_NORM_Y_PREF = floatPreferencesKey(KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_Y)
 
     private val _adaptiveSyncEnabled = MutableStateFlow(DEFAULT_ADAPTIVE_SYNC_ENABLED)
     val adaptiveSyncEnabled: StateFlow<Boolean> = _adaptiveSyncEnabled.asStateFlow()
@@ -764,6 +773,15 @@ object AppSettingsManager {
 
     private val _backgroundChargingFlushWifiOnly = MutableStateFlow(DEFAULT_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY)
     val backgroundChargingFlushWifiOnly: StateFlow<Boolean> = _backgroundChargingFlushWifiOnly.asStateFlow()
+
+    private val _adaptiveSyncResetPillEnabled = MutableStateFlow(DEFAULT_ADAPTIVE_SYNC_RESET_PILL_ENABLED)
+    val adaptiveSyncResetPillEnabled: StateFlow<Boolean> = _adaptiveSyncResetPillEnabled.asStateFlow()
+
+    private val _adaptiveSyncResetPillNormX = MutableStateFlow(DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X)
+    val adaptiveSyncResetPillNormX: StateFlow<Float> = _adaptiveSyncResetPillNormX.asStateFlow()
+
+    private val _adaptiveSyncResetPillNormY = MutableStateFlow(DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y)
+    val adaptiveSyncResetPillNormY: StateFlow<Float> = _adaptiveSyncResetPillNormY.asStateFlow()
 
     private val settingsIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -2356,6 +2374,18 @@ object AppSettingsManager {
                 KEY_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY,
                 DEFAULT_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY
             )
+            _adaptiveSyncResetPillEnabled.value = sp.getBoolean(
+                KEY_ADAPTIVE_SYNC_RESET_PILL_ENABLED,
+                DEFAULT_ADAPTIVE_SYNC_RESET_PILL_ENABLED
+            )
+            _adaptiveSyncResetPillNormX.value = sp.getFloat(
+                KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_X,
+                DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X
+            ).let { if (it.isNaN()) DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X else it.coerceIn(0f, 1f) }
+            _adaptiveSyncResetPillNormY.value = sp.getFloat(
+                KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_Y,
+                DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y
+            ).let { if (it.isNaN()) DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y else it.coerceIn(0f, 1f) }
             com.example.voice.AudioStateMediator.setTtsVolumeBoostEnabled(
                 enabled = _ttsVolumeBoostEnabled.value,
                 source = "settings_init"
@@ -3333,6 +3363,71 @@ object AppSettingsManager {
                 }
             }
         }
+    }
+
+    fun isAdaptiveSyncResetPillEnabled(context: Context): Boolean {
+        ensureInitialized(context)
+        val enabled = prefs(context).getBoolean(
+            KEY_ADAPTIVE_SYNC_RESET_PILL_ENABLED,
+            DEFAULT_ADAPTIVE_SYNC_RESET_PILL_ENABLED
+        )
+        _adaptiveSyncResetPillEnabled.value = enabled
+        return enabled
+    }
+
+    fun setAdaptiveSyncResetPillEnabled(context: Context, enabled: Boolean) {
+        ensureInitialized(context)
+        _adaptiveSyncResetPillEnabled.value = enabled
+        prefs(context).edit().putBoolean(KEY_ADAPTIVE_SYNC_RESET_PILL_ENABLED, enabled).apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[ADAPTIVE_SYNC_RESET_PILL_ENABLED_PREF] = enabled
+                }
+            }
+        }
+    }
+
+    fun getAdaptiveSyncResetPillNormalizedOffset(context: Context): Pair<Float, Float> {
+        ensureInitialized(context)
+        val sp = prefs(context)
+        val x = sp.getFloat(KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_X, DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X)
+            .let { if (it.isNaN()) DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X else it.coerceIn(0f, 1f) }
+        val y = sp.getFloat(KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_Y, DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y)
+            .let { if (it.isNaN()) DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y else it.coerceIn(0f, 1f) }
+        _adaptiveSyncResetPillNormX.value = x
+        _adaptiveSyncResetPillNormY.value = y
+        return x to y
+    }
+
+    fun setAdaptiveSyncResetPillNormalizedOffset(context: Context, normX: Float, normY: Float) {
+        ensureInitialized(context)
+        val clampedX = if (normX.isNaN()) DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X else normX.coerceIn(0f, 1f)
+        val clampedY = if (normY.isNaN()) DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y else normY.coerceIn(0f, 1f)
+        _adaptiveSyncResetPillNormX.value = clampedX
+        _adaptiveSyncResetPillNormY.value = clampedY
+        prefs(context).edit()
+            .putFloat(KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_X, clampedX)
+            .putFloat(KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_Y, clampedY)
+            .apply()
+        val appCtx = context.applicationContext ?: context
+        settingsIoScope.launch {
+            runCatching {
+                appCtx.studioSettingsDataStore.edit { preferences ->
+                    preferences[ADAPTIVE_SYNC_RESET_PILL_NORM_X_PREF] = clampedX
+                    preferences[ADAPTIVE_SYNC_RESET_PILL_NORM_Y_PREF] = clampedY
+                }
+            }
+        }
+    }
+
+    fun resetAdaptiveSyncResetPillNormalizedOffset(context: Context) {
+        setAdaptiveSyncResetPillNormalizedOffset(
+            context = context,
+            normX = DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X,
+            normY = DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y
+        )
     }
 
     fun isTtsVolumeBoostEnabled(context: Context): Boolean {
@@ -5786,6 +5881,9 @@ object AppSettingsManager {
             KEY_TTS_VOLUME_BOOST_ENABLED,
             KEY_BACKGROUND_CHARGING_FLUSH_ENABLED,
             KEY_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY,
+            KEY_ADAPTIVE_SYNC_RESET_PILL_ENABLED,
+            KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_X,
+            KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_Y,
             "voice_engine_mode",
             "selected_voice",
             "app_theme"
@@ -5887,6 +5985,9 @@ object AppSettingsManager {
             _ttsVolumeBoostEnabled.value = DEFAULT_TTS_VOLUME_BOOST_ENABLED
             _backgroundChargingFlushEnabled.value = DEFAULT_BACKGROUND_CHARGING_FLUSH_ENABLED
             _backgroundChargingFlushWifiOnly.value = DEFAULT_BACKGROUND_CHARGING_FLUSH_WIFI_ONLY
+            _adaptiveSyncResetPillEnabled.value = DEFAULT_ADAPTIVE_SYNC_RESET_PILL_ENABLED
+            _adaptiveSyncResetPillNormX.value = DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_X
+            _adaptiveSyncResetPillNormY.value = DEFAULT_ADAPTIVE_SYNC_RESET_PILL_NORM_Y
             _adaptiveSamplingModeState.value = AdaptiveSamplingMode.BALANCED_ADAPTIVE
             _adaptiveBackgroundSensitivityThresholdState.value = DEFAULT_ADAPTIVE_BACKGROUND_SENSITIVITY_THRESHOLD
             _smartBatterySaverEnabledState.value = DEFAULT_SMART_BATTERY_SAVER_ENABLED
@@ -5941,7 +6042,10 @@ object AppSettingsManager {
                         OFFLINE_VOICE_SYNTHESIS_MODE_PREF,
                         SYSTEM_ERROR_HAPTIC_ENABLED_PREF,
                         ZIP_IMPORT_CLOUD_UPLOAD_ENABLED_PREF,
-                        BACKUP_RETENTION_DAYS_PREF
+                        BACKUP_RETENTION_DAYS_PREF,
+                        ADAPTIVE_SYNC_RESET_PILL_ENABLED_PREF,
+                        ADAPTIVE_SYNC_RESET_PILL_NORM_X_PREF,
+                        ADAPTIVE_SYNC_RESET_PILL_NORM_Y_PREF
                     ).forEach { preferences.remove(it) }
                 }
             }

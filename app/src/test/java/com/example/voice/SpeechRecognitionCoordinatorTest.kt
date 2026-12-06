@@ -504,23 +504,23 @@ class SpeechRecognitionCoordinatorTest {
         assertFalse(coordinator.hasPendingRestart)
         assertEquals(0, startHardwareCalls)
 
-        // 2. AUDIOFOCUS_GAIN (1): checks transient loss flag, clears it, and schedules a 500ms debounced restart
+        // 2. AUDIOFOCUS_GAIN (1): checks transient loss flag, clears it, and schedules a 150ms debounced restart
         coordinator.audioFocusChangeListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
         assertFalse(
             "AUDIOFOCUS_GAIN (1) must clear isTransientAudioFocusLoss",
             coordinator.isTransientAudioFocusLoss
         )
         assertTrue(
-            "AUDIOFOCUS_GAIN (1) must schedule a 500ms debounced restart",
+            "AUDIOFOCUS_GAIN (1) must schedule a 150ms debounced restart",
             coordinator.hasPendingRestart
         )
-        // Before 500ms elapses, must not have restarted yet
-        advanceTimeBy(300L)
+        // Before 150ms elapses, must not have restarted yet
+        advanceTimeBy(80L)
         runCurrent()
         assertEquals(0, startHardwareCalls)
 
-        // After 500ms elapses, restart fires
-        advanceTimeBy(250L)
+        // After 150ms elapses, restart fires
+        advanceTimeBy(120L)
         runCurrent()
         assertTrue(
             coordinator.traceHistory.value.any { it.contains("AUDIOFOCUS_GAIN_REARM_FIRING") }
@@ -4036,8 +4036,8 @@ class SpeechRecognitionCoordinatorTest {
         )
 
         try {
-            assertEquals(73, com.example.BuildConfig.VERSION_CODE)
-            assertEquals("73.0", com.example.BuildConfig.VERSION_NAME)
+            assertEquals(78, com.example.BuildConfig.VERSION_CODE)
+            assertEquals("78.0", com.example.BuildConfig.VERSION_NAME)
 
             // 1. Queue both SCHEDULE_RESTART_QUEUED and WAKE_TO_DICTATION_HANDOFF_DEFERRED
             com.example.util.AppSettingsManager.setVoiceResponseDelayMs(context, 220L)
@@ -4263,8 +4263,8 @@ class SpeechRecognitionCoordinatorTest {
     @Test
     @org.robolectric.annotation.Config(qualifiers = "w800dp-h1280dp-xhdpi")
     fun v50_wakeWordSettingsScreenAndSettingsDeduplication_preservesDeterministicRoutingAndVersion50() = runTest {
-        assertEquals(73, com.example.BuildConfig.VERSION_CODE)
-        assertEquals("73.0", com.example.BuildConfig.VERSION_NAME)
+        assertEquals(78, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("78.0", com.example.BuildConfig.VERSION_NAME)
 
         // 1. Single-source AppRoutes & UiRoutingDiagnosticScanner validation for Screen.WakeWordSettings
         assertEquals("settings/wake_word", com.example.AppRoutes.WAKE_WORD_SETTINGS)
@@ -4469,8 +4469,8 @@ class SpeechRecognitionCoordinatorTest {
     @Test
     @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp-xxhdpi")
     fun v56_silenceThresholdReanchoring_continuationCapAutoFinalize_andSrTraceRingBuffer() = runTest {
-        assertEquals(73, com.example.BuildConfig.VERSION_CODE)
-        assertEquals("73.0", com.example.BuildConfig.VERSION_NAME)
+        assertEquals(78, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("78.0", com.example.BuildConfig.VERSION_NAME)
         assertEquals("com.aistudio.geminiwake.vztrkq", com.example.BuildConfig.APPLICATION_ID)
 
         val testDispatcher = StandardTestDispatcher(testScheduler)
@@ -4708,8 +4708,8 @@ class SpeechRecognitionCoordinatorTest {
     @Test
     @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp-xxhdpi")
     fun v67_internalDialogWindowFocusLossWhileResumed_neverPausesDictation_andLogsIgnoredTrace() {
-        assertEquals(73, com.example.BuildConfig.VERSION_CODE)
-        assertEquals("73.0", com.example.BuildConfig.VERSION_NAME)
+        assertEquals(78, com.example.BuildConfig.VERSION_CODE)
+        assertEquals("78.0", com.example.BuildConfig.VERSION_NAME)
 
         val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
         val fakeSrService = android.content.ComponentName(context.packageName, "com.example.voice.FakeV68DialogFocusRecognitionService")

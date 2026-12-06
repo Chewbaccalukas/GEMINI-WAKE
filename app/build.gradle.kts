@@ -18,8 +18,8 @@ android {
     applicationId = "com.aistudio.geminiwake.vztrkq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 77
-    versionName = "77.0"
+    versionCode = 78
+    versionName = "78.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -76,6 +76,9 @@ android {
     renderScript = false
     resValues = false
     shaders = false
+    viewBinding = false
+    dataBinding = false
+    mlModelBinding = false
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   lint {

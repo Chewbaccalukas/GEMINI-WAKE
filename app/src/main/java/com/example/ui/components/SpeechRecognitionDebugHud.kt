@@ -120,6 +120,13 @@ internal fun rememberSpeechLoopStateVisuals(state: SpeechLoopUiState): SpeechLoo
             dotColor = Color(0xFFF59E0B),
             icon = Icons.Default.AutoAwesome
         )
+        SpeechLoopUiState.PAUSED_CONTENTION -> SpeechLoopStateVisuals(
+            containerColor = Color(0xFF451A03).copy(alpha = 0.92f),
+            borderColor = Color(0xFFF59E0B),
+            contentColor = Color(0xFFFEF3C7),
+            dotColor = Color(0xFFFBBF24),
+            icon = Icons.Default.MicOff
+        )
         SpeechLoopUiState.PAUSED_OR_IDLE -> SpeechLoopStateVisuals(
             containerColor = Color(0xFF1E293B).copy(alpha = 0.90f),
             borderColor = Color(0xFF64748B),

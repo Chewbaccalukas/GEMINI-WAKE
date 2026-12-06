@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -192,7 +194,9 @@ fun FirestoreWakeChatSelectorScreen(
                 onSelectWakeTargetChat = onSelectWakeTargetChat,
                 onOpenFirestoreChat = onOpenFirestoreChat,
                 onSyncNow = onSyncNow,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
             )
         }
     }
@@ -218,7 +222,8 @@ fun FirestoreWakeChatSelectorContent(
     onSelectWakeTargetChat: (FirestoreChatDoc) -> Unit,
     onOpenFirestoreChat: (FirestoreChatDoc) -> Unit = {},
     onSyncNow: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    headerContent: (@Composable () -> Unit)? = null
 ) {
     val dateFormatter = remember {
         SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault())
@@ -272,132 +277,140 @@ fun FirestoreWakeChatSelectorContent(
         }
     }
 
-    Column(
-        modifier = modifier,
+    LazyColumn(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("firestore_wake_selector_list"),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (headerContent != null) {
+            item(key = "firestore_wake_selector_external_header") {
+                headerContent()
+            }
+        }
+
         // Active Multi-Sync Wake Target Summary Banner
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp)
-                .testTag("firestore_wake_selector_active_banner"),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.32f)
-            ),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-        ) {
-            Column(
+        item(key = "firestore_wake_selector_active_banner_item") {
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(top = 4.dp)
+                    .testTag("firestore_wake_selector_active_banner"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.32f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF10B981).copy(alpha = 0.18f)),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = null,
-                                tint = Color(0xFF10B981),
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF10B981).copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = null,
+                                    tint = Color(0xFF10B981),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "Opens on Wake Word: \"${resolvedActiveDoc?.title ?: "Gemini Assistant"}\"",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("firestore_wake_selector_active_title")
+                                )
+                                Text(
+                                    text = "Wake Phrase: \"${resolvedActiveDoc?.wakeWord?.ifBlank { activeCustomWakeWord } ?: activeCustomWakeWord}\" • Threshold: ${(wakeWordSensitivity * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                        Column {
+
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("firestore_wake_selector_multisync_badge")
+                        ) {
                             Text(
-                                text = "Opens on Wake Word: \"${resolvedActiveDoc?.title ?: "Gemini Assistant"}\"",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("firestore_wake_selector_active_title")
-                            )
-                            Text(
-                                text = "Wake Phrase: \"${resolvedActiveDoc?.wakeWord?.ifBlank { activeCustomWakeWord } ?: activeCustomWakeWord}\" • Threshold: ${(wakeWordSensitivity * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "MULTI-SYNC ACTIVE",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = Color(0xFF10B981),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color(0xFF10B981).copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
-                        modifier = Modifier.testTag("firestore_wake_selector_multisync_badge")
-                    ) {
-                        Text(
-                            text = "MULTI-SYNC ACTIVE",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = Color(0xFF10B981),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
+                    Text(
+                        text = "$cloudSyncStatus • Selecting a session below syncs your wake-word target across Cloud Firestore, local Room, and DataStore.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
-
-                Text(
-                    text = "$cloudSyncStatus • Selecting a session below syncs your wake-word target across Cloud Firestore, local Room, and DataStore.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
             }
         }
 
         // Search & Filter Input
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChange,
-            placeholder = { Text("Search Firestore Gemini chat sessions or wake words...") },
-            singleLine = true,
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = "Search Firestore Chats"
-                )
-            },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(
-                        onClick = { onSearchQueryChange("") },
-                        modifier = Modifier.testTag("firestore_wake_selector_clear_search")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Clear search"
-                        )
+        item(key = "firestore_wake_selector_search_item") {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = { Text("Search Firestore Gemini chat sessions or wake words...") },
+                singleLine = true,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search Firestore Chats"
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSearchQueryChange("") },
+                            modifier = Modifier.testTag("firestore_wake_selector_clear_search")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear search"
+                            )
+                        }
                     }
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("firestore_wake_selector_search_input")
-        )
-
-        if (filteredDocs.isEmpty()) {
-            Box(
+                },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
+                    .testTag("firestore_wake_selector_search_input")
+            )
+        }
+
+        if (filteredDocs.isEmpty()) {
+            item(key = "firestore_wake_selector_empty_item") {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -431,7 +444,8 @@ fun FirestoreWakeChatSelectorContent(
                         )
                         OutlinedButton(
                             onClick = onSyncNow,
-                            enabled = !isCloudOperationInProgress
+                            enabled = !isCloudOperationInProgress,
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -441,18 +455,10 @@ fun FirestoreWakeChatSelectorContent(
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .testTag("firestore_wake_selector_list"),
-                contentPadding = PaddingValues(vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(
-                    items = filteredDocs,
-                    key = { doc -> doc.id.ifBlank { "wake_target_${doc.localChatId}" } }
-                ) { cloudDoc ->
+            items(
+                items = filteredDocs,
+                key = { doc -> doc.id.ifBlank { "wake_target_${doc.localChatId}" } }
+            ) { cloudDoc ->
                     val resolvedSession = remember(cloudDoc) { cloudDoc.toChatSession() }
                     val targetLocalId = if (cloudDoc.localChatId > 0L) cloudDoc.localChatId else resolvedSession.id
                     val docKey = cloudDoc.id.ifBlank { targetLocalId.toString() }
@@ -694,7 +700,6 @@ fun FirestoreWakeChatSelectorContent(
             }
         }
     }
-}
 
 /**
  * Compact card embedded in [SettingsScreen] that displays the list of available Gemini chat sessions

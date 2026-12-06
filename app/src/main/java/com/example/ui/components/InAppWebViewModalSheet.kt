@@ -96,7 +96,10 @@ import com.example.util.InAppWebViewRequest
 import com.example.util.LocalBrowserBookmarksStore
 import com.example.util.NetworkConnectionState
 import com.example.util.NetworkStatusTracker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 /**
  * Embedded Material 3 in-app WebView modal sheet styled in AMOLED Obsidian (`#0A0D12`) with
@@ -137,9 +140,21 @@ fun InAppWebViewModalSheet(
     val isOffline = networkState == NetworkConnectionState.OFFLINE
 
     LaunchedEffect(Unit) {
-        LocalBrowserBookmarksStore.ensureLoadedSynchronously(context)
+        withContext(Dispatchers.IO) {
+            LocalBrowserBookmarksStore.ensureLoadedSynchronously(context)
+        }
     }
     val allBookmarks by LocalBrowserBookmarksStore.bookmarks.collectAsStateWithLifecycle()
+
+    var isWebViewReady by remember(request.url) { mutableStateOf(false) }
+    LaunchedEffect(request.url) {
+        // Yield one frame so ModalBottomSheet opens smoothly before WebView cold-init runs
+        yield()
+        isWebViewReady = true
+        withContext(Dispatchers.IO) {
+            LocalBrowserBookmarksStore.touchVisited(context, request.url)
+        }
+    }
 
     var pageTitle by remember(request.url) {
         mutableStateOf(request.title ?: context.getString(R.string.in_app_browser_title_default))
@@ -183,7 +198,9 @@ fun InAppWebViewModalSheet(
         currentUrl = normalized
         addressInput = normalized
         InAppBrowserBridge.updatePageMetadata(url = normalized, title = pageTitle)
-        LocalBrowserBookmarksStore.touchVisited(context, normalized)
+        scope.launch(Dispatchers.IO) {
+            LocalBrowserBookmarksStore.touchVisited(context, normalized)
+        }
         webViewRef?.loadUrl(normalized)
     }
 
@@ -197,7 +214,6 @@ fun InAppWebViewModalSheet(
 
     DisposableEffect(request.url) {
         InAppBrowserBridge.updatePageMetadata(url = request.url, title = pageTitle)
-        LocalBrowserBookmarksStore.touchVisited(context, request.url)
         onDispose {
             InAppBrowserBridge.detachWebView(webViewRef)
             webViewRef?.stopLoading()
@@ -406,28 +422,30 @@ fun InAppWebViewModalSheet(
                         OutlinedButton(
                             onClick = {
                                 if (isExtractingPageVision) return@OutlinedButton
-                                isExtractingPageVision = true
                                 val resolvedUrl = currentUrl.ifBlank { request.url }
                                 val resolvedTitle = pageTitle.ifBlank {
                                     context.getString(R.string.in_app_browser_title_default)
                                 }
+                                if (onPrefillPageVision == null) {
+                                    onDismiss()
+                                    onAskGemiAboutPage?.invoke(resolvedUrl, resolvedTitle)
+                                    return@OutlinedButton
+                                }
+                                isExtractingPageVision = true
                                 scope.launch {
-                                    val inspected = runCatching {
-                                        InAppBrowserBridge.inspectCurrentPage(includeSnapshot = false)
-                                    }.getOrNull()
-                                    isExtractingPageVision = false
-                                    if (onPrefillPageVision != null) {
-                                        val formatted = InAppBrowserBridge.buildPageVisionPrefill(
-                                            inspectionJson = inspected,
-                                            fallbackUrl = resolvedUrl,
-                                            fallbackTitle = resolvedTitle
-                                        )
-                                        onDismiss()
-                                        onPrefillPageVision(formatted)
-                                    } else {
-                                        onDismiss()
-                                        onAskGemiAboutPage?.invoke(resolvedUrl, resolvedTitle)
+                                    val inspected = withContext(Dispatchers.Default) {
+                                        runCatching {
+                                            InAppBrowserBridge.inspectCurrentPage(includeSnapshot = false)
+                                        }.getOrNull()
                                     }
+                                    val formatted = InAppBrowserBridge.buildPageVisionPrefillAsync(
+                                        inspectionJson = inspected,
+                                        fallbackUrl = resolvedUrl,
+                                        fallbackTitle = resolvedTitle
+                                    )
+                                    isExtractingPageVision = false
+                                    onDismiss()
+                                    onPrefillPageVision(formatted)
                                 }
                             },
                             shape = RoundedCornerShape(24.dp),
@@ -441,7 +459,7 @@ fun InAppWebViewModalSheet(
                                 .weight(1f)
                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .minimumInteractiveComponentSize()
-                                .testTag("in_app_webview_page_vision_button")
+                                .testTag("in_app_webview_ask_gemi_button")
                         ) {
                             if (isExtractingPageVision) {
                                 CircularProgressIndicator(
@@ -703,15 +721,24 @@ fun InAppWebViewModalSheet(
                 }
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            configureSafeInAppWebViewSettings(this, isOffline = isOffline)
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    loadProgress = newProgress.coerceIn(0, 100)
-                                }
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!isWebViewReady) {
+                    CircularProgressIndicator(
+                        color = electricCyan,
+                        modifier = Modifier.testTag("in_app_webview_deferred_loader")
+                    )
+                } else {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                configureSafeInAppWebViewSettings(this, isOffline = isOffline)
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        loadProgress = newProgress.coerceIn(0, 100)
+                                    }
 
                                 override fun onReceivedTitle(view: WebView?, title: String?) {
                                     if (!title.isNullOrBlank()) {
@@ -792,10 +819,11 @@ fun InAppWebViewModalSheet(
                         canGoBack = view.canGoBack()
                         canGoForward = view.canGoForward()
                     },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("in_app_webview_container")
-                )
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("in_app_webview_container")
+                    )
+                }
             }
         }
     }
@@ -855,6 +883,8 @@ fun InAppWebViewModalSheet(
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun configureSafeInAppWebViewSettings(webView: WebView, isOffline: Boolean) {
+    // Enable GPU hardware acceleration on the embedded WebView to prevent main-thread rendering jank
+    webView.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
     webView.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
@@ -864,6 +894,9 @@ private fun configureSafeInAppWebViewSettings(webView: WebView, isOffline: Boole
         displayZoomControls = false
         allowFileAccess = false
         allowContentAccess = false
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            offscreenPreRaster = true
+        }
         cacheMode = if (isOffline) {
             WebSettings.LOAD_CACHE_ELSE_NETWORK
         } else {

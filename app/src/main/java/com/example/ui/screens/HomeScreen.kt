@@ -83,6 +83,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -1019,6 +1020,13 @@ fun HomeScreen(
                         }
                     },
                     actions = {
+                        val adaptiveSyncResetPillEnabled by com.example.util.AppSettingsManager.adaptiveSyncResetPillEnabled.collectAsStateWithLifecycle()
+                        com.example.ui.components.AdaptiveSyncPillRestoreChip(
+                            visible = !adaptiveSyncResetPillEnabled && !cleanMainScreenModeEnabled,
+                            onClick = { com.example.util.AppSettingsManager.setAdaptiveSyncResetPillEnabled(context, true) },
+                            testTag = "home_restore_sync_pill_chip"
+                        )
+
                         // Cloud Backup & Restore Vault Top-Bar Icon
                         IconButton(
                             onClick = onOpenCloudBackupVault,
@@ -1223,6 +1231,34 @@ fun HomeScreen(
                                     onClick = {
                                         showOverflowMenu = false
                                         onOpenSyncCompanionRelay()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        val isSyncPillVisible = com.example.util.AppSettingsManager.adaptiveSyncResetPillEnabled.collectAsStateWithLifecycle().value
+                                        Text(
+                                            if (isSyncPillVisible) {
+                                                "Hide Floating Sync Reset Pill"
+                                            } else {
+                                                "Show Floating Sync Reset Pill"
+                                            }
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Sync,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("home_menu_toggle_sync_pill"),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        val currentlyEnabled = com.example.util.AppSettingsManager.isAdaptiveSyncResetPillEnabled(context)
+                                        com.example.util.AppSettingsManager.setAdaptiveSyncResetPillEnabled(context, !currentlyEnabled)
                                     }
                                 )
                                 DropdownMenuItem(

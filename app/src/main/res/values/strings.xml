@@ -789,6 +789,8 @@
     <string name="settings_battery_sync_throttle_subtitle">Automatically slow Chrome &amp; Bridge background sync frequency when battery drops below your threshold</string>
 
     <!-- v69.0 Persistent Haptic & Audio Confidence HUD, Haptic Rhythm Lab & Adaptive Haptic Calibration Wizard -->
+    <string name="settings_haptic_vibration_toggle_title">Haptic Feedback Vibration</string>
+    <string name="settings_haptic_vibration_toggle_subtitle">Enable or silence tactile vibration feedback across voice, wake-word, and UI controls</string>
     <string name="haptic_hud_toggle_title">Persistent Haptic &amp; Audio Confidence HUD</string>
     <string name="haptic_hud_toggle_subtitle">Draggable floating overlay visualizing real-time haptic intensity, audio recognition confidence, and Debug Mode sensor timestamps</string>
     <string name="haptic_hud_debug_mode_label">Debug Mode (Raw Sensor Timestamps)</string>
@@ -982,4 +984,16 @@
     <string name="wake_trainer_best_clip_label">Best Clip</string>
     <string name="wake_trainer_outlier_label">Outlier</string>
     <string name="wake_trainer_failed_label">Retake Needed</string>
+
+    <!-- Draggable Adaptive Sync Auto-Reset / Force-Reset Floating Pill -->
+    <string name="adaptive_sync_pill_force_sync_label">Force Sync</string>
+    <string name="adaptive_sync_pill_force_sync_cd">Force reset sync override, clear errors, and flush Room to Cloud Firestore</string>
+    <string name="adaptive_sync_pill_clear_label">Clear</string>
+    <string name="adaptive_sync_pill_clear_cd">Clear sync, auth, and transient UI errors</string>
+    <string name="adaptive_sync_pill_dismiss_cd">Dismiss Adaptive Sync quick recovery pill</string>
+    <string name="adaptive_sync_pill_drag_cd">Drag Adaptive Sync recovery pill (double-tap to reset position)</string>
+    <string name="adaptive_sync_pill_restore_chip_label">Sync Pill</string>
+    <string name="adaptive_sync_pill_restore_chip_cd">Show draggable Adaptive Sync recovery pill</string>
+    <string name="settings_adaptive_sync_pill_toggle_title">Floating Adaptive Sync Recovery Pill</string>
+    <string name="settings_adaptive_sync_pill_toggle_subtitle">Show a compact draggable Force Reset and Clear Errors pill on Home and Chat screens</string>
 </resources>

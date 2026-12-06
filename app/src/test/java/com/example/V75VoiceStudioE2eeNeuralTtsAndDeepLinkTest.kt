@@ -102,8 +102,8 @@ class V75VoiceStudioE2eeNeuralTtsAndDeepLinkTest {
 
     @Test
     fun tier1Locks_version75AndAcousticEchoFloorPreserved() {
-        assertEquals(77, BuildConfig.VERSION_CODE)
-        assertEquals("77.0", BuildConfig.VERSION_NAME)
+        assertEquals(78, BuildConfig.VERSION_CODE)
+        assertEquals("78.0", BuildConfig.VERSION_NAME)
         assertEquals(300L, WakeWordManager.POST_TTS_SETTLE_BUFFER_MS)
         assertEquals("com.aistudio.geminiwake.vztrkq", BuildConfig.APPLICATION_ID)
         assertEquals("e2ee_message_cache.db", E2eeChunkSqliteOpenHelper.DATABASE_NAME)

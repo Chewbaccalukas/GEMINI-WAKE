@@ -90,8 +90,8 @@ class ChatOptionsDrawerAndAudioRouteTest {
 
     @Test
     fun note20Phone412x915_secondaryStripToggle_andEdgeSafeLeftToRightSwipeDrawerGestures() {
-        assertEquals(77, BuildConfig.VERSION_CODE)
-        assertEquals("77.0", BuildConfig.VERSION_NAME)
+        assertEquals(78, BuildConfig.VERSION_CODE)
+        assertEquals("78.0", BuildConfig.VERSION_NAME)
 
         var backPressedCount = 0
         var autoSpeakToggled = 0

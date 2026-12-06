@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -279,12 +280,14 @@ fun CollapsibleSPenQuickActionsDockBar(
 }
 
 /**
- * Far-Field Desk-Stand Ambient Radar Dock tailored for the Lenovo IdeaTab Gen 2 (`LENOVO_TB336FU`,
- * `800 × 1280 dp` / landscape `1280 × 800 dp`).
+ * Ultra-slim Far-Field Desk-Stand Ambient Radar status strip (`38.dp` height) docked neatly
+ * across the top of the chat viewport on tablets and landscape consoles (e.g. Lenovo IdeaTab Gen 2).
  *
- * Pairs the wide tablet workspace with a glanceable far-field RMS dB meter, active acoustic slot
- * badge (`QUIET` vs `NOISY`), canonical audio-route haptic offset pill, and oversized `>= 56.dp`
- * 1-tap **Mute/Resume Radar** and **Instant Barge-In** controls.
+ * Compactly displays:
+ * - Animated mini radar status dot/pulse
+ * - Active route & acoustic slot summary (e.g., `"BUILTIN • AUTO_QUIET"`)
+ * - Compact live RMS dB readout
+ * - Compact text buttons to Pause/Resume the radar and trigger Barge-In without obstructing chat.
  */
 @Composable
 fun DeskStandAmbientRadarDock(
@@ -302,183 +305,151 @@ fun DeskStandAmbientRadarDock(
 
     val routeHapticState by AudioStateMediator.audioRouteHapticState.collectAsState()
     val clampedRms = if (audioRmsDb.isFinite()) audioRmsDb.coerceIn(-65f, 0f) else -60f
-    val rmsProgress = ((clampedRms + 65f) / 65f).coerceIn(0.04f, 1.0f)
     val radarDotColor = when {
         isHandsFreeRadarActive && isEngineListening -> Color(0xFF10B981)
         isHandsFreeRadarActive -> Color(0xFFF59E0B)
         else -> MaterialTheme.colorScheme.outline
     }
 
-    Card(
+    val shortRouteLabel = when (routeHapticState.activeRouteKind) {
+        com.example.voice.AudioRouteHapticKind.BUILTIN_MIC -> "BUILTIN"
+        com.example.voice.AudioRouteHapticKind.WIRED_HEADSET -> "WIRED"
+        com.example.voice.AudioRouteHapticKind.USB_AUDIO -> "USB"
+        com.example.voice.AudioRouteHapticKind.BLUETOOTH_AUDIO -> "BLUETOOTH"
+    }
+    val slotLabel = activeAcousticSlot.ifBlank { "AUTO_QUIET" }
+    val routeSummaryText = "$shortRouteLabel • $slotLabel"
+
+    val rmsNormalized = ((clampedRms + 65f) / 65f).coerceIn(0f, 1f)
+    val pulseTargetAlpha = when {
+        !isHandsFreeRadarActive -> 0f
+        isEngineListening -> 0.22f + (rmsNormalized * 0.28f)
+        else -> 0.16f
+    }
+    val pulseAlpha by animateFloatAsState(
+        targetValue = pulseTargetAlpha,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 220),
+        label = "desk_stand_radar_pulse_alpha"
+    )
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .testTag("desk_stand_ambient_radar_dock"),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-        ),
-        border = BorderStroke(1.dp, radarDotColor.copy(alpha = 0.55f))
+            .padding(horizontal = 12.dp, vertical = 2.dp)
     ) {
-        Column(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .height(38.dp)
+                .testTag("desk_stand_ambient_radar_dock"),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+            border = BorderStroke(1.dp, radarDotColor.copy(alpha = 0.45f)),
+            tonalElevation = 1.dp
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Mini radar status dot with subtle live pulse halo
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .testTag("desk_stand_radar_pulse_dot"),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                if (isHandsFreeRadarActive) {
                     Box(
                         modifier = Modifier
-                            .size(12.dp)
+                            .size(16.dp)
                             .clip(CircleShape)
-                            .background(radarDotColor)
+                            .background(radarDotColor.copy(alpha = pulseAlpha))
                     )
-                    Icon(
-                        imageVector = Icons.Default.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "Desk-Stand Far-Field Radar Dock",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                        )
-                        val routeDeltaText = if (routeHapticState.routeDeltaMs >= 0) {
-                            "+${routeHapticState.routeDeltaMs}ms"
-                        } else {
-                            "${routeHapticState.routeDeltaMs}ms"
-                        }
-                        Text(
-                            text = "Wake: \"$activeWakePhrase\" • Route: ${routeHapticState.activeRouteKind.id} ($routeDeltaText)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("desk_stand_wake_and_route_text")
-                        )
-                    }
                 }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.testTag("desk_stand_acoustic_slot_badge")
-                    ) {
-                        Text(
-                            text = "SLOT: ${activeAcousticSlot.ifBlank { "GENERAL" }}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.testTag("desk_stand_rms_db_badge")
-                    ) {
-                        Text(
-                            text = String.format(java.util.Locale.US, "%.1f dB", clampedRms),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            ),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("desk_stand_rms_db_text")
-                        )
-                    }
-                }
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(radarDotColor)
+                )
             }
 
-            LinearProgressIndicator(
-                progress = { rmsProgress },
+            // Active route + acoustic slot summary (e.g., "BUILTIN • AUTO_QUIET")
+            Text(
+                text = routeSummaryText,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .testTag("desk_stand_rms_progress_bar"),
-                color = radarDotColor,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    .weight(1f)
+                    .testTag("desk_stand_wake_and_route_text")
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = onToggleRadar,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isHandsFreeRadarActive) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        contentColor = if (isHandsFreeRadarActive) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minWidth = 140.dp, minHeight = 56.dp)
-                        .height(56.dp)
-                        .testTag("desk_stand_toggle_radar_button")
-                ) {
-                    Icon(
-                        imageVector = if (isHandsFreeRadarActive) Icons.Default.Mic else Icons.Default.MicOff,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isHandsFreeRadarActive) "Mute Radar" else "Resume Radar",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
+            // Compact acoustic slot & RMS dB readout badges
+            Text(
+                text = String.format(java.util.Locale.US, "%.0fdB", clampedRms),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                modifier = Modifier.testTag("desk_stand_rms_db_badge")
+            )
 
-                FilledTonalButton(
-                    onClick = onInstantBargeIn,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minWidth = 140.dp, minHeight = 56.dp)
-                        .height(56.dp)
-                        .testTag("desk_stand_instant_barge_in_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.RecordVoiceOver,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Instant Barge-In",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
+            // Compact text button to toggle/pause the radar
+            androidx.compose.material3.TextButton(
+                onClick = onToggleRadar,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .height(32.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 32.dp)
+                    .testTag("desk_stand_toggle_radar_button")
+            ) {
+                Text(
+                    text = if (isHandsFreeRadarActive) "Pause" else "Resume",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    ),
+                    color = if (isHandsFreeRadarActive) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1
+                )
+            }
+
+            // Compact 1-tap Barge-In text action
+            androidx.compose.material3.TextButton(
+                onClick = onInstantBargeIn,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .height(32.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 32.dp)
+                    .testTag("desk_stand_instant_barge_in_button")
+            ) {
+                Text(
+                    text = "Barge-In",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp
+                    ),
+                    color = MaterialTheme.colorScheme.secondary,
+                    maxLines = 1
+                )
             }
         }
+    }
     }
 }

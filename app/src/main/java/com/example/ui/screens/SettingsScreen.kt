@@ -292,6 +292,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     LaunchedEffect(context) {
         com.example.util.AppSettingsManager.ensureInitialized(context)
+        com.example.haptics.HapticLightPreferenceRepository.ensureInitialized(context)
         com.example.voice.CustomDictationManager.ensureLoaded(context)
         com.example.util.KeywordDictionaryLogManager.ensureInitialized(context)
     }
@@ -1067,6 +1068,47 @@ fun SettingsScreen(
                                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                                 )
                                             }
+                                        }
+
+                                        // Master Haptic Feedback Vibration On/Off Toggle
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 48.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = stringResource(R.string.settings_haptic_vibration_toggle_title),
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.settings_haptic_vibration_toggle_subtitle),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Switch(
+                                                checked = hapticConfig.vibrationEnabled,
+                                                onCheckedChange = { enabled ->
+                                                    com.example.haptics.HapticLightPreferenceRepository.setVibrationEnabled(
+                                                        context,
+                                                        enabled
+                                                    )
+                                                    if (enabled) {
+                                                        com.example.haptics.HapticFeedbackManager.triggerUiGestureTick(
+                                                            context = context,
+                                                            constantKind = com.example.haptics.HapticConstantKind.TOGGLE_ON,
+                                                            triggerLabel = "Settings Haptic Vibration Enabled"
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("settings_haptic_vibration_switch")
+                                            )
                                         }
 
                                         // Quick Persistent Haptic & Audio Confidence HUD Toggle

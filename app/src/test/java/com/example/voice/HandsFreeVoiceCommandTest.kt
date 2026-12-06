@@ -1441,33 +1441,32 @@ class HandsFreeVoiceCommandTest {
         assertTrue(viewModel.isHandsFreeActive.value)
 
         // 6. Audio Focus Handling:
-        //    - Do NOT yield on AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
-        //    - Yield on AUDIOFOCUS_LOSS and AUDIOFOCUS_LOSS_TRANSIENT
-        //    - Use a 500ms debounce before re-arming SpeechRecognizer on AUDIOFOCUS_GAIN
-        assertEquals(500L, SpeechRecognitionCoordinator.AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS)
-        assertEquals(500L, WakeWordManager.AUDIOFOCUS_GAIN_DEBOUNCE_MS)
+        //    - Yield on AUDIOFOCUS_LOSS, AUDIOFOCUS_LOSS_TRANSIENT, and AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
+        //    - Enter PAUSED_CONTENTION immediately and cancel timers
+        //    - Use a 150ms debounce before re-arming SpeechRecognizer on AUDIOFOCUS_GAIN
+        assertEquals(150L, SpeechRecognitionCoordinator.AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS)
+        assertEquals(150L, WakeWordManager.AUDIOFOCUS_GAIN_DEBOUNCE_MS)
 
-        // Step 5 settled via virtual Looper clock without advancing wall-clock System.currentTimeMillis();
-        // clear the 750ms same-process bounce timestamps to simulate external OS audio focus transitions.
+        // Clear same-process bounce timestamps to simulate external OS audio focus transitions (e.g. Gboard voice input).
         WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs = 0L
         WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs = 0L
 
         viewModel.wakeWordManager.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN)
         assertTrue(viewModel.wakeWordManager.hasAudioFocus.value)
 
-        // CAN_DUCK must NOT yield audio focus
+        // CAN_DUCK must also gracefully yield audio focus and pause mic contention
         viewModel.wakeWordManager.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
-        assertTrue(
-            "Audio focus must NOT be yielded on AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK",
+        assertFalse(
+            "Audio focus must yield on AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK so external voice input has clean access",
             viewModel.wakeWordManager.hasAudioFocus.value
         )
-        assertTrue(
-            viewModel.speechRecognitionCoordinator.traceHistory.value.any {
-                it.contains("stage=AUDIOFOCUS_CAN_DUCK_IGNORED")
-            }
-        )
+        assertTrue(viewModel.speechRecognitionCoordinator.isTransientAudioFocusLoss)
 
-        // AUDIOFOCUS_LOSS_TRANSIENT must yield audio focus
+        // AUDIOFOCUS_GAIN resumes cleanly after 150ms debounce
+        viewModel.wakeWordManager.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN)
+        assertTrue(viewModel.wakeWordManager.hasAudioFocus.value)
+
+        // AUDIOFOCUS_LOSS_TRANSIENT must yield audio focus & enter PAUSED_CONTENTION
         viewModel.wakeWordManager.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
         assertFalse(viewModel.wakeWordManager.hasAudioFocus.value)
         assertTrue(
@@ -1476,13 +1475,13 @@ class HandsFreeVoiceCommandTest {
             }
         )
 
-        // AUDIOFOCUS_GAIN must queue a 500ms debounced re-arm of SpeechRecognizer
+        // AUDIOFOCUS_GAIN must queue a 150ms debounced re-arm of SpeechRecognizer
         viewModel.wakeWordManager.handleAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN)
         assertTrue(viewModel.wakeWordManager.hasAudioFocus.value)
         assertTrue(viewModel.speechRecognitionCoordinator.hasPendingRestart)
         assertTrue(
             viewModel.speechRecognitionCoordinator.traceHistory.value.any {
-                it.contains("stage=AUDIOFOCUS_GAIN_REARM_QUEUED") && it.contains("debounceMs=500")
+                it.contains("stage=AUDIOFOCUS_GAIN_REARM_QUEUED") && it.contains("debounceMs=150")
             }
         )
 

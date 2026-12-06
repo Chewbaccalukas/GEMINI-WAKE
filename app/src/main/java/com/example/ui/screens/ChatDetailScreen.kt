@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.MicOff
@@ -1459,6 +1460,13 @@ fun ChatDetailScreen(
                     }
                 },
                 actions = {
+                    val chatAdaptiveSyncResetPillEnabled by AppSettingsManager.adaptiveSyncResetPillEnabled.collectAsStateWithLifecycle()
+                    com.example.ui.components.AdaptiveSyncPillRestoreChip(
+                        visible = !chatAdaptiveSyncResetPillEnabled && !vmCleanMainScreenModeEnabled,
+                        onClick = { AppSettingsManager.setAdaptiveSyncResetPillEnabled(context, true) },
+                        testTag = "chat_restore_sync_pill_chip"
+                    )
+
                     if (isSpeaking) {
                         IconButton(
                             onClick = onStopSpeaking,
@@ -1629,6 +1637,28 @@ fun ChatDetailScreen(
                                     com.example.ui.workbench.WorkbenchOverlayController.openHubSheet()
                                 },
                                 modifier = Modifier.testTag("chat_overflow_workbench_hub_item")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    val isSyncPillVisible = AppSettingsManager.adaptiveSyncResetPillEnabled.collectAsStateWithLifecycle().value
+                                    Text(
+                                        if (isSyncPillVisible) {
+                                            "Hide Floating Sync Reset Pill"
+                                        } else {
+                                            "Show Floating Sync Reset Pill"
+                                        }
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.Sync, contentDescription = null) },
+                                onClick = {
+                                    showHeaderOverflowMenu = false
+                                    val currentlyEnabled = AppSettingsManager.isAdaptiveSyncResetPillEnabled(context)
+                                    AppSettingsManager.setAdaptiveSyncResetPillEnabled(context, !currentlyEnabled)
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chat_overflow_toggle_sync_pill")
                             )
                         }
                     }
@@ -2303,35 +2333,36 @@ fun ChatDetailScreen(
                     onOpenBufferDialog = onOpenBufferBridgeDialog,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 )
-
-                com.example.ui.components.DeskStandAmbientRadarDock(
-                    visible = !vmCleanMainScreenModeEnabled && (
-                        localConfigForErgonomics.screenWidthDp >= 600 ||
-                            activeDeviceEnvelope.activeParameters.enableLandscapeTwoPane ||
-                            activeDeviceEnvelope.hardwareKey == com.example.profile.HardwareTargetKey.LENOVO_TB336FU
-                        ),
-                    isHandsFreeRadarActive = isHandsFreeActive && !isSleepMode,
-                    isEngineListening = isActivelyListeningInChat || isWakeWordListening,
-                    audioRmsDb = audioRmsDb,
-                    activeAcousticSlot = activeDeviceEnvelope.activeAcousticSlot,
-                    activeWakePhrase = chat.wakeWord,
-                    onToggleRadar = {
-                        if (isSleepMode) {
-                            requestHandsFreeRadarToggle(true)
-                        } else {
-                            requestHandsFreeRadarToggle(!isHandsFreeActive)
-                        }
-                    },
-                    onInstantBargeIn = {
-                        if (viewModel != null) {
-                            viewModel.bargeInTtsAndRearmListening("desk_stand_dock_instant_barge_in")
-                        } else {
-                            onStopSpeaking()
-                            requestHandsFreeRadarToggle(true)
-                        }
-                    }
-                )
             }
+
+            // Ultra-slim 38dp horizontal Radar status strip docked neatly across the top of the chat viewport
+            com.example.ui.components.DeskStandAmbientRadarDock(
+                visible = !vmCleanMainScreenModeEnabled && (
+                    localConfigForErgonomics.screenWidthDp >= 600 ||
+                        activeDeviceEnvelope.activeParameters.enableLandscapeTwoPane ||
+                        activeDeviceEnvelope.hardwareKey == com.example.profile.HardwareTargetKey.LENOVO_TB336FU
+                    ),
+                isHandsFreeRadarActive = isHandsFreeActive && !isSleepMode,
+                isEngineListening = isActivelyListeningInChat || isWakeWordListening,
+                audioRmsDb = audioRmsDb,
+                activeAcousticSlot = activeDeviceEnvelope.activeAcousticSlot,
+                activeWakePhrase = chat.wakeWord,
+                onToggleRadar = {
+                    if (isSleepMode) {
+                        requestHandsFreeRadarToggle(true)
+                    } else {
+                        requestHandsFreeRadarToggle(!isHandsFreeActive)
+                    }
+                },
+                onInstantBargeIn = {
+                    if (viewModel != null) {
+                        viewModel.bargeInTtsAndRearmListening("desk_stand_dock_instant_barge_in")
+                    } else {
+                        onStopSpeaking()
+                        requestHandsFreeRadarToggle(true)
+                    }
+                }
+            )
 
             ChatImportProgressBanner(
                 progressState = importProgressState,

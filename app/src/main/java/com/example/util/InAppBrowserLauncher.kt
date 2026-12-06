@@ -1,6 +1,7 @@
 package com.example.util
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,6 +13,8 @@ import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.browser.customtabs.CustomTabsService
+import androidx.browser.customtabs.CustomTabsServiceConnection
+import androidx.browser.customtabs.CustomTabsSession
 import com.example.coupler.ChromeBridgeSocketManager
 import com.example.ui.theme.AppColorPalette
 import com.example.ui.theme.AppTheme
@@ -34,9 +37,11 @@ enum class InAppBrowserLaunchMode {
 }
 
 /**
- * Telegram-style in-app browser launcher that prefers Chrome Custom Tabs matched to the active
- * Cyber-AMOLED / Material 3 palette (`#0B1F16` / `#0A1324`), falling back automatically to an
- * in-app Compose `WebView` modal sheet when no external Custom Tabs provider is installed.
+ * In-app browser launcher that pre-warms and routes external links through Android Chrome Custom
+ * Tabs ([CustomTabsIntent]) matched to the active Cyber-AMOLED / Material 3 palette
+ * (`#0B1F16` / `#0A1324`) for instant, jank-free viewing without freezing the main process,
+ * falling back automatically to the hardware-accelerated embedded Compose `WebView` modal sheet
+ * when no external Custom Tabs provider is installed or embedded inspection is explicitly requested.
  *
  * Strictly preserves background [com.example.voice.WakeWordVoiceService] and
  * [ChromeBridgeSocketManager] operation and never triggers self-intent loops back into `MainActivity`.
@@ -47,6 +52,103 @@ object InAppBrowserLauncher {
 
     private val _fallbackWebViewRequest = MutableStateFlow<InAppWebViewRequest?>(null)
     val fallbackWebViewRequest: StateFlow<InAppWebViewRequest?> = _fallbackWebViewRequest.asStateFlow()
+
+    @Volatile
+    private var customTabsClient: CustomTabsClient? = null
+
+    @Volatile
+    private var customTabsSession: CustomTabsSession? = null
+
+    @Volatile
+    private var customTabsConnection: CustomTabsServiceConnection? = null
+
+    @Volatile
+    private var boundCustomTabsPackage: String? = null
+
+    @Volatile
+    private var pendingPrefetchUrl: String? = null
+
+    val isCustomTabsWarmedUp: Boolean
+        get() = customTabsClient != null && customTabsSession != null
+
+    /**
+     * Binds and pre-warms the preferred Chrome Custom Tabs service so external links open
+     * instantaneously without main-process WebView cold-start stalls.
+     */
+    fun warmUpCustomTabs(context: Context, prefetchUrl: String? = null): Boolean {
+        val appCtx = context.applicationContext ?: context
+        val normalizedPrefetch = prefetchUrl?.let { normalizeHttpUrlOrNull(it) }
+        if (normalizedPrefetch != null) {
+            pendingPrefetchUrl = normalizedPrefetch
+        }
+        customTabsSession?.let { activeSession ->
+            if (normalizedPrefetch != null) {
+                runCatching { activeSession.mayLaunchUrl(Uri.parse(normalizedPrefetch), null, null) }
+            }
+            return true
+        }
+        val pkg = resolveCustomTabsPackage(appCtx) ?: return false
+        if (customTabsConnection != null && boundCustomTabsPackage == pkg) {
+            return true
+        }
+        val connection = object : SafeCustomTabsServiceConnection() {
+            override fun onSafeConnected(name: ComponentName, client: CustomTabsClient) {
+                customTabsClient = client
+                runCatching { client.warmup(0L) }
+                val session = runCatching { client.newSession(null) }.getOrNull()
+                customTabsSession = session
+                val queuedUrl = pendingPrefetchUrl
+                if (session != null && !queuedUrl.isNullOrBlank()) {
+                    runCatching { session.mayLaunchUrl(Uri.parse(queuedUrl), null, null) }
+                }
+            }
+
+            override fun onSafeDisconnected() {
+                customTabsClient = null
+                customTabsSession = null
+                customTabsConnection = null
+                boundCustomTabsPackage = null
+            }
+        }
+        return runCatching {
+            val bound = CustomTabsClient.bindCustomTabsService(appCtx, pkg, connection)
+            if (bound) {
+                customTabsConnection = connection
+                boundCustomTabsPackage = pkg
+            }
+            bound
+        }.getOrElse { e ->
+            Log.d(TAG, "CustomTabs pre-warm skipped: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * Hints the warmed Chrome Custom Tabs session to prerender/prefetch [rawUrl] in the background.
+     */
+    fun prefetchUrl(context: Context, rawUrl: String): Boolean {
+        val normalized = normalizeHttpUrlOrNull(rawUrl) ?: return false
+        val session = customTabsSession
+        if (session != null) {
+            return runCatching { session.mayLaunchUrl(Uri.parse(normalized), null, null) }.getOrDefault(false)
+        }
+        return warmUpCustomTabs(context, prefetchUrl = normalized)
+    }
+
+    /**
+     * Unbinds any active Chrome Custom Tabs service connection cleanly on Activity stop/teardown.
+     */
+    fun unbindCustomTabsService(context: Context) {
+        val appCtx = context.applicationContext ?: context
+        val conn = customTabsConnection
+        customTabsConnection = null
+        boundCustomTabsPackage = null
+        customTabsClient = null
+        customTabsSession = null
+        if (conn != null) {
+            runCatching { appCtx.unbindService(conn) }
+        }
+    }
 
     fun normalizeHttpUrlOrNull(rawUrl: String): String? {
         val trimmed = rawUrl.trim()
@@ -130,7 +232,8 @@ object InAppBrowserLauncher {
             .setSecondaryToolbarColor(toolbarColor)
             .build()
 
-        return CustomTabsIntent.Builder()
+        val builder = customTabsSession?.let { CustomTabsIntent.Builder(it) } ?: CustomTabsIntent.Builder()
+        return builder
             .setDefaultColorSchemeParams(colorSchemeParams)
             .setColorScheme(
                 if (darkTheme) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT
@@ -145,8 +248,12 @@ object InAppBrowserLauncher {
 
     /**
      * Records [rawUrl] in link history if [recordHistoryAndBridge] is `true`, stages it in
-     * [ChromeBridgeSocketManager], and opens it inside Gemi's embedded `WebView` modal sheet
-     * (never auto-launching Chrome Custom Tabs unless explicitly requested via [openExternally]).
+     * [ChromeBridgeSocketManager], and opens it via pre-warmed Android Chrome Custom Tabs
+     * ([CustomTabsIntent]) when a non-self Custom Tabs provider is available and
+     * [preferEmbeddedWebView] / [initialBookmarksOpen] is `false`.
+     *
+     * Automatically falls back to the hardware-accelerated embedded Compose `WebView` modal sheet
+     * when no Custom Tabs provider is installed or embedded page inspection is explicitly requested.
      */
     fun openUrl(
         context: Context,
@@ -154,7 +261,8 @@ object InAppBrowserLauncher {
         title: String? = null,
         chatTitle: String? = null,
         recordHistoryAndBridge: Boolean = false,
-        initialBookmarksOpen: Boolean = false
+        initialBookmarksOpen: Boolean = false,
+        preferEmbeddedWebView: Boolean = false
     ): InAppBrowserLaunchMode {
         val normalizedUrl = normalizeHttpUrlOrNull(rawUrl) ?: return InAppBrowserLaunchMode.REJECTED
 
@@ -173,6 +281,25 @@ object InAppBrowserLauncher {
 
         val resolvedTitle = title?.takeIf { it.isNotBlank() } ?: WebLinkHistoryManager.extractDomain(normalizedUrl)
         InAppBrowserBridge.updatePageMetadata(url = normalizedUrl, title = resolvedTitle)
+
+        if (!preferEmbeddedWebView && !initialBookmarksOpen) {
+            val customTabsPkg = resolveCustomTabsPackage(context)
+            if (!customTabsPkg.isNullOrBlank()) {
+                val launchedCustomTabs = runCatching {
+                    val customTabsIntent = buildCustomTabsIntent(context)
+                    customTabsIntent.intent.setPackage(customTabsPkg)
+                    if (context !is Activity) {
+                        customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    customTabsIntent.launchUrl(context, Uri.parse(normalizedUrl))
+                    true
+                }.getOrDefault(false)
+                if (launchedCustomTabs) {
+                    return InAppBrowserLaunchMode.CUSTOM_TABS
+                }
+            }
+        }
+
         _fallbackWebViewRequest.value = InAppWebViewRequest(
             url = normalizedUrl,
             title = resolvedTitle,

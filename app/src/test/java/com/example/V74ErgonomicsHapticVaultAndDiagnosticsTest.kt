@@ -10,7 +10,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -254,8 +256,8 @@ class V74ErgonomicsHapticVaultAndDiagnosticsTest {
     @Test
     fun guardrail2And4And5AndRec6_docksHealthCheckAndVersion74Locks() {
         // Guardrail #4 & #5: Version 75 & Tier-1 architectural locks
-        assertEquals(77, BuildConfig.VERSION_CODE)
-        assertEquals("77.0", BuildConfig.VERSION_NAME)
+        assertEquals(78, BuildConfig.VERSION_CODE)
+        assertEquals("78.0", BuildConfig.VERSION_NAME)
         assertEquals(300L, WakeWordManager.POST_TTS_SETTLE_BUFFER_MS)
         assertEquals(26, HardwareProfileModels.FIRESTORE_ALLOWED_KEYS.size)
 
@@ -362,17 +364,20 @@ class V74ErgonomicsHapticVaultAndDiagnosticsTest {
             assertEquals(1, stampClicks)
             assertTrue(!spenExpanded)
 
-            // Verify Lenovo IdeaTab Gen 2 Desk-Stand Ambient Radar dock (>= 56.dp far-field buttons)
-            composeTestRule.onNodeWithTag("desk_stand_ambient_radar_dock").assertIsDisplayed()
-            composeTestRule.onNodeWithTag("desk_stand_acoustic_slot_badge").assertIsDisplayed()
+            // Verify ultra-slim 38dp Lenovo IdeaTab Gen 2 Desk-Stand Ambient Radar status strip
+            composeTestRule.onNodeWithTag("desk_stand_ambient_radar_dock")
+                .assertIsDisplayed()
+                .assertHeightIsEqualTo(38.dp)
+            composeTestRule.onNodeWithTag("desk_stand_radar_pulse_dot").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("desk_stand_wake_and_route_text")
+                .assertIsDisplayed()
+                .assertTextContains("USB • QUIET", substring = true)
             composeTestRule.onNodeWithTag("desk_stand_rms_db_badge").assertIsDisplayed()
             composeTestRule.onNodeWithTag("desk_stand_toggle_radar_button")
                 .assertIsDisplayed()
-                .assertHeightIsAtLeast(56.dp)
                 .performClick()
             composeTestRule.onNodeWithTag("desk_stand_instant_barge_in_button")
                 .assertIsDisplayed()
-                .assertHeightIsAtLeast(56.dp)
                 .performClick()
             assertEquals(1, radarToggled)
             assertEquals(1, instantBargeIn)

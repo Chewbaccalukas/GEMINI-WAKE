@@ -617,6 +617,7 @@ fun AdaptiveSyncSettingsCard(
     val adaptiveEnabled by AppSettingsManager.adaptiveSyncEnabled.collectAsStateWithLifecycle()
     val autoResetErrors by AppSettingsManager.adaptiveSyncAutoResetErrorEnabled.collectAsStateWithLifecycle()
     val autoResetOverride by AppSettingsManager.autoResetOverrideOnLowBatteryEnabled.collectAsStateWithLifecycle()
+    val floatingPillEnabled by AppSettingsManager.adaptiveSyncResetPillEnabled.collectAsStateWithLifecycle()
     val manualOverride by AppSettingsManager.manualLowBatterySyncOverride.collectAsStateWithLifecycle()
     val syncSnapshot by RoomFirestoreSyncStatusMonitor.syncSnapshot.collectAsStateWithLifecycle()
     val telemetry by BridgeAndSyncTelemetryTracker.telemetryState.collectAsStateWithLifecycle()
@@ -807,6 +808,37 @@ fun AdaptiveSyncSettingsCard(
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .minimumInteractiveComponentSize()
                         .testTag("settings_adaptive_sync_auto_reset_override_switch")
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_adaptive_sync_pill_toggle_title),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_adaptive_sync_pill_toggle_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = floatingPillEnabled,
+                    onCheckedChange = { enabled ->
+                        AppSettingsManager.setAdaptiveSyncResetPillEnabled(context, enabled)
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("settings_adaptive_sync_pill_switch")
                 )
             }
 

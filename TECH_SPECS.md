@@ -1,6 +1,6 @@
-# Gemi Wake Up — v77.0 (`versionCode = 77`) Post-Build Technical Specification
+# Gemi Wake Up — v78.0 (`versionCode = 78`) Post-Build Technical Specification
 
-> **Build Gate Status**: `STAGE_4_VERIFIED` — Play Store release `versionCode = 77` / `versionName = "77.0"` resolving Android installation blockers by removing the duplicate `<permission android:name="com.aistudio.obsidianquill.permission.MESH_IPC" />` redeclaration (`INSTALL_FAILED_DUPLICATE_PERMISSION` conflict with Obsidian Quill / Tellinor) while retaining consumer `<uses-permission>`, marking optional camera/location/microphone `<uses-feature>` entries `android:required="false"` for camera-less/GPS-less devices, preserving Gradle/Robolectric anti-timeout optimizations and non-blocking `Dispatchers.IO` cold-start offloading across **Samsung Galaxy Note 20 5G**, **Lenovo IdeaTab Gen 2**, **Amazon Fire HD 10 (11th Gen)**, and **Anbernic RG353V**.
+> **Build Gate Status**: `STAGE_4_VERIFIED` — Play Store release `versionCode = 78` / `versionName = "78.0"` adding build-feature pruning and Kotlin backend thread scaling (`database`), non-blocking `Dispatchers.IO` cold-start offloading in `MainViewModel`, a 1-tap **Haptic Feedback Vibration** on/off switch at the top of the Haptic & Light Feedback card in General Settings, and a compact, draggable **Adaptive Sync Auto-Reset / Force-Reset** floating pill (`DraggableAdaptiveSyncResetPill`) on Home and Chat with 1-tap Force Sync, Clear Errors, persistent Close (`X`), and easy restore via Settings and TopBar chips across **Samsung Galaxy Note 20 5G**, **Lenovo IdeaTab Gen 2**, **Amazon Fire HD 10 (11th Gen)**, and **Anbernic RG353V**.
 
 ---
 
@@ -11,7 +11,7 @@
 | **Application ID** | `com.aistudio.geminiwake.vztrkq` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
 | **Namespace** | `com.example` | `app/build.gradle.kts` |
 | **Launcher Name (`app_name`)** | `Gemi` | `app/src/main/res/values/strings.xml`, `metadata.json`, `ArchitectureInvariantsTest` |
-| **Version Code / Name** | `versionCode = 77` / `versionName = "77.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
+| **Version Code / Name** | `versionCode = 78` / `versionName = "78.0"` | `app/build.gradle.kts`, `handoff_state.json`, `ArchitectureInvariantsTest` |
 | **Room Database Schema** | `AppDatabase` locked at `version = 29` (20 `@Entity` tables, zero migrations/column edits; E2EE uses isolated `e2ee_message_cache.db`) | `ARCHITECTURE_LOCKS.md`, `ArchitectureInvariantsTest` (non-synthetic/non-static field fingerprint) |
 | **Acoustic Settle Buffer** | `WakeWordManager.POST_TTS_SETTLE_BUFFER_MS = 300L` | `WakeWordManager.kt`, `ArchitectureInvariantsTest` |
 | **Dictation Silence Floor** | `MIN_DICTATION_SILENCE_FLOOR_MS = 1500L` (`0L` = Manual Send / Off, `2500L` runtime clamp) | `AppSettingsManager.kt`, `SpeechRecognitionCoordinator.kt`, `firestore.rules` |
@@ -347,5 +347,79 @@
 - **Stage 3 (`V42PostTtsHoldCapAndSoftSpeechTest`)**: `7/7 PASSED` (`--max-workers=1`)
 - **Stage 3 (`HardwareProfileAndBridgeHardeningV581Test`)**: `5/5 PASSED` (`--max-workers=1`)
 - **Stage 3 (`compile_applet`)**: `BUILD SUCCEEDED`
+
+---
+
+## 15. v77.0 Tablet Radar Dock Compaction, Gboard Audio Focus Recovery, Custom Tabs + Async Browser Inspection & Note 20 5G Backup Scrollability
+
+### 15.1 Ultra-Slim `38.dp` Radar Dock (`DualDeviceErgonomicsDocks.kt`, `ChatDetailScreen.kt`)
+- Refactored `DeskStandAmbientRadarDock` into a compact `38.dp` horizontal status strip (`desk_stand_ambient_radar_dock`) docked cleanly above the chat viewport without obstructing landscape messages (`LENOVO_TB336FU` and compact phones).
+- Displays a stationary/RMS-reactive pulse indicator (`desk_stand_radar_pulse_dot`), compact active route & acoustic slot summary (`BUILTIN • AUTO_QUIET` via `desk_stand_wake_and_route_text`), and a compact text toggle (`desk_stand_toggle_radar_button`). Replaced infinite Compose transitions with RMS-driven `animateFloatAsState` for deterministic frame settling.
+
+### 15.2 Gboard Mic Lock & Audio Focus Contention (`SpeechRecognitionCoordinator.kt`, `WakeWordVoiceService.kt`, `VoiceActivityModels.kt`)
+- Removed the broad `coordinatorOwnsMic` suppression in `WakeWordVoiceService.isSameProcessAudioFocusBounce` (constraining bounce detection strictly to the `250ms` service AudioFocus request window) so external IME/Gboard focus steals are never ignored.
+- On `AUDIOFOCUS_LOSS_TRANSIENT (-2)` or `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK (-3)`, immediately cancels silence/restart timers (`cancelRecognizerOnTransientAudioFocusLoss()`), gracefully releases active `SpeechRecognizer` capture, sets `isDictating = false`, and transitions internal loop state to `SpeechLoopUiState.PAUSED_CONTENTION` (`VoiceActivityPhase.PAUSED`) to stop `ERROR_CLIENT(5)` loops.
+- On `AUDIOFOCUS_GAIN`, clears transient loss and schedules a `150L` ms (`AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS`) debounced hands-free radar resume.
+
+### 15.3 Chrome Custom Tabs Pre-Warming & Off-Main Browser Inspection (`InAppBrowserLauncher.kt`, `SafeCustomTabsServiceConnection.java`, `InAppBrowserBridge.kt`, `InAppWebViewModalSheet.kt`, `MainActivity.kt`)
+- Added lifecycle-safe `CustomTabsClient` pre-warming (`warmUpCustomTabs` in `MainActivity.onStart()` / unbind in `onStop()`) backed by `SafeCustomTabsServiceConnection.java` to guard nullable OEM/Robolectric `ComponentName` callbacks.
+- Routes external web links via `CustomTabsIntent` (`InAppBrowserLaunchMode.CUSTOM_TABS`) by default with embedded `WebView` fallback (`WEBVIEW_FALLBACK`) and internal explicit modal support.
+- Enabled hardware acceleration on the embedded `WebView` (`LAYER_TYPE_HARDWARE` / `offscreenPreRaster`), deferred frame attachment (`yield()`), moved bookmark storage I/O to `Dispatchers.IO`, and offloaded DOM extraction, `PixelCopy` snapshot encoding, and Page Vision formatting to `Dispatchers.Default` (`buildPageVisionPrefillAsync`).
+
+### 15.4 Samsung Galaxy Note 20 5G Scrollable Backup & Restore (`CloudBackupVaultScreen.kt`, `FirestoreWakeChatSelectorScreen.kt`, `WakeWordSessionBarChartCard.kt`)
+- Unified `CloudBackupVaultScreen` (`cloud_vault_chats_list`) and `FirestoreWakeChatSelectorContent` (`firestore_wake_selector_list`) under full-height `LazyColumn` scroll containers so all account/vault/E2EE cards, empty states, and backup chat lists scroll smoothly on compact phone portrait viewports (`412 × 915 dp`).
+- Pinned primary vault actions (**"Create Snapshot"** / `cloud_vault_create_snapshot_button` and **"Restore Backup"** / `cloud_vault_pinned_restore_button`, `>= 48.dp`) inside a persistent `Scaffold` `bottomBar` (`cloud_vault_pinned_action_footer`) with `.navigationBarsPadding().imePadding()` and moved `SnackbarHost` into the footer `Column` above the bar so transient snackbars never overlap or block bottom list items.
+- Added `.verticalScroll(rememberScrollState())` to `BackupExportDialog` (`WakeWordSessionBarChartCard.kt`) and `.navigationBarsPadding()` to standalone `FirestoreWakeChatSelectorScreen`.
+
+### 15.5 Verification Summary
+- **`ArchitectureInvariantsTest`**: `4/4 PASSED` (`--max-workers=1`)
+- **`TabletAndNote20ConsoleFixesTest`**: `4/4 PASSED` (`--max-workers=1`)
+- **`DictationWorkspaceAndCloudVaultHardeningTest`**: `10/10 PASSED` (`--max-workers=1`)
+- **`PhaseAOverhaulAuditAndErgonomicsTest`**: `7/7 PASSED` (`--max-workers=1`)
+- **`ResilientToolsTimelineAndBrowserTest`**: `8/8 PASSED` (`--max-workers=1`)
+- **`V74ErgonomicsHapticVaultAndDiagnosticsTest`**: `3/3 PASSED` (`--max-workers=1`)
+- **`CoordinatorDeadlockAndAudioIdempotencyTest`**: `8/8 PASSED` (`--max-workers=1`)
+- **`HandsFreeVoiceCommandTest`**: `41/41 PASSED` (`--max-workers=1`)
+- **`WebLinkHistoryAndBrowserTest`**: `7/7 PASSED` (`--max-workers=1`)
+- **`compile_applet`**: `BUILD SUCCEEDED`
+
+---
+
+## 16. v78.0 Build & Cold-Start Speed, Settings Haptic Vibration Toggle & Draggable Adaptive Sync Recovery Pill (`versionCode = 78`, `versionName = "78.0"`)
+
+### 16.1 Build & Runtime Cold-Start Speed Optimizations (`app/build.gradle.kts`, `database/build.gradle.kts`, `MainViewModel.kt`)
+- **Gradle Build Pruning & Thread Scaling**:
+  - Disabled unused Android build features (`viewBinding = false`, `dataBinding = false`, `mlModelBinding = false`) in `app/build.gradle.kts` while keeping `compose = true` and `buildConfig = true`.
+  - Updated `-Xbackend-threads` in `database/build.gradle.kts` to `Runtime.getRuntime().availableProcessors().coerceIn(2, 4)` for faster multi-core Kotlin IR codegen without oversubscription.
+- **Cold-Start Offloading (`MainViewModel.kt`)**:
+  - Removed redundant synchronous `AppSettingsManager.ensureInitialized` and `VoiceGestureManager.init` from `initialAppTheme`, and moved non-UI initialization work (`KEY_PERSISTED_ACTIVE_CHAT_ID` cleanup, `VoiceGestureManager.init`, initial `AppSettingsManager` preference writes, `KeywordDictionaryLogManager.ensureInitialized`, and `AudioRouteMonitor.registerAudioDeviceCallback`) onto `viewModelScope.launch(Dispatchers.IO)`.
+
+### 16.2 General Settings Haptic Vibration Toggle (`SettingsScreen.kt`, `HapticLightPreferenceRepository.kt`)
+- Added `settings_haptic_vibration_switch` at the top of the Haptic & Light Feedback card (`settings_haptic_manager_gateway_card`) in General Settings, hydrating `HapticLightPreferenceRepository.ensureInitialized(context)` inside `SettingsScreen`'s `LaunchedEffect(context)` and delegating directly to `HapticLightPreferenceRepository.setVibrationEnabled(context, enabled)` so physical vibration and view haptic dispatches toggle immediately while preserving Light/HUD feedback.
+
+### 16.3 Draggable Adaptive Sync Recovery Pill & Restore UX (`DraggableSyncAndBridgePills.kt`, `AdaptiveSyncComponents.kt`, `MainActivity.kt`, `HomeScreen.kt`, `ChatDetailScreen.kt`, `AppSettingsManager.kt`)
+- **Persistent State & Coordinates (`AppSettingsManager.kt`)**:
+  - Added `KEY_ADAPTIVE_SYNC_RESET_PILL_ENABLED` (default `true`), `KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_X` (default `0.88f`), and `KEY_ADAPTIVE_SYNC_RESET_PILL_NORM_Y` (default `0.16f`) backed by `DataStore` and `StateFlow`s with bounded clamping (`0.0f..1.0f`) and inclusion in `resetSettingsToDefaultsPreservingChatsAndPins`.
+- **Compact Movable Window Pill (`DraggableAdaptiveSyncResetPill`)**:
+  - Hosted globally in `MainActivity` whenever `!cleanMainScreenModeEnabled && adaptiveSyncResetPillEnabled && (currentScreen is Screen.Home || currentScreen is Screen.Chat)`.
+  - Features a drag handle (`adaptive_sync_pill_drag_handle`), status badge (`adaptive_sync_pill_status_badge`), 1-tap **Force Sync / Reset** (`adaptive_sync_pill_force_sync_button`), 1-tap **Clear Errors** (`adaptive_sync_pill_clear_errors_button`), and persistent **Dismiss (`X`)** (`adaptive_sync_pill_dismiss_button`), all meeting `>= 48.dp` touch target accessibility.
+- **Easy Re-Enable Flows**:
+  - Dismissing displays an interactive `AdaptiveSyncPillRestoreChip` in the TopBar of `HomeScreen` (`home_restore_sync_pill_chip`) and `ChatDetailScreen` (`chat_restore_sync_pill_chip`), alongside overflow menu toggles (`home_menu_toggle_sync_pill`, `chat_overflow_toggle_sync_pill`) and `settings_adaptive_sync_pill_switch` in `AdaptiveSyncSettingsCard`.
+
+### 16.4 v78.0 Verification Summary (`Stage 2`, `Stage 3`, `Stage 4`)
+- **Stage 2 (`ArchitectureInvariantsTest`)**: `4/4 PASSED` (`--max-workers=1`)
+- **Stage 3 (`V78ReleaseHapticToggleAndSyncPillTest`)**: `4/4 PASSED` (`--max-workers=1`)
+- **Stage 3 (`BuildConfigVersionValidationTest`)**: `11/11 PASSED` (`--max-workers=1`)
+- **Stage 3 (`V76StartupAndTimeoutOptimizationTest`)**: `3/3 PASSED` (`--max-workers=1`)
+- **Stage 3 (`ChatOptionsDrawerAndAudioRouteTest`)**: `3/3 PASSED` (`--max-workers=1`)
+- **Stage 3 (`PlayStoreCompactTabsAndStorageSuiteTest`)**: `4/4 PASSED` (`--max-workers=1`)
+- **Stage 3 (`V75VoiceStudioE2eeNeuralTtsAndDeepLinkTest`)**: `6/6 PASSED` (`--max-workers=1`)
+- **Stage 3 (`V74ErgonomicsHapticVaultAndDiagnosticsTest`)**: `3/3 PASSED` (`--max-workers=1`)
+- **Stage 3 (`V69HapticHudRhythmLabAndAdaptiveCalibrationTest`)**: `3/3 PASSED` (`--max-workers=1`)
+- **Stage 3 (`V42PostTtsHoldCapAndSoftSpeechTest`)**: `7/7 PASSED` (`--max-workers=1`)
+- **Stage 3 (`BareHomeWakeHandoffLatchAndSensitivityTest`)**: `7/7 PASSED` (`--max-workers=1`)
+- **Stage 3 (`SpeechRecognitionCoordinatorTest` targeted v49/v50/v56/v67)**: `6/6 PASSED` (`--max-workers=1`)
+- **Stage 3 (`compile_applet`)**: `BUILD SUCCEEDED`
+
 
 

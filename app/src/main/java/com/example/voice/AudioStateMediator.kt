@@ -80,6 +80,8 @@ enum class VoiceActivityState(val displayLabel: String) {
             isGenerating: Boolean
         ): VoiceActivityState {
             return when {
+                coordinatorLoopState == SpeechRecognitionCoordinator.SpeechLoopUiState.PAUSED_CONTENTION -> IDLE
+
                 isDictating ||
                     servicePhase == ServiceRecognitionPhase.DICTATING ||
                     coordinatorLoopState == SpeechRecognitionCoordinator.SpeechLoopUiState.DICTATING -> DICTATING

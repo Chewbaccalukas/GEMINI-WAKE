@@ -430,8 +430,6 @@ class MainViewModel(
     val selectedVoice: StateFlow<String> = _selectedVoice.asStateFlow()
 
     internal val initialAppTheme = try {
-        AppSettingsManager.ensureInitialized(application)
-        com.example.voice.VoiceGestureManager.init(application)
         val saved = appPrefs.getString("app_theme", null)
         if (!saved.isNullOrBlank()) {
             AppTheme.valueOf(saved)
@@ -2079,31 +2077,7 @@ class MainViewModel(
     }
 
     init {
-        appPrefs.edit().remove(KEY_PERSISTED_ACTIVE_CHAT_ID).apply()
         AppSettingsManager.ensureInitialized(getApplication())
-        AppSettingsManager.setAssistantVoiceEnabled(getApplication(), localSettingsBootSnapshot.isTtsEnabled)
-        AppSettingsManager.setSelectedOrionVoicePersona(
-            getApplication(),
-            localSettingsBootSnapshot.selectedNeuralVoiceProfile
-        )
-        if (localSettingsBootSnapshot.selectedTtsEngine.isNotBlank()) {
-            AppSettingsManager.setSelectedTtsEngine(
-                getApplication(),
-                localSettingsBootSnapshot.selectedTtsEngine
-            )
-        }
-        if (localSettingsBootSnapshot.selectedTtsVoiceName.isNotBlank()) {
-            AppSettingsManager.setSelectedTtsVoiceName(
-                getApplication(),
-                localSettingsBootSnapshot.selectedTtsVoiceName
-            )
-        }
-        AppSettingsManager.setTtsSpeechRate(getApplication(), localSettingsBootSnapshot.ttsSpeechRate)
-        AppSettingsManager.setTtsSpeechPitch(getApplication(), localSettingsBootSnapshot.ttsSpeechPitch)
-        AppSettingsManager.setWakeWordSensitivityThreshold(
-            getApplication(),
-            localSettingsBootSnapshot.autoCalibration.wakeSensitivityThreshold
-        )
         com.example.haptics.HapticFeedbackManager.initContext(getApplication())
         com.example.haptics.HapticLightPreferenceRepository.hydrateHapticAndVisualTogglesFromLocalStore(
             context = getApplication(),
@@ -2111,11 +2085,41 @@ class MainViewModel(
             isVisualPulseEnabled = localSettingsBootSnapshot.isVisualPulseEnabled
         )
         viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
             runCatching {
-                com.example.util.KeywordDictionaryLogManager.ensureInitialized(getApplication())
+                appPrefs.edit().remove(KEY_PERSISTED_ACTIVE_CHAT_ID).apply()
+                com.example.voice.VoiceGestureManager.init(appCtx)
+                AppSettingsManager.setAssistantVoiceEnabled(appCtx, localSettingsBootSnapshot.isTtsEnabled)
+                AppSettingsManager.setSelectedOrionVoicePersona(
+                    appCtx,
+                    localSettingsBootSnapshot.selectedNeuralVoiceProfile
+                )
+                if (localSettingsBootSnapshot.selectedTtsEngine.isNotBlank()) {
+                    AppSettingsManager.setSelectedTtsEngine(
+                        appCtx,
+                        localSettingsBootSnapshot.selectedTtsEngine
+                    )
+                }
+                if (localSettingsBootSnapshot.selectedTtsVoiceName.isNotBlank()) {
+                    AppSettingsManager.setSelectedTtsVoiceName(
+                        appCtx,
+                        localSettingsBootSnapshot.selectedTtsVoiceName
+                    )
+                }
+                AppSettingsManager.setTtsSpeechRate(appCtx, localSettingsBootSnapshot.ttsSpeechRate)
+                AppSettingsManager.setTtsSpeechPitch(appCtx, localSettingsBootSnapshot.ttsSpeechPitch)
+                AppSettingsManager.setWakeWordSensitivityThreshold(
+                    appCtx,
+                    localSettingsBootSnapshot.autoCalibration.wakeSensitivityThreshold
+                )
+            }
+            runCatching {
+                com.example.util.KeywordDictionaryLogManager.ensureInitialized(appCtx)
+            }
+            runCatching {
+                com.example.voice.AudioRouteMonitor.registerAudioDeviceCallback(appCtx)
             }
         }
-        com.example.voice.AudioRouteMonitor.registerAudioDeviceCallback(getApplication())
         com.example.voice.AudioRouteMonitor.setOnOutputRouteUpdatedListener {
             if (isExoPlayerInitialized) {
                 viewModelScope.launch(Dispatchers.Main.immediate) {

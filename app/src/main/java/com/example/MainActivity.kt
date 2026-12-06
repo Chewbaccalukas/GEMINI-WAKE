@@ -1351,6 +1351,10 @@ class MainActivity : FragmentActivity() {
         }
         viewModel.onAppForegrounded()
         restorePersistedChatNavigationIfNeeded()
+        // Pre-warm Chrome Custom Tabs off the critical launch frame so external web links open instantaneously
+        window?.decorView?.post {
+            com.example.util.InAppBrowserLauncher.warmUpCustomTabs(applicationContext)
+        }
     }
 
     override fun onResume() {
@@ -1369,6 +1373,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         isActivityResumed = false
+        com.example.util.InAppBrowserLauncher.unbindCustomTabsService(applicationContext)
         if (isVoiceServiceBound) {
             runCatching { unbindService(wakeWordServiceConnection) }
             isVoiceServiceBound = false
@@ -4049,9 +4054,13 @@ private fun MainGlobalDrawersAndAlertsLayer(
     val inAppVisualAlert by com.example.voice.AudioStateMediator.inAppVisualAlert.collectAsStateWithLifecycle()
     val audioDiscipline by com.example.voice.AudioStateMediator.disciplineState.collectAsStateWithLifecycle()
     val cleanMainScreenModeEnabled by viewModel.cleanMainScreenModeEnabled.collectAsStateWithLifecycle()
+    val adaptiveSyncResetPillEnabled by com.example.util.AppSettingsManager.adaptiveSyncResetPillEnabled.collectAsStateWithLifecycle()
     val showOverlayStatusPills = !cleanMainScreenModeEnabled &&
         currentScreen !is Screen.Settings &&
         currentScreen !is Screen.HiddenSyncDiagnostics
+    val showAdaptiveSyncResetPill = !cleanMainScreenModeEnabled &&
+        adaptiveSyncResetPillEnabled &&
+        (currentScreen is Screen.Home || currentScreen is Screen.Chat)
 
     LaunchedEffect(adventureStateForOverlay.pendingOfflineSyncCount) {
         com.example.util.RoomFirestoreSyncStatusMonitor.updateAdventurePendingCount(
@@ -4094,6 +4103,14 @@ private fun MainGlobalDrawersAndAlertsLayer(
                 onNavigate(Screen.Settings)
             },
             visible = showOverlayStatusPills
+        )
+
+        com.example.ui.components.DraggableAdaptiveSyncResetPill(
+            visible = showAdaptiveSyncResetPill,
+            onOpenAdaptiveSyncSettings = {
+                viewModel.navigateToSettingsTab(com.example.ui.components.SettingsSectionTab.GENERAL_SETTINGS)
+                onNavigate(Screen.Settings)
+            }
         )
 
         androidx.compose.foundation.layout.Column(

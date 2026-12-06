@@ -268,20 +268,36 @@ class ResilientToolsTimelineAndBrowserTest {
             chromeResolve
         )
 
-        // Internal openUrl MUST stay inside embedded WebView modal instead of auto-launching Chrome
+        // Default openUrl MUST route external links via Chrome Custom Tabs when available
         val mode = InAppBrowserLauncher.openUrl(
             context = context,
             rawUrl = "https://kotlinlang.org/docs/coroutines-overview.html",
             title = "Coroutines",
             chatTitle = "Workbench"
         )
-        assertEquals(InAppBrowserLaunchMode.WEBVIEW_FALLBACK, mode)
-        assertNull(
-            "InAppBrowserLauncher.openUrl must keep links in embedded WebView instead of auto-starting external activity",
-            shadowApp.nextStartedActivity
+        assertEquals(InAppBrowserLaunchMode.CUSTOM_TABS, mode)
+        val startedCustomTab = shadowApp.nextStartedActivity
+        assertNotNull(
+            "InAppBrowserLauncher.openUrl must launch Chrome Custom Tabs when an external Custom Tabs provider exists",
+            startedCustomTab
         )
+        assertEquals("com.android.chrome", startedCustomTab.`package`)
+        assertEquals("https://kotlinlang.org/docs/coroutines-overview.html", startedCustomTab.dataString)
         assertEquals("https://kotlinlang.org/docs/coroutines-overview.html", InAppBrowserBridge.currentUrl.value)
         assertEquals("Coroutines", InAppBrowserBridge.pageTitle.value)
+
+        // Explicit preferEmbeddedWebView = true keeps the page inside the hardware-accelerated embedded WebView sheet
+        shadowApp.clearNextStartedActivities()
+        val embeddedMode = InAppBrowserLauncher.openUrl(
+            context = context,
+            rawUrl = "https://kotlinlang.org/docs/coroutines-overview.html",
+            title = "Coroutines",
+            chatTitle = "Workbench",
+            preferEmbeddedWebView = true
+        )
+        assertEquals(InAppBrowserLaunchMode.WEBVIEW_FALLBACK, embeddedMode)
+        assertNull(shadowApp.nextStartedActivity)
+        assertNotNull(InAppBrowserLauncher.fallbackWebViewRequest.value)
 
         // Explicit external option DOES launch external intent
         val launchedExternal = InAppBrowserLauncher.openExternally(

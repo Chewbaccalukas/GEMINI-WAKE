@@ -162,7 +162,12 @@ object VoiceActivityStateResolver {
                 isInChatDictationActive
             )
 
+        val isContentionPaused =
+            coordinatorLoopState == SpeechRecognitionCoordinator.SpeechLoopUiState.PAUSED_CONTENTION
+
         val phase = when {
+            isContentionPaused -> VoiceActivityPhase.PAUSED
+
             pendingConfirmation != null ||
                 isGenerating ||
                 coordinatorLoopState == SpeechRecognitionCoordinator.SpeechLoopUiState.PROCESSING ||
@@ -201,6 +206,7 @@ object VoiceActivityStateResolver {
         }
 
         val detail = when {
+            isContentionPaused -> "Paused (Mic in use)"
             pendingConfirmation != null -> {
                 val secs = String.format(
                     java.util.Locale.US,
@@ -237,9 +243,11 @@ object VoiceActivityStateResolver {
         return VoiceActivityIndicatorState(
             phase = phase,
             sessionState = sessionState,
-            isDictating = isInChatDictationActive ||
-                serviceState.isDictating ||
-                coordinatorLoopState == SpeechRecognitionCoordinator.SpeechLoopUiState.DICTATING,
+            isDictating = !isContentionPaused && (
+                isInChatDictationActive ||
+                    serviceState.isDictating ||
+                    coordinatorLoopState == SpeechRecognitionCoordinator.SpeechLoopUiState.DICTATING
+                ),
             isNetworkConnected = isConnected,
             rmsDb = maxOf(rmsDb, serviceState.rmsDb),
             statusDetail = detail,

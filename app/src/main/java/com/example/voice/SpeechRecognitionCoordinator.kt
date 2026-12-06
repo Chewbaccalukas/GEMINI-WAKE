@@ -163,8 +163,8 @@ class SpeechRecognitionCoordinator(
         /** Single cooldown delay (500ms) before handing off back to passive PCM spotter monitoring after ERROR_CLIENT(5) during dictation or post-onEndOfSpeech. */
         const val ERROR_CLIENT_DICTATION_COOLDOWN_MS = 500L
 
-        /** Required 450ms debounce window before re-arming SpeechRecognizer on AUDIOFOCUS_GAIN. */
-        const val AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS = 450L
+        /** Required 150ms debounce window before re-arming SpeechRecognizer on AUDIOFOCUS_GAIN. */
+        const val AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS = 150L
 
         /** Activity-based 60-second Time-To-First-Token (TTFT) & pre-stream network/processing watchdog timeout. */
         const val PROCESSING_WATCHDOG_TIMEOUT_MS = 60_000L
@@ -1488,6 +1488,7 @@ class SpeechRecognitionCoordinator(
         PASSIVE_LISTENING("Passive Listening"),
         DICTATING("Dictating"),
         PROCESSING("Processing"),
+        PAUSED_CONTENTION("Paused (Mic Contention)"),
         PAUSED_OR_IDLE("Paused / Idle")
     }
 
@@ -1651,6 +1652,7 @@ class SpeechRecognitionCoordinator(
     fun computeCurrentSpeechLoopUiState(): SpeechLoopUiState {
         val handsFreeActive = isContinuousModeEnabled() || isPassiveWakeListeningEnabled() || isPassiveWakeSessionActive
         return when {
+            isTransientAudioFocusLoss -> SpeechLoopUiState.PAUSED_CONTENTION
             isProcessing || isTtsOrStreamingPlaying() -> SpeechLoopUiState.PROCESSING
             isInChatDictationMode || pendingRestartReason == REASON_DICTATION_PHRASE_CONTINUATION -> SpeechLoopUiState.DICTATING
             !isAsleep && !isIntentionallyPaused && (
@@ -1667,6 +1669,7 @@ class SpeechRecognitionCoordinator(
             SpeechLoopUiState.PROCESSING -> VoiceSessionState.PROCESSING_TTS
             SpeechLoopUiState.PASSIVE_LISTENING,
             SpeechLoopUiState.DICTATING -> VoiceSessionState.LISTENING
+            SpeechLoopUiState.PAUSED_CONTENTION,
             SpeechLoopUiState.PAUSED_OR_IDLE -> VoiceSessionState.IDLE
         }
     }
@@ -1711,6 +1714,7 @@ class SpeechRecognitionCoordinator(
             SpeechLoopUiState.PROCESSING -> WakeWordVoiceService.State.PROCESSING
             SpeechLoopUiState.DICTATING -> WakeWordVoiceService.State.DICTATING
             SpeechLoopUiState.PASSIVE_LISTENING -> WakeWordVoiceService.State.PASSIVE_LISTENING
+            SpeechLoopUiState.PAUSED_CONTENTION -> WakeWordVoiceService.State.PAUSED_CONTENTION
             SpeechLoopUiState.PAUSED_OR_IDLE -> WakeWordVoiceService.State.PAUSED_OR_IDLE
         }
         WakeWordVoiceService.isWakeLatchActive =
@@ -1729,6 +1733,7 @@ class SpeechRecognitionCoordinator(
             SpeechLoopUiState.PROCESSING -> VoiceSessionState.PROCESSING_TTS
             SpeechLoopUiState.PASSIVE_LISTENING,
             SpeechLoopUiState.DICTATING -> VoiceSessionState.LISTENING
+            SpeechLoopUiState.PAUSED_CONTENTION,
             SpeechLoopUiState.PAUSED_OR_IDLE -> VoiceSessionState.IDLE
         },
         loopState = currentLoopState,
@@ -1756,6 +1761,7 @@ class SpeechRecognitionCoordinator(
             SpeechLoopUiState.PROCESSING -> VoiceSessionState.PROCESSING_TTS
             SpeechLoopUiState.PASSIVE_LISTENING,
             SpeechLoopUiState.DICTATING -> VoiceSessionState.LISTENING
+            SpeechLoopUiState.PAUSED_CONTENTION,
             SpeechLoopUiState.PAUSED_OR_IDLE -> VoiceSessionState.IDLE
         }
         val anchoredSilence = reanchorSilenceThresholdsForState(loopState = currentLoopState)
@@ -3552,54 +3558,71 @@ class SpeechRecognitionCoordinator(
     }
 
     /**
-     * Cancels the active [SpeechRecognizer] session immediately on transient audio focus loss
-     * (`AUDIOFOCUS_LOSS_TRANSIENT = -2`) without calling `stopListening()` or triggering an immediate restart.
+     * Cancels the active [SpeechRecognizer] session and all pending silence/restart timers
+     * immediately on transient audio focus loss (`AUDIOFOCUS_LOSS_TRANSIENT` / `CAN_DUCK`),
+     * transitioning internal state cleanly to [SpeechLoopUiState.PAUSED_CONTENTION] so
+     * `silence_timeout_loop` stops spinning and UI never falsely displays active dictation.
      */
     private fun cancelRecognizerOnTransientAudioFocusLoss() {
         restartJob?.cancel()
         restartJob = null
+        pendingRestartReason = null
+        dictationSilenceTimerJob?.cancel()
+        dictationSilenceTimerJob = null
         wakeHandoffSettleJob?.cancel()
         wakeHandoffSettleJob = null
         trailingSilenceDebounceJob?.cancel()
         trailingSilenceDebounceJob = null
+        cancelMidSpeechStallWatchdog()
         lastPartialCandidates = emptyList()
         isRecognizerSessionActive = false
         _isListening.value = false
         _liveRmsDb.value = 0f
+        if (isInChatDictationMode) {
+            setInChatDictationMode(false, forceClearWakeLatch = true)
+        }
+        WakeWordVoiceService.isForegroundCoordinatorListening = false
+        WakeWordVoiceService.isForegroundCoordinatorOwningMic = false
+        WakeWordVoiceService.setExternalSpeechRecognizerActive(false, cancelPendingCoordinatorTimers = false)
+        WakeWordVoiceService.cancelScheduledServiceSpeechRestarts("transient_audio_focus_loss")
         AudioStateMediator.updateAudioFocusHeld(false)
         AudioStateMediator.updateMicOwner(VoiceMicOwner.NONE)
+        if (!isProcessing && !isTtsOrStreamingPlaying()) {
+            AudioStateMediator.updateVoiceSessionState(VoiceSessionState.IDLE, source = "audiofocus_contention")
+        }
         restoreSystemStreamAfterStartChime()
         WakeWordVoiceService.cancelCoordinatorSpeechSession(
             reason = "transient_audio_focus_loss",
             destroyInstance = false
         )
+        refreshMutexSnapshotFlow()
     }
 
     /**
      * Handles AudioManager audio focus transitions for SpeechRecognizer:
-     * - On [AudioManager.AUDIOFOCUS_LOSS_TRANSIENT] (`-2`, and [AudioManager.AUDIOFOCUS_LOSS] `-1`),
-     *   sets [isTransientAudioFocusLoss] = `true` and calls `SpeechRecognizer.cancel()` — does NOT restart immediately.
-     * - Does NOT yield on [AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK].
-     * - On [AudioManager.AUDIOFOCUS_GAIN] (`1`) or [AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK],
-     *   checks [isTransientAudioFocusLoss] and schedules a debounced re-arm while retaining
-     *   passive `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` when Hands-Free standby is active.
+     * - On [AudioManager.AUDIOFOCUS_LOSS_TRANSIENT] (`-2`) or [AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK] (`-3`):
+     *   immediately cancels silence timers and active `SpeechRecognizer` capture gracefully, and sets
+     *   internal state to [SpeechLoopUiState.PAUSED_CONTENTION] (preventing Gboard `ERROR_CLIENT(5)` loops).
+     * - On [AudioManager.AUDIOFOCUS_LOSS] (`-1`): stops listening and releases exclusive audio focus.
+     * - On [AudioManager.AUDIOFOCUS_GAIN] (`1`, or `GAIN_TRANSIENT*`): debounces `150ms` and cleanly
+     *   resumes hands-free radar listening.
      */
     fun handleAudioFocusChange(focusChange: Int) {
         val responseLabel = WakeWordVoiceService.formatAudioFocusChange(focusChange)
         val nowWallMs = System.currentTimeMillis()
+        // Only treat a genuine recent same-process service AudioFocus request (<= 250ms) as a bounce;
+        // NEVER ignore external Gboard/IME AUDIOFOCUS_LOSS_TRANSIENT just because SpeechRecognizer restarted.
         val sameProcessServiceFocusBounce =
             WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs > 0L &&
-                (nowWallMs - WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs) in 0L..750L
-        val sameProcessSrFocusBounce =
-            WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs > 0L &&
-                (nowWallMs - WakeWordVoiceService.lastSameProcessSpeechRecognizerStartEpochMs) in 0L..750L
+                (nowWallMs - WakeWordVoiceService.lastSameProcessServiceAudioFocusRequestEpochMs) in 0L..250L
 
         when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                if (sameProcessServiceFocusBounce || sameProcessSrFocusBounce) {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT && sameProcessServiceFocusBounce) {
                     recordTrace(
                         "AUDIOFOCUS_SAME_PROCESS_BOUNCE_IGNORED",
-                        "response=$responseLabel focusChange=$focusChange sameProcessServiceBounce=$sameProcessServiceFocusBounce sameProcessSrBounce=$sameProcessSrFocusBounce -> keeping SpeechRecognizer active"
+                        "response=$responseLabel focusChange=$focusChange sameProcessServiceBounce=true -> keeping SpeechRecognizer active"
                     )
                     return
                 }
@@ -3610,7 +3633,7 @@ class SpeechRecognitionCoordinator(
                 )
                 recordTrace(
                     "AUDIOFOCUS_YIELD",
-                    "response=$responseLabel focusChange=$focusChange isTransientAudioFocusLoss=true -> calling SpeechRecognizer.cancel() without immediate restart"
+                    "response=$responseLabel focusChange=$focusChange state=PAUSED_CONTENTION -> cancelling silence timers & SpeechRecognizer gracefully"
                 )
                 cancelRecognizerOnTransientAudioFocusLoss()
             }
@@ -3633,12 +3656,6 @@ class SpeechRecognitionCoordinator(
                 )
                 AudioStateMediator.updateVoiceSessionState(VoiceSessionState.IDLE)
             }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                recordTrace(
-                    "AUDIOFOCUS_CAN_DUCK_IGNORED",
-                    "response=$responseLabel focusChange=$focusChange -> keeping SpeechRecognizer active without yielding"
-                )
-            }
             AudioManager.AUDIOFOCUS_GAIN,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
@@ -3646,12 +3663,12 @@ class SpeechRecognitionCoordinator(
                 val hadGenuineLoss = isTransientAudioFocusLoss
                 isTransientAudioFocusLoss = false
                 AudioStateMediator.updateAudioFocusHeld(true)
+                refreshMutexSnapshotFlow()
                 val isPostTtsPending = isPostTtsWakeRearmPending ||
                     TextToSpeechManager.getActiveInstance()?.hasPendingSettlingDelay == true
                 if (!hadGenuineLoss && (
                         _isListening.value ||
                             sameProcessServiceFocusBounce ||
-                            sameProcessSrFocusBounce ||
                             (!isPostTtsPending && WakeWordVoiceService.isExternalSpeechRecognizerActive.value) ||
                             (!isPostTtsPending && isActivelyOwningForegroundMic)
                         )
@@ -3666,7 +3683,7 @@ class SpeechRecognitionCoordinator(
                 if (shouldRearmAfterLoss) {
                     recordTrace(
                         "AUDIOFOCUS_GAIN_DEBOUNCE",
-                        "response=$responseLabel focusChange=$focusChange -> scheduling 450ms debounced re-arm (isPostTtsPending=$isPostTtsPending)"
+                        "response=$responseLabel focusChange=$focusChange -> scheduling ${AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS}ms debounced resume (isPostTtsPending=$isPostTtsPending)"
                     )
                     scheduleAudioFocusGainRearm(
                         delayMs = AUDIOFOCUS_GAIN_REARM_DEBOUNCE_MS,
